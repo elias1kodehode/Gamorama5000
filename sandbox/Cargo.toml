@@ -1,0 +1,7 @@
+[package]
+name = "gamorama5000-sandbox"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+gamorama5000-engine = { path = "../crates/engine" }

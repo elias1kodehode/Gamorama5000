@@ -1,0 +1,64 @@
+# Decisions
+
+Record significant approved architectural decisions here with their rationale.
+Future proposals stay identified as such until approved.
+
+## Approved direction
+
+### General-purpose engine with 2D first
+
+Support both 2D and 3D across game genres. Start with 2D to establish the
+runtime while keeping the initial scope manageable.
+
+### Windows first with cross-platform compatibility where practical
+
+Use Windows as the initial development platform. Preserve portability where
+practical to leave room for additional platform support.
+
+### Engine-owned systems
+
+Build the project's rendering, entity component, physics, scene, asset, and
+editor systems in this project. This keeps core behavior under the project's
+control. Consider low-level libraries where they can support those systems,
+subject to explicit dependency approval.
+
+### Reusable runtime with a separate development application
+
+Use a Cargo workspace containing a reusable engine library and a sandbox
+executable. Give the sandbox a local dependency on the engine so it can test
+engine features through the library's public interface. Reserve the editor for
+a later milestone and preserve the ability to run games independently of it.
+
+### Foundation without external dependencies
+
+Assignment 001 used Rust's standard library and the local engine crate. A
+minimal scaffold validated the library and executable boundary before the
+project chose dependencies for later milestones.
+
+### Winit for window management and the application lifecycle
+
+Assignment 002 approves winit as the engine's direct external dependency for
+native window creation and event dispatch. The initial implementation uses
+winit 0.30.13, which provides a portable windowing layer for the Windows-first
+project. Its types stay internal to the engine, so applications can configure
+and run a window through the engine API with the engine as their only direct
+project dependency.
+
+## Foundation implementation choices
+
+Use a virtual workspace, Rust edition 2024, and Cargo resolver version 3. The
+virtual manifest keeps package responsibilities in the two member manifests.
+Resolver version 3 matches the selected Rust edition.
+
+## Window lifecycle implementation choices
+
+The engine owns one resizable native window and requests its initial client
+size in logical pixels so the operating system can apply display scaling. The
+loop waits for events to keep idle CPU usage low. The public API takes the
+window configuration and returns an engine error on failure, which keeps event
+handling and platform details inside the engine while the lifecycle is small.
+
+## Future proposals
+
+Future library selections, game-loop timing, engine subsystem designs, and
+editor integration remain open. See the [provisional roadmap](ROADMAP.md).
