@@ -1,6 +1,7 @@
 //! The Gamorama5000 engine library.
 
 mod application;
+mod timing;
 
 pub use application::{ApplicationError, WindowConfig, run};
 

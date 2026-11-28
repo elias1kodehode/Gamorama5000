@@ -4,7 +4,7 @@ Gamorama5000 is a general-purpose 2D and 3D game engine project written in Rust.
 
 The project also explores AI-assisted development. The project owner directs the project and approves significant architectural changes.
 
-The workspace contains a reusable engine library and a sandbox executable that demonstrates the engine's native window and application lifecycle. The engine uses winit for window creation and event dispatch. The sandbox uses the engine's public API.
+The workspace contains a reusable engine library and a sandbox executable that demonstrates native window management and timed application updates. The engine uses winit for window creation and event dispatch. The sandbox uses the engine's public API.
 
 ## Build and run
 
@@ -17,7 +17,13 @@ cargo build --workspace
 cargo run -p gamorama5000-sandbox
 ```
 
-The sandbox opens a resizable window titled `Gamorama5000 Sandbox` and requests an initial client area of 1280 × 720 logical pixels.
+The sandbox opens a resizable window titled `Gamorama5000 Sandbox` and requests an initial client area of 1280 × 720 logical pixels. The terminal reports the measured update rate and average update delta about once per second.
+
+## Application updates
+
+Call `run(config, update)` from the main thread. The engine calls `update` with a `std::time::Duration` representing the elapsed time since the preceding update began, capped at 100 ms. The first update measures from window readiness. The callback can capture and change application state.
+
+Existing callers can replace `run(config)` with `run(config, |_| {})` to open a window with an empty update callback.
 
 ## Development checks
 
@@ -34,8 +40,9 @@ Run the sandbox from PowerShell on a display with room for the requested client 
 
 1. Check that the title bar reads `Gamorama5000 Sandbox`.
 2. Check the initial client area before resizing. At 100% Windows display scaling, 1280 × 720 logical pixels correspond to 1280 × 720 physical pixels inside the frame and below the title bar.
-3. Drag a window edge to resize it. Minimize, restore, maximize, and restore the window using its title-bar controls.
-4. Close the window and verify that PowerShell returns to the prompt and `$LASTEXITCODE` is `0`.
+3. Let the sandbox run for several seconds. Check that the terminal prints an update rate and average delta about once per second. Under light load, expect values around 60 updates per second and 16.7 ms per update. Operating system scheduling and system load can affect these measurements.
+4. Drag a window edge to resize it. Minimize, restore, maximize, and restore the window using its title-bar controls.
+5. Close the window and verify that PowerShell returns to the prompt and `$LASTEXITCODE` is `0`.
 
 ## Project documents
 

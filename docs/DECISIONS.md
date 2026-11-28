@@ -44,6 +44,13 @@ project. Its types stay internal to the engine, so applications can configure
 and run a window through the engine API with the engine as their only direct
 project dependency.
 
+### Engine-managed update timing
+
+Assignment 003 adds a paced update loop to the existing window lifecycle.
+The engine schedules callbacks and supplies elapsed time so applications can
+update their state through the public engine API. This uses the existing
+window dependency and standard Rust time types.
+
 ## Foundation implementation choices
 
 Use a virtual workspace, Rust edition 2024, and Cargo resolver version 3. The
@@ -54,11 +61,21 @@ Resolver version 3 matches the selected Rust edition.
 
 The engine owns one resizable native window and requests its initial client
 size in logical pixels so the operating system can apply display scaling. The
-loop waits for events to keep idle CPU usage low. The public API takes the
-window configuration and returns an engine error on failure, which keeps event
-handling and platform details inside the engine while the lifecycle is small.
+public API takes the window configuration and returns an engine error on
+failure, which keeps event handling and platform details inside the engine
+while the lifecycle is small.
+
+## Timing implementation choices
+
+Target 60 updates per second and wait for the next deadline or window event to
+limit CPU usage between updates. Use a monotonic clock and measure variable
+elapsed time because timer precision and callback work can affect when an
+update starts. Advance from the existing deadline to limit drift, then skip
+missed updates when the application falls behind so it can return promptly to
+processing window events. Cap the delivered delta at 100 ms to limit the
+effect of a single long pause on application state.
 
 ## Future proposals
 
-Future library selections, game-loop timing, engine subsystem designs, and
-editor integration remain open. See the [provisional roadmap](ROADMAP.md).
+Future library selections, simulation timing policies, engine subsystem
+designs, and editor integration remain open. [Provisional roadmap](ROADMAP.md)

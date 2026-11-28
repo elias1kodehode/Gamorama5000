@@ -1,4 +1,6 @@
-use std::{error::Error, fmt};
+use std::error::Error;
+use std::fmt;
+use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -6,6 +8,8 @@ use winit::error::OsError;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowAttributes, WindowId};
+
+use crate::timing::UpdateTiming;
 
 /// The initial configuration of the application's resizable window.
 pub struct WindowConfig {
@@ -53,10 +57,14 @@ impl fmt::Display for ApplicationError {
 
 impl Error for ApplicationError {}
 
-/// Opens a native window and runs the application until the window is closed.
+/// Opens a native window and calls `update` until the window is closed.
 ///
-/// Call this once per process, from the application's main thread. The event
-/// loop waits for operating system events when idle.
+/// Call this once per process from the application's main thread. After the
+/// window is ready, the engine targets 60 updates per second. The callback
+/// receives the elapsed time since the last update started (or since the window
+/// became ready for the first update), capped at 100 milliseconds. The engine
+/// skips missed deadlines. Keep the callback short so the event loop can
+/// continue processing window events.
 ///
 /// # Errors
 ///
@@ -66,13 +74,15 @@ impl Error for ApplicationError {}
 /// # Panics
 ///
 /// Creating the native event loop off the main thread can panic.
-pub fn run(config: WindowConfig) -> Result<(), ApplicationError> {
+pub fn run(config: WindowConfig, update: impl FnMut(Duration)) -> Result<(), ApplicationError> {
     let event_loop =
         EventLoop::new().map_err(|error| ApplicationError::EventLoopCreation(error.to_string()))?;
     event_loop.set_control_flow(ControlFlow::Wait);
 
     let mut application = Application {
         config,
+        update,
+        timing: None,
         window: None,
         window_error: None,
     };
@@ -84,20 +94,25 @@ pub fn run(config: WindowConfig) -> Result<(), ApplicationError> {
     result.map_err(|error| ApplicationError::EventLoopRun(error.to_string()))
 }
 
-struct Application {
+struct Application<F> {
     config: WindowConfig,
+    update: F,
+    timing: Option<UpdateTiming>,
     window: Option<Window>,
     window_error: Option<OsError>,
 }
 
-impl ApplicationHandler for Application {
+impl<F: FnMut(Duration)> ApplicationHandler for Application<F> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() || self.window_error.is_some() {
             return;
         }
 
         match event_loop.create_window(self.config.attributes()) {
-            Ok(window) => self.window = Some(window),
+            Ok(window) => {
+                self.window = Some(window);
+                self.timing = Some(UpdateTiming::new(Instant::now()));
+            }
             Err(error) => {
                 self.window_error = Some(error);
                 event_loop.exit();
@@ -116,6 +131,21 @@ impl ApplicationHandler for Application {
         {
             event_loop.exit();
         }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if event_loop.exiting() {
+            return;
+        }
+        let Some(timing) = &mut self.timing else {
+            return;
+        };
+
+        if let Some(delta) = timing.update_if_due(Instant::now()) {
+            (self.update)(delta);
+            timing.skip_missed_deadline(Instant::now());
+        }
+        event_loop.set_control_flow(ControlFlow::WaitUntil(timing.next_deadline()));
     }
 }
 
