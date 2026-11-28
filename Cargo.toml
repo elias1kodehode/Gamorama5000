@@ -1,3 +1,3 @@
 [workspace]
-members = ["crates/engine", "sandbox", "benchmark"]
+members = ["crates/engine", "sandbox", "benchmark", "experiments/ecs"]
 resolver = "3"

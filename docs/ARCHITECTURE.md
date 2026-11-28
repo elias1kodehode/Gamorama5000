@@ -12,10 +12,13 @@ compatibility wherever practical.
 | `gamorama5000-engine` | `crates/engine/` | Reusable library that owns the native window, event loop, timing, input state, and 2D renderer. |
 | `gamorama5000-sandbox` | `sandbox/` | Executable that demonstrates drawing primitives, drives a movable rectangle and cursor line, and reports update timing and input. |
 | `gamorama5000-benchmark` | `benchmark/` | Executable that measures the existing 2D drawing and rendering paths with reproducible workloads. |
+| `gamorama5000-ecs-experiment` | `experiments/ecs/` | Independent entity contract, reference model and comparison harness for the ECS architecture study. |
 
-The root Cargo manifest groups all three packages in a virtual workspace. The
-sandbox and benchmark depend on the local engine crate. The engine owns the
-direct dependencies on winit, wgpu, and pollster.
+The root Cargo manifest groups these packages in a virtual workspace. The
+sandbox and rendering benchmark depend on the local engine crate. The engine
+owns the direct dependencies on winit, wgpu, and pollster. The ECS experiment
+has no dependencies and no runtime callers in the workspace.
+[ECS comparison protocol](../experiments/ecs/PROTOCOL.md)
 
 ## Window and application lifecycle
 

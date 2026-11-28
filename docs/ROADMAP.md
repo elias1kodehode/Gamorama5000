@@ -14,7 +14,13 @@ Assignment 006D adds world coordinates, uniform object transformations, a
 movable 2D camera, and screen overlays within the same batch.
 Assignment 006E adds immutable RGBA8 textures, sprite-sheet regions, and
 ordered textured and untextured batches.
-Milestones 7 through 13 describe planned work.
+Milestone 7 starts with an isolated ECS comparison experiment. Assignments
+007A.0 through 007A.3 cover the shared framework, independent sparse-set
+and archetype prototypes, then controlled evaluation. Assignment 007B
+will implement the selected production architecture.
+[Experimental protocol](../experiments/ecs/PROTOCOL.md)
+
+Milestones 8 through 13 describe planned work.
 [Windows smoke check](../README.md#manual-windows-smoke-check)
 
 1. Project foundation
