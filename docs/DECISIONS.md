@@ -51,6 +51,12 @@ The engine schedules callbacks and supplies elapsed time so applications can
 update their state through the public engine API. This uses the existing
 window dependency and standard Rust time types.
 
+### Engine-owned gameplay input
+
+Assignment 004 adds keyboard and mouse state through the update callback.
+Engine-defined key and mouse button types keep the sandbox and other callers
+independent of native event types. Input uses the existing window dependency.
+
 ## Foundation implementation choices
 
 Use a virtual workspace, Rust edition 2024, and Cargo resolver version 3. The
@@ -74,6 +80,21 @@ update starts. Advance from the existing deadline to limit drift, then skip
 missed updates when the application falls behind so it can return promptly to
 processing window events. Cap the delivered delta at 100 ms to limit the
 effect of a single long pause on application state.
+
+## Input implementation choices
+
+Translate native input in the application integration and keep state handling
+in a dedicated module. This lets tests exercise state transitions without a
+native window. Use physical key positions so a keyboard layout change keeps
+gameplay controls in the same locations. Accumulate presses and releases until
+the update callback returns so a short tap remains visible to the application.
+Record releases for all held controls when focus is lost so releases that
+happen elsewhere do not leave controls stuck.
+
+Represent the cursor in logical client coordinates to match the window size
+units. Invalidate the cached position on window geometry changes and wait for
+a fresh position from the operating system. Keep input event processing
+separate from update scheduling so input does not change update cadence.
 
 ## Future proposals
 

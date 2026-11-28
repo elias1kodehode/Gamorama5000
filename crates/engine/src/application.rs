@@ -5,10 +5,12 @@ use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::error::OsError;
-use winit::event::WindowEvent;
+use winit::event::{MouseButton as NativeMouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowAttributes, WindowId};
 
+use crate::input::{InputState, Key, MouseButton};
 use crate::timing::UpdateTiming;
 
 /// The initial configuration of the application's resizable window.
@@ -63,8 +65,9 @@ impl Error for ApplicationError {}
 /// window is ready, the engine targets 60 updates per second. The callback
 /// receives the elapsed time since the last update started (or since the window
 /// became ready for the first update), capped at 100 milliseconds. The engine
-/// skips missed deadlines. Keep the callback short so the event loop can
-/// continue processing window events.
+/// skips missed deadlines. The callback can query held input, transitions
+/// since the preceding update, and the last known client-area cursor position.
+/// Keep the callback short so the event loop can process window events.
 ///
 /// # Errors
 ///
@@ -74,7 +77,10 @@ impl Error for ApplicationError {}
 /// # Panics
 ///
 /// Creating the native event loop off the main thread can panic.
-pub fn run(config: WindowConfig, update: impl FnMut(Duration)) -> Result<(), ApplicationError> {
+pub fn run(
+    config: WindowConfig,
+    update: impl FnMut(Duration, &InputState),
+) -> Result<(), ApplicationError> {
     let event_loop =
         EventLoop::new().map_err(|error| ApplicationError::EventLoopCreation(error.to_string()))?;
     event_loop.set_control_flow(ControlFlow::Wait);
@@ -82,6 +88,7 @@ pub fn run(config: WindowConfig, update: impl FnMut(Duration)) -> Result<(), App
     let mut application = Application {
         config,
         update,
+        input: InputState::default(),
         timing: None,
         window: None,
         window_error: None,
@@ -97,12 +104,13 @@ pub fn run(config: WindowConfig, update: impl FnMut(Duration)) -> Result<(), App
 struct Application<F> {
     config: WindowConfig,
     update: F,
+    input: InputState,
     timing: Option<UpdateTiming>,
     window: Option<Window>,
     window_error: Option<OsError>,
 }
 
-impl<F: FnMut(Duration)> ApplicationHandler for Application<F> {
+impl<F: FnMut(Duration, &InputState)> ApplicationHandler for Application<F> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() || self.window_error.is_some() {
             return;
@@ -110,6 +118,7 @@ impl<F: FnMut(Duration)> ApplicationHandler for Application<F> {
 
         match event_loop.create_window(self.config.attributes()) {
             Ok(window) => {
+                self.input.set_focused(window.has_focus());
                 self.window = Some(window);
                 self.timing = Some(UpdateTiming::new(Instant::now()));
             }
@@ -126,10 +135,44 @@ impl<F: FnMut(Duration)> ApplicationHandler for Application<F> {
         window_id: WindowId,
         event: WindowEvent,
     ) {
-        if matches!(event, WindowEvent::CloseRequested)
-            && self.window.as_ref().map(Window::id) == Some(window_id)
-        {
-            event_loop.exit();
+        let Some(window) = &self.window else {
+            return;
+        };
+        if window.id() != window_id {
+            return;
+        }
+
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Focused(focused) => self.input.set_focused(focused),
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic: false,
+                ..
+            } if !event.repeat => {
+                if let Some(key) = translate_key(event.physical_key) {
+                    self.input.set_key(key, event.state.is_pressed());
+                }
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                self.input
+                    .set_mouse_button(translate_mouse_button(button), state.is_pressed());
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                let size = window.inner_size();
+                let inside = (0.0..f64::from(size.width)).contains(&position.x)
+                    && (0.0..f64::from(size.height)).contains(&position.y);
+                let position = inside.then(|| {
+                    let logical = position.to_logical::<f64>(window.scale_factor());
+                    (logical.x, logical.y)
+                });
+                self.input.set_cursor_position(position);
+            }
+            WindowEvent::CursorLeft { .. }
+            | WindowEvent::Moved(_)
+            | WindowEvent::Resized(_)
+            | WindowEvent::ScaleFactorChanged { .. } => self.input.set_cursor_position(None),
+            _ => {}
         }
     }
 
@@ -142,10 +185,96 @@ impl<F: FnMut(Duration)> ApplicationHandler for Application<F> {
         };
 
         if let Some(delta) = timing.update_if_due(Instant::now()) {
-            (self.update)(delta);
+            (self.update)(delta, &self.input);
+            self.input.finish_update();
             timing.skip_missed_deadline(Instant::now());
         }
         event_loop.set_control_flow(ControlFlow::WaitUntil(timing.next_deadline()));
+    }
+}
+
+fn translate_key(physical_key: PhysicalKey) -> Option<Key> {
+    let PhysicalKey::Code(code) = physical_key else {
+        return None;
+    };
+    Some(match code {
+        KeyCode::KeyA => Key::A,
+        KeyCode::KeyB => Key::B,
+        KeyCode::KeyC => Key::C,
+        KeyCode::KeyD => Key::D,
+        KeyCode::KeyE => Key::E,
+        KeyCode::KeyF => Key::F,
+        KeyCode::KeyG => Key::G,
+        KeyCode::KeyH => Key::H,
+        KeyCode::KeyI => Key::I,
+        KeyCode::KeyJ => Key::J,
+        KeyCode::KeyK => Key::K,
+        KeyCode::KeyL => Key::L,
+        KeyCode::KeyM => Key::M,
+        KeyCode::KeyN => Key::N,
+        KeyCode::KeyO => Key::O,
+        KeyCode::KeyP => Key::P,
+        KeyCode::KeyQ => Key::Q,
+        KeyCode::KeyR => Key::R,
+        KeyCode::KeyS => Key::S,
+        KeyCode::KeyT => Key::T,
+        KeyCode::KeyU => Key::U,
+        KeyCode::KeyV => Key::V,
+        KeyCode::KeyW => Key::W,
+        KeyCode::KeyX => Key::X,
+        KeyCode::KeyY => Key::Y,
+        KeyCode::KeyZ => Key::Z,
+        KeyCode::Digit0 => Key::Digit0,
+        KeyCode::Digit1 => Key::Digit1,
+        KeyCode::Digit2 => Key::Digit2,
+        KeyCode::Digit3 => Key::Digit3,
+        KeyCode::Digit4 => Key::Digit4,
+        KeyCode::Digit5 => Key::Digit5,
+        KeyCode::Digit6 => Key::Digit6,
+        KeyCode::Digit7 => Key::Digit7,
+        KeyCode::Digit8 => Key::Digit8,
+        KeyCode::Digit9 => Key::Digit9,
+        KeyCode::ArrowUp => Key::ArrowUp,
+        KeyCode::ArrowDown => Key::ArrowDown,
+        KeyCode::ArrowLeft => Key::ArrowLeft,
+        KeyCode::ArrowRight => Key::ArrowRight,
+        KeyCode::Space => Key::Space,
+        KeyCode::Escape => Key::Escape,
+        KeyCode::Enter => Key::Enter,
+        KeyCode::Tab => Key::Tab,
+        KeyCode::Backspace => Key::Backspace,
+        KeyCode::ShiftLeft => Key::ShiftLeft,
+        KeyCode::ShiftRight => Key::ShiftRight,
+        KeyCode::ControlLeft => Key::ControlLeft,
+        KeyCode::ControlRight => Key::ControlRight,
+        KeyCode::AltLeft => Key::AltLeft,
+        KeyCode::AltRight => Key::AltRight,
+        KeyCode::SuperLeft => Key::SuperLeft,
+        KeyCode::SuperRight => Key::SuperRight,
+        KeyCode::F1 => Key::F1,
+        KeyCode::F2 => Key::F2,
+        KeyCode::F3 => Key::F3,
+        KeyCode::F4 => Key::F4,
+        KeyCode::F5 => Key::F5,
+        KeyCode::F6 => Key::F6,
+        KeyCode::F7 => Key::F7,
+        KeyCode::F8 => Key::F8,
+        KeyCode::F9 => Key::F9,
+        KeyCode::F10 => Key::F10,
+        KeyCode::F11 => Key::F11,
+        KeyCode::F12 => Key::F12,
+        _ => return None,
+    })
+}
+
+fn translate_mouse_button(button: NativeMouseButton) -> MouseButton {
+    match button {
+        NativeMouseButton::Left => MouseButton::Left,
+        NativeMouseButton::Right => MouseButton::Right,
+        NativeMouseButton::Middle => MouseButton::Middle,
+        NativeMouseButton::Back => MouseButton::Back,
+        NativeMouseButton::Forward => MouseButton::Forward,
+        NativeMouseButton::Other(number) => MouseButton::Other(number),
     }
 }
 
@@ -169,5 +298,26 @@ mod tests {
             Some(Size::Logical(LogicalSize::new(640.0, 360.0)))
         );
         assert!(attributes.resizable);
+    }
+
+    #[test]
+    fn key_translation_distinguishes_physical_positions_and_skips_unsupported_keys() {
+        assert_eq!(
+            translate_key(PhysicalKey::Code(KeyCode::KeyW)),
+            Some(Key::W)
+        );
+        assert_eq!(
+            translate_key(PhysicalKey::Code(KeyCode::Digit1)),
+            Some(Key::Digit1)
+        );
+        assert_eq!(
+            translate_key(PhysicalKey::Code(KeyCode::ShiftLeft)),
+            Some(Key::ShiftLeft)
+        );
+        assert_eq!(
+            translate_key(PhysicalKey::Code(KeyCode::ShiftRight)),
+            Some(Key::ShiftRight)
+        );
+        assert_eq!(translate_key(PhysicalKey::Code(KeyCode::NumpadEnter)), None);
     }
 }
