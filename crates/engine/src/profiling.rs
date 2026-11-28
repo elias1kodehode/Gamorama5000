@@ -7,7 +7,7 @@ use std::hint::black_box;
 use std::time::{Duration, Instant};
 
 use crate::drawing::{Draw2d, Vertex};
-use crate::rendering::encode_vertices;
+use crate::rendering::VertexBytes;
 
 pub use crate::application::run_profiled;
 
@@ -122,7 +122,7 @@ pub struct CpuProfiler {
     viewport: (f32, f32),
     drawing: Draw2d,
     vertices: Vec<Vertex>,
-    bytes: Vec<u8>,
+    bytes: VertexBytes,
 }
 
 impl CpuProfiler {
@@ -132,7 +132,7 @@ impl CpuProfiler {
             viewport,
             drawing: Draw2d::default(),
             vertices: Vec::new(),
-            bytes: Vec::new(),
+            bytes: VertexBytes::default(),
         }
     }
 
@@ -149,7 +149,7 @@ impl CpuProfiler {
         let geometry = now.elapsed();
 
         let now = Instant::now();
-        encode_vertices(&self.vertices, &mut self.bytes);
+        self.bytes.encode(&self.vertices);
         let serialization = now.elapsed();
         black_box(self.bytes.as_slice());
 
@@ -159,7 +159,7 @@ impl CpuProfiler {
             serialization,
             commands: self.drawing.command_count(),
             vertices: self.vertices.len(),
-            serialized_bytes: self.bytes.len(),
+            serialized_bytes: self.bytes.as_slice().len(),
         }
     }
 }

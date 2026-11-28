@@ -55,7 +55,7 @@ pub(crate) struct Renderer {
     pipeline_format: wgpu::TextureFormat,
     configured_size: Option<PhysicalSize<u32>>,
     vertices: Vec<Vertex>,
-    upload_bytes: Vec<u8>,
+    upload_bytes: VertexBytes,
     vertex_buffer: Option<wgpu::Buffer>,
     presentation_started: Instant,
     frames_presented: u64,
@@ -115,7 +115,7 @@ impl Renderer {
             pipeline_format,
             configured_size: None,
             vertices: Vec::new(),
-            upload_bytes: Vec::new(),
+            upload_bytes: VertexBytes::default(),
             vertex_buffer: None,
             presentation_started: Instant::now(),
             frames_presented: 0,
@@ -173,7 +173,7 @@ impl Renderer {
 
     pub(crate) fn render(
         &mut self,
-        drawing: &Draw2d,
+        drawing: &mut Draw2d,
         #[cfg(feature = "profiling")] mut profile: Option<&mut RenderSample>,
     ) -> Result<(), String> {
         #[cfg(feature = "profiling")]
@@ -298,7 +298,7 @@ impl Renderer {
 
     fn upload_vertices(
         &mut self,
-        drawing: &Draw2d,
+        drawing: &mut Draw2d,
         viewport: (f32, f32),
         #[cfg(feature = "profiling")] mut profile: Option<&mut RenderSample>,
     ) -> Result<u32, String> {
@@ -347,17 +347,18 @@ impl Renderer {
         measure_stage!(
             profile,
             serialization,
-            encode_vertices(&self.vertices, &mut self.upload_bytes)
+            self.upload_bytes.encode(&self.vertices)
         );
         measure_stage!(
             profile,
             write_buffer,
-            self.queue.write_buffer(buffer, 0, &self.upload_bytes)
+            self.queue
+                .write_buffer(buffer, 0, self.upload_bytes.as_slice())
         );
         self.check_error()?;
         #[cfg(feature = "profiling")]
         if let Some(sample) = profile {
-            sample.uploaded_bytes = self.upload_bytes.len() as u64;
+            sample.uploaded_bytes = self.upload_bytes.as_slice().len() as u64;
         }
         Ok(count)
     }
@@ -365,7 +366,7 @@ impl Renderer {
     fn present_frame(
         &mut self,
         frame: wgpu::SurfaceTexture,
-        drawing: &Draw2d,
+        drawing: &mut Draw2d,
         viewport: (f32, f32),
         #[cfg(feature = "profiling")] mut profile: Option<&mut RenderSample>,
     ) -> Result<(), String> {
@@ -485,12 +486,22 @@ fn buffer_capacity(current: u64, required: u64, limit: u64) -> Option<u64> {
     )
 }
 
-pub(crate) fn encode_vertices(vertices: &[Vertex], bytes: &mut Vec<u8>) {
-    bytes.clear();
-    for vertex in vertices {
-        for component in vertex.position.into_iter().chain(vertex.color) {
-            bytes.extend_from_slice(&component.to_ne_bytes());
-        }
+// Each entry has the same 24-byte layout as the GPU's position and RGBA attributes.
+#[derive(Default)]
+pub(crate) struct VertexBytes(Vec<[[u8; 4]; 6]>);
+
+impl VertexBytes {
+    pub(crate) fn encode(&mut self, vertices: &[Vertex]) {
+        self.0.clear();
+        self.0.extend(vertices.iter().map(|vertex| {
+            let [x, y] = vertex.position;
+            let [r, g, b, a] = vertex.color;
+            [x, y, r, g, b, a].map(f32::to_ne_bytes)
+        }));
+    }
+
+    pub(crate) fn as_slice(&self) -> &[u8] {
+        self.0.as_slice().as_flattened().as_flattened()
     }
 }
 
@@ -565,21 +576,49 @@ mod tests {
     }
 
     #[test]
-    fn vertex_bytes_match_the_position_and_rgba_layout() {
-        let vertex = Vertex {
-            position: [-1.0, 0.5],
-            color: [1.0, 0.0, 0.25, 0.75],
-        };
-        let mut bytes = vec![255; 32];
-        encode_vertices(&[vertex], &mut bytes);
-        assert_eq!(bytes.len() as u64, VERTEX_STRIDE);
-        let expected: Vec<_> = [-1.0_f32, 0.5, 1.0, 0.0, 0.25, 0.75]
-            .into_iter()
-            .flat_map(f32::to_ne_bytes)
-            .collect();
-        assert_eq!(bytes, expected);
-        encode_vertices(&[], &mut bytes);
-        assert!(bytes.is_empty());
+    fn vertex_bytes_match_the_original_encoder_through_growth_and_reuse() {
+        let vertices = [
+            Vertex {
+                position: [-1.0, 0.5],
+                color: [1.0, 0.0, 0.25, 0.75],
+            },
+            Vertex {
+                position: [-0.0, f32::from_bits(1)],
+                color: [
+                    f32::INFINITY,
+                    f32::NEG_INFINITY,
+                    f32::from_bits(0x7fc0_1234),
+                    -3.5,
+                ],
+            },
+            Vertex {
+                position: [f32::MAX, f32::MIN],
+                color: [0.1, 0.2, 0.3, 0.4],
+            },
+        ];
+        let mut bytes = VertexBytes(Vec::with_capacity(1));
+        let mut expected = Vec::new();
+        for vertex in &vertices {
+            for component in vertex.position.into_iter().chain(vertex.color) {
+                expected.extend_from_slice(&component.to_ne_bytes());
+            }
+        }
+
+        bytes.encode(&vertices);
+        let slice = bytes.as_slice();
+        assert_eq!(slice.len(), vertices.len() * VERTEX_STRIDE as usize);
+        assert_eq!(slice, expected);
+        let capacity = bytes.0.capacity();
+        let pointer = bytes.0.as_ptr();
+
+        bytes.encode(&vertices[1..]);
+        assert_eq!(bytes.as_slice(), &expected[VERTEX_STRIDE as usize..]);
+        bytes.encode(&[]);
+        assert!(bytes.as_slice().is_empty());
+        bytes.encode(&vertices);
+        assert_eq!(bytes.as_slice(), expected);
+        assert_eq!(bytes.0.capacity(), capacity);
+        assert_eq!(bytes.0.as_ptr(), pointer);
     }
 
     #[test]

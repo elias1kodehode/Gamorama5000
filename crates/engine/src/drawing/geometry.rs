@@ -5,11 +5,35 @@ use super::{DrawCommand, Shape, Vertex};
 const MAX_CIRCLE_SAGITTA: f64 = 0.25;
 const MIN_CIRCLE_SEGMENTS: usize = 8;
 const MAX_CIRCLE_SEGMENTS: usize = 256;
+const CIRCLE_SEGMENT_COUNTS: usize = MAX_CIRCLE_SEGMENTS - MIN_CIRCLE_SEGMENTS + 1;
+
+type DirectionTable = [Option<Box<[[f64; 2]]>>; CIRCLE_SEGMENT_COUNTS];
+
+#[derive(Default)]
+pub(super) struct CircleDirections(Option<Box<DirectionTable>>);
+
+impl CircleDirections {
+    fn intermediate(&mut self, segments: usize) -> &[[f64; 2]] {
+        let table = self
+            .0
+            .get_or_insert_with(|| Box::new([const { None }; CIRCLE_SEGMENT_COUNTS]));
+        table[segments - MIN_CIRCLE_SEGMENTS].get_or_insert_with(|| {
+            let angle_step = TAU / segments as f64;
+            (1..segments)
+                .map(|step| {
+                    let (sin, cos) = (step as f64 * angle_step).sin_cos();
+                    [cos, sin]
+                })
+                .collect()
+        })
+    }
+}
 
 pub(super) fn append_command(
     command: &DrawCommand,
     viewport: (f32, f32),
     output: &mut Vec<Vertex>,
+    circle_directions: &mut CircleDirections,
 ) {
     let beginning = output.len();
     let result = Geometry {
@@ -17,7 +41,7 @@ pub(super) fn append_command(
         color: command.color.components(),
         output,
     }
-    .append(&command.shape);
+    .append(&command.shape, circle_directions);
     if result.is_none() {
         output.truncate(beginning);
     }
@@ -30,7 +54,7 @@ struct Geometry<'a> {
 }
 
 impl Geometry<'_> {
-    fn append(&mut self, shape: &Shape) -> Option<()> {
+    fn append(&mut self, shape: &Shape, circle_directions: &mut CircleDirections) -> Option<()> {
         match *shape {
             Shape::Rectangle {
                 top_left,
@@ -54,7 +78,7 @@ impl Geometry<'_> {
                 center,
                 radius,
                 stroke,
-            } => self.circle(center, radius, stroke),
+            } => self.circle(center, radius, stroke, circle_directions),
             Shape::Line {
                 start,
                 end,
@@ -104,7 +128,13 @@ impl Geometry<'_> {
         Some(())
     }
 
-    fn circle(&mut self, center: [f32; 2], radius: f32, stroke: Option<f32>) -> Option<()> {
+    fn circle(
+        &mut self,
+        center: [f32; 2],
+        radius: f32,
+        stroke: Option<f32>,
+        circle_directions: &mut CircleDirections,
+    ) -> Option<()> {
         let center_point = project(center, self.viewport)?;
         let center = center.map(f64::from);
         let radius = f64::from(radius);
@@ -130,16 +160,16 @@ impl Geometry<'_> {
         };
 
         let segments = circle_segment_count(radius);
-        let angle_step = TAU / segments as f64;
         let first = rim_points([1.0, 0.0])?;
         let mut previous = first;
-        for step in 1..=segments {
-            let next = if step == segments {
-                first
-            } else {
-                let (sin, cos) = (step as f64 * angle_step).sin_cos();
-                rim_points([cos, sin])?
-            };
+        let intermediate = circle_directions.intermediate(segments);
+        for next in intermediate
+            .iter()
+            .copied()
+            .map(rim_points)
+            .chain([Some(first)])
+        {
+            let next = next?;
             let [outer, inner] = previous;
             let [next_outer, next_inner] = next;
             if inner_radius > 0.0 {
@@ -206,6 +236,117 @@ pub(super) fn logical_to_ndc([x, y]: [f32; 2], (width, height): (f32, f32)) -> [
 mod tests {
     use super::*;
     use crate::drawing::{Color, Draw2d};
+
+    #[test]
+    fn cached_directions_match_the_original_angles_for_every_segment_count() {
+        let mut cache = CircleDirections::default();
+        assert!(cache.0.is_none());
+        for segments in MIN_CIRCLE_SEGMENTS..=MAX_CIRCLE_SEGMENTS {
+            let directions = cache.intermediate(segments);
+            assert_eq!(directions.len(), segments - 1);
+            let angle_step = TAU / segments as f64;
+            for (step, direction) in (1..segments).zip(directions) {
+                let (sin, cos) = (step as f64 * angle_step).sin_cos();
+                assert_eq!(direction.map(f64::to_bits), [cos.to_bits(), sin.to_bits()]);
+            }
+        }
+    }
+
+    #[test]
+    fn direction_cache_initializes_lazily_and_is_shared_by_fills_and_rings() {
+        let mut draw = Draw2d::default();
+        let mut vertices = Vec::new();
+        draw.fill_rectangle(1.0, 1.0, 2.0, 2.0, Color::BLACK);
+        draw.generate_vertices(VIEWPORT, &mut vertices);
+        assert!(draw.circle_directions.0.is_none());
+
+        let radius = 24.0;
+        let index = circle_segment_count(f64::from(radius)) - MIN_CIRCLE_SEGMENTS;
+        draw.fill_circle(30.0, 30.0, radius, Color::BLACK);
+        draw.generate_vertices(VIEWPORT, &mut vertices);
+        let initial = draw.circle_directions.0.as_ref().unwrap();
+        let entry = initial[index].as_ref().unwrap().as_ptr();
+
+        draw.begin_frame(VIEWPORT);
+        draw.stroke_circle(32.0, 31.0, radius, 2.0, Color::BLACK);
+        draw.generate_vertices(VIEWPORT, &mut vertices);
+        let retained = draw.circle_directions.0.as_ref().unwrap();
+        assert_eq!(retained.iter().flatten().count(), 1);
+        assert_eq!(retained[index].as_ref().unwrap().as_ptr(), entry);
+    }
+
+    #[test]
+    fn cached_circles_keep_the_original_projected_vertex_bits_and_order() {
+        let mut draw = Draw2d::default();
+        let mut vertices = Vec::new();
+        let color = Color::rgba(0.15, 0.95, 0.3, 0.4);
+        for (center, radius, stroke) in [
+            ([9.0, 11.0], 0.5, None),
+            ([26.0, 19.0], 24.5, Some(3.25)),
+            ([-4.0, 21.0], 24.5, Some(80.0)),
+            ([f32::MAX / 4.0, 12.0], f32::MAX / 3.0, Some(f32::MAX / 8.0)),
+        ] {
+            draw.begin_frame(VIEWPORT);
+            if let Some(thickness) = stroke {
+                draw.stroke_circle(center[0], center[1], radius, thickness, color);
+            } else {
+                draw.fill_circle(center[0], center[1], radius, color);
+            }
+            for viewport in [VIEWPORT, (240.0, 100.0)] {
+                draw.generate_vertices(viewport, &mut vertices);
+                let expected = uncached_circle_positions(center, radius, stroke, viewport);
+                assert_eq!(vertices.len(), expected.len());
+                for (vertex, position) in vertices.iter().zip(expected) {
+                    assert_eq!(
+                        vertex.position.map(f32::to_bits),
+                        position.map(f32::to_bits)
+                    );
+                    assert_eq!(vertex.color, color.components());
+                }
+            }
+        }
+    }
+
+    fn uncached_circle_positions(
+        center: [f32; 2],
+        radius: f32,
+        stroke: Option<f32>,
+        viewport: (f32, f32),
+    ) -> Vec<[f32; 2]> {
+        let center_point = project(center, viewport).unwrap();
+        let center = center.map(f64::from);
+        let radius = f64::from(radius);
+        let inner = stroke.map_or(0.0, |thickness| (radius - f64::from(thickness)).max(0.0));
+        let segments = circle_segment_count(radius);
+        let angle_step = TAU / segments as f64;
+        let rim = |distance, cos, sin| {
+            project_precise(
+                [center[0] + distance * cos, center[1] + distance * sin],
+                viewport,
+            )
+            .unwrap()
+        };
+        let mut positions = Vec::new();
+        let mut last_outer = rim(radius, 1.0, 0.0);
+        let mut last_inner = rim(inner, 1.0, 0.0);
+        for step in 1..=segments {
+            let (sin, cos) = if step == segments {
+                (0.0, 1.0)
+            } else {
+                (step as f64 * angle_step).sin_cos()
+            };
+            let outer = rim(radius, cos, sin);
+            if inner > 0.0 {
+                let next_inner = rim(inner, cos, sin);
+                positions.extend([last_outer, last_inner, outer, outer, last_inner, next_inner]);
+                last_inner = next_inner;
+            } else {
+                positions.extend([center_point, last_outer, outer]);
+            }
+            last_outer = outer;
+        }
+        positions
+    }
 
     const VIEWPORT: (f32, f32) = (100.0, 80.0);
 

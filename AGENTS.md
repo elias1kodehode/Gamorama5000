@@ -19,3 +19,22 @@
 - Keep architectural documentation consistent with the implementation.
 - Record significant approved architectural decisions and their rationale in `docs/DECISIONS.md`.
 - Clearly distinguish approved decisions from future proposals.
+
+## Assignment continuity and interruption recovery
+
+For substantial assignments, maintain an incremental progress record in `REVIEW.md` throughout implementation rather than creating it only at the end.
+
+Record:
+
+- Completed objectives.
+- Current implementation state.
+- Experimental configurations and results.
+- Completed and outstanding verification.
+- Known problems.
+- Remaining tasks and the next intended action.
+
+Update this record after each significant implementation or experimental milestone.
+
+If interrupted, the next session must be able to reconstruct the assignment state from this record, the working tree and existing measurement artifacts.
+
+Do not mark an incomplete assignment as complete. Do not commit changes without project-owner approval.

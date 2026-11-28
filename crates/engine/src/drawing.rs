@@ -36,6 +36,7 @@ pub struct Draw2d {
     commands: Vec<DrawCommand>,
     viewport: (f32, f32),
     clear_color: Color,
+    circle_directions: geometry::CircleDirections,
 }
 
 impl Default for Draw2d {
@@ -44,6 +45,7 @@ impl Default for Draw2d {
             commands: Vec::new(),
             viewport: (0.0, 0.0),
             clear_color: Color::BLACK,
+            circle_directions: geometry::CircleDirections::default(),
         }
     }
 }
@@ -205,7 +207,7 @@ impl Draw2d {
         self.commands.len()
     }
 
-    pub(crate) fn generate_vertices(&self, viewport: (f32, f32), vertices: &mut Vec<Vertex>) {
+    pub(crate) fn generate_vertices(&mut self, viewport: (f32, f32), vertices: &mut Vec<Vertex>) {
         vertices.clear();
         let (width, height) = viewport;
         if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
@@ -213,7 +215,7 @@ impl Draw2d {
         }
 
         for command in &self.commands {
-            geometry::append_command(command, viewport, vertices);
+            geometry::append_command(command, viewport, vertices, &mut self.circle_directions);
         }
     }
 }
@@ -333,7 +335,7 @@ mod tests {
 
     #[test]
     fn the_default_drawing_is_empty_with_an_opaque_black_background() {
-        let draw = Draw2d::default();
+        let mut draw = Draw2d::default();
         let mut vertices = Vec::new();
 
         draw.generate_vertices((100.0, 100.0), &mut vertices);

@@ -300,7 +300,7 @@ impl<F: FnMut(Duration, &InputState, &mut Draw2d) -> UpdateControl> ApplicationH
                     .as_ref()
                     .map(|_| RenderSample::new(Instant::now()));
                 let result = renderer.render(
-                    &self.drawing,
+                    &mut self.drawing,
                     #[cfg(feature = "profiling")]
                     sample.as_mut(),
                 );

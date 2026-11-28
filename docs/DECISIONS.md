@@ -164,6 +164,23 @@ measurement window. Record presentation counts alongside CPU timings so
 window pacing and draw cost can be examined separately. Export labeled summary
 rows to CSV for comparisons using standard tools. [Benchmark methodology](BENCHMARKING.md)
 
+## Measured CPU rendering improvements
+
+Assignment 006C.1 retains reusable packed vertex records and a per-drawing
+circle direction cache following independent release benchmarks. The records
+allow the encoder to append one complete vertex at a time and expose a byte
+slice through safe array flattening. The GPU vertex layout stays 24 bytes in
+the original component order. Choose lazy, bounded direction storage indexed by
+segment count. This avoids paying for unused counts and shares the same
+directions between fills and outlines. No global state or synchronization is
+needed. The renderer and CPU benchmark use the same geometry and encoder.
+[Measured comparisons and trade-offs](BENCHMARKING.md#assignment-006c1-experiment-results)
+
+Distinguish planned benchmark termination from sample usability and validity
+for controlled comparisons. Native comparisons require measured updates and
+presentations and an uninterrupted run. The 60 Hz target is a performance
+reference. Slow runs still contribute data.
+
 ## Future proposals
 
 Future library selections, simulation timing policies, engine subsystem

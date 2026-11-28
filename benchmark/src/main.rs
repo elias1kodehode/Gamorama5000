@@ -249,20 +249,60 @@ fn run_window(config: &Config, scene: &Scene, report: &mut Report) -> Result<(),
         },
     );
     let capture = capture.borrow();
-    let status = if result.is_err() {
+    let outcome = native_outcome(&capture, result.is_ok(), stopped.get());
+    report.metadata("status", outcome.status);
+    report.metadata("termination", outcome.termination);
+    report.metadata("measured_samples_usable", outcome.measured_samples_usable);
+    report.metadata(
+        "controlled_comparison_valid",
+        outcome.controlled_comparison_valid,
+    );
+    report_native(report, &capture, Instant::now());
+    result.map_err(|error| error.to_string())
+}
+
+struct NativeOutcome {
+    status: &'static str,
+    termination: &'static str,
+    measured_samples_usable: bool,
+    controlled_comparison_valid: bool,
+}
+
+fn native_outcome(
+    capture: &NativeCapture,
+    event_loop_ok: bool,
+    planned_stop: bool,
+) -> NativeOutcome {
+    let planned_completion = event_loop_ok && planned_stop;
+    let termination = if !event_loop_ok {
         "failed"
-    } else if !stopped.get() {
+    } else if !planned_stop {
         "closed before the planned stop"
-    } else if capture.interrupted() {
+    } else {
+        "planned stop"
+    };
+    let has_updates = capture.measured.updates != 0;
+    let has_presentations = capture.measured.presentations != 0;
+    let measured_samples_usable = has_updates && has_presentations;
+    let interrupted = capture.interrupted();
+    let status = if !planned_completion {
+        termination
+    } else if interrupted {
         "interrupted, exclude from controlled comparisons"
-    } else if capture.measured.updates == 0 {
+    } else if !has_updates {
         "no measured updates"
+    } else if !has_presentations {
+        "no measured presentations"
     } else {
         "complete"
     };
-    report.metadata("status", status);
-    report_native(report, &capture, Instant::now());
-    result.map_err(|error| error.to_string())
+
+    NativeOutcome {
+        status,
+        termination,
+        measured_samples_usable,
+        controlled_comparison_valid: planned_completion && measured_samples_usable && !interrupted,
+    }
 }
 
 fn report_native(report: &mut Report, capture: &NativeCapture, finished_at: Instant) {
@@ -513,5 +553,67 @@ fn rate(report: &mut Report, name: &str, unit: &str, count: u64, elapsed: Durati
             unit,
             format_args!("{:.3}", count as f64 / elapsed.as_secs_f64()),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_planned_stop_without_measured_presentations_is_unusable() {
+        let mut capture = NativeCapture::new(Duration::from_secs(2), Duration::from_secs(5));
+        capture.warming.presentations = 120;
+        capture.measured.updates = 300;
+        let outcome = native_outcome(&capture, true, true);
+
+        assert_eq!(outcome.termination, "planned stop");
+        assert_eq!(outcome.status, "no measured presentations");
+        assert!(!outcome.measured_samples_usable);
+        assert!(!outcome.controlled_comparison_valid);
+    }
+
+    #[test]
+    fn interruptions_disqualify_otherwise_usable_samples() {
+        let mut capture = NativeCapture::new(Duration::from_secs(2), Duration::from_secs(5));
+        capture.measured.updates = 300;
+        capture.measured.presentations = 280;
+        capture.warming.interruptions = 1;
+        let outcome = native_outcome(&capture, true, true);
+
+        assert_eq!(outcome.termination, "planned stop");
+        assert!(outcome.measured_samples_usable);
+        assert!(!outcome.controlled_comparison_valid);
+    }
+
+    #[test]
+    fn slow_runs_with_temporary_skips_can_be_valid() {
+        let mut capture = NativeCapture::new(Duration::from_secs(2), Duration::from_secs(5));
+        capture.measured.updates = 10;
+        capture.measured.presentations = 7;
+        capture.measured.skipped_redraws = 3;
+        capture.measured.recoverable_failures = 3;
+        let outcome = native_outcome(&capture, true, true);
+
+        assert_eq!(outcome.status, "complete");
+        assert!(outcome.measured_samples_usable);
+        assert!(outcome.controlled_comparison_valid);
+    }
+
+    #[test]
+    fn an_early_close_or_error_can_leave_usable_partial_measurements() {
+        let mut capture = NativeCapture::new(Duration::from_secs(2), Duration::from_secs(5));
+        capture.measured.updates = 3;
+        capture.measured.presentations = 2;
+
+        let early_close = native_outcome(&capture, true, false);
+        assert_eq!(early_close.termination, "closed before the planned stop");
+        assert!(early_close.measured_samples_usable);
+        assert!(!early_close.controlled_comparison_valid);
+
+        let error = native_outcome(&capture, false, true);
+        assert_eq!(error.termination, "failed");
+        assert!(error.measured_samples_usable);
+        assert!(!error.controlled_comparison_valid);
     }
 }

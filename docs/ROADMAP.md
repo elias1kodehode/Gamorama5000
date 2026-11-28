@@ -8,7 +8,8 @@ Milestone 5 added a GPU surface, graphics pipeline, and first colored triangle.
 Milestone 6 established the 2D drawing API and interactive sandbox scene.
 Assignment 006B extends it with filled circles, outlines, and lines.
 Assignment 006C adds repeatable CPU and native rendering measurements for
-that foundation.
+that foundation. Assignment 006C.1 uses those measurements to validate
+packed vertex serialization and reuse of circle directions.
 Milestones 7 through 13 describe planned work.
 [Windows smoke check](../README.md#manual-windows-smoke-check)
 

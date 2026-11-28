@@ -161,6 +161,11 @@ The geometry module appends directly to the reusable CPU vertex vector and
 removes any partial shape if one of its vertices cannot be represented safely.
 All primitives share the same shader, vertex format, and GPU buffer.
 
+Each `Draw2d` instance lazily caches intermediate unit-circle directions by
+segment count. Fills and rings share these directions across frames. The first
+projected rim points close the final segment exactly. Positions, radii, colors
+and projection are evaluated for each command and viewport.
+
 ## GPU initialization and rendering
 
 The engine shares one `Arc<Window>` between application state and the wgpu
@@ -172,9 +177,10 @@ setup inside the synchronous startup handler. The renderer implementation is
 in `rendering.rs` and its shader is `shaders/geometry_2d.wgsl`.
 [wgpu API](https://docs.rs/wgpu/30.0.2/wgpu/) · [pollster API](https://docs.rs/pollster/1.0.3/pollster/)
 
-The renderer packs six `f32` values per vertex, two for the position and four
-for RGBA, into a reusable CPU byte buffer with safe standard-library
-conversions. It uploads them to one reusable GPU vertex buffer. The buffer
+The renderer packs each vertex as six four-byte arrays in X, Y, R, G, B, A
+order. It reuses a vector of the packed records and flattens a borrowed slice
+of that vector to a contiguous byte view. The renderer uploads that view to
+one reusable GPU vertex buffer. The buffer
 grows geometrically as needed, up to the device limit. The vertex shader reads
 the position and color attributes and the fragment shader writes the
 interpolated color. The renderer clears the acquired surface texture, issues
@@ -216,7 +222,9 @@ and vertex encoder with a fixed logical viewport. Window mode measures the
 normal deadline-based update and native redraw paths from the application
 thread. The engine exposes measurements to a benchmark observer through the
 feature, and the benchmark owns workload generation, bounded samples,
-statistics, and report output. [Benchmark methodology](BENCHMARKING.md)
+statistics, and report output. Native reports track planned termination,
+measured update and presentation samples, and controlled-comparison validity
+independently. [Benchmark methodology](BENCHMARKING.md)
 
 ## Planned systems
 
