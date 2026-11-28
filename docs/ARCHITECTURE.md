@@ -11,10 +11,11 @@ compatibility wherever practical.
 | --- | --- | --- |
 | `gamorama5000-engine` | `crates/engine/` | Reusable library that owns the native window, event loop, timing, input state, and 2D renderer. |
 | `gamorama5000-sandbox` | `sandbox/` | Executable that demonstrates drawing primitives, drives a movable rectangle and cursor line, and reports update timing and input. |
+| `gamorama5000-benchmark` | `benchmark/` | Executable that measures the existing 2D drawing and rendering paths with reproducible workloads. |
 
-The root Cargo manifest groups both packages in a virtual workspace. The sandbox
-has a local path dependency on the engine. The engine owns the direct dependencies
-on winit, wgpu, and pollster.
+The root Cargo manifest groups all three packages in a virtual workspace. The
+sandbox and benchmark depend on the local engine crate. The engine owns the
+direct dependencies on winit, wgpu, and pollster.
 
 ## Window and application lifecycle
 
@@ -206,6 +207,16 @@ surface, the renderer replaces it and resumes acquisition on a later redraw.
 An occluded acquisition skips drawing. Surface loss after recreation,
 validation failure, or a captured device error stops the event loop and
 returns a rendering error.
+
+## Rendering benchmark
+
+The benchmark crate depends on the engine with its opt-in `profiling` feature.
+CPU mode reuses the production `Draw2d` command collection, geometry expansion,
+and vertex encoder with a fixed logical viewport. Window mode measures the
+normal deadline-based update and native redraw paths from the application
+thread. The engine exposes measurements to a benchmark observer through the
+feature, and the benchmark owns workload generation, bounded samples,
+statistics, and report output. [Benchmark methodology](BENCHMARKING.md)
 
 ## Planned systems
 

@@ -3,6 +3,9 @@ name = "gamorama5000-engine"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+profiling = []
+
 [dependencies]
 pollster = "1.0.3"
 wgpu = "30.0.2"

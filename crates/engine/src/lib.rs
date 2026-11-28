@@ -3,6 +3,8 @@
 mod application;
 mod drawing;
 mod input;
+#[cfg(feature = "profiling")]
+pub mod profiling;
 mod rendering;
 mod timing;
 

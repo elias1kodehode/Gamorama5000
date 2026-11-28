@@ -12,6 +12,8 @@ use winit::window::{Window, WindowAttributes, WindowId};
 
 use crate::drawing::Draw2d;
 use crate::input::{InputState, Key, MouseButton};
+#[cfg(feature = "profiling")]
+use crate::profiling::{ProfileControl, ProfileEvent, RenderSample, UpdateSample};
 use crate::rendering::{Renderer, drawable_size};
 use crate::timing::UpdateTiming;
 
@@ -92,6 +94,46 @@ pub fn run(
     config: WindowConfig,
     update: impl FnMut(Duration, &InputState, &mut Draw2d),
 ) -> Result<(), ApplicationError> {
+    #[cfg(not(feature = "profiling"))]
+    {
+        run_application(config, update)
+    }
+
+    #[cfg(feature = "profiling")]
+    {
+        let mut update = update;
+        run_application(
+            config,
+            move |delta, input, drawing| {
+                update(delta, input, drawing);
+                ProfileControl::Continue
+            },
+            None,
+        )
+    }
+}
+
+/// Runs the native application with profiling events and an update callback
+/// that can end the run by returning [`ProfileControl::Exit`].
+#[cfg(feature = "profiling")]
+pub fn run_profiled(
+    config: WindowConfig,
+    update: impl FnMut(Duration, &InputState, &mut Draw2d) -> ProfileControl,
+    observe: impl FnMut(ProfileEvent) + 'static,
+) -> Result<(), ApplicationError> {
+    run_application(config, update, Some(Box::new(observe)))
+}
+
+#[cfg(not(feature = "profiling"))]
+type UpdateControl = ();
+#[cfg(feature = "profiling")]
+type UpdateControl = ProfileControl;
+
+fn run_application(
+    config: WindowConfig,
+    update: impl FnMut(Duration, &InputState, &mut Draw2d) -> UpdateControl,
+    #[cfg(feature = "profiling")] observe: Option<Box<dyn FnMut(ProfileEvent)>>,
+) -> Result<(), ApplicationError> {
     let event_loop =
         EventLoop::new().map_err(|error| ApplicationError::EventLoopCreation(error.to_string()))?;
     event_loop.set_control_flow(ControlFlow::Wait);
@@ -106,6 +148,11 @@ pub fn run(
         window: None,
         occluded: false,
         error: None,
+        #[cfg(feature = "profiling")]
+        profile: observe.map(|observe| ProfileObserver {
+            observe,
+            window: None,
+        }),
     };
     let result = event_loop.run_app(&mut application);
 
@@ -125,9 +172,46 @@ struct Application<F> {
     window: Option<Arc<Window>>,
     occluded: bool,
     error: Option<ApplicationError>,
+    #[cfg(feature = "profiling")]
+    profile: Option<ProfileObserver>,
 }
 
-impl<F: FnMut(Duration, &InputState, &mut Draw2d)> ApplicationHandler for Application<F> {
+#[cfg(feature = "profiling")]
+struct ProfileObserver {
+    observe: Box<dyn FnMut(ProfileEvent)>,
+    window: Option<ProfileWindow>,
+}
+
+#[cfg(feature = "profiling")]
+#[derive(PartialEq)]
+struct ProfileWindow {
+    size: PhysicalSize<u32>,
+    scale_factor: f64,
+    drawable: bool,
+}
+
+#[cfg(feature = "profiling")]
+impl ProfileObserver {
+    fn check_window(&mut self, size: PhysicalSize<u32>, scale_factor: f64, drawable: bool) {
+        let current = ProfileWindow {
+            size,
+            scale_factor,
+            drawable,
+        };
+        let changed = self
+            .window
+            .as_ref()
+            .is_some_and(|previous| previous != &current);
+        self.window = Some(current);
+        if changed {
+            (self.observe)(ProfileEvent::Interrupted);
+        }
+    }
+}
+
+impl<F: FnMut(Duration, &InputState, &mut Draw2d) -> UpdateControl> ApplicationHandler
+    for Application<F>
+{
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() || self.error.is_some() {
             return;
@@ -151,8 +235,24 @@ impl<F: FnMut(Duration, &InputState, &mut Draw2d)> ApplicationHandler for Applic
         };
 
         self.input.set_focused(window.has_focus());
+        let ready_at = Instant::now();
+        #[cfg(feature = "profiling")]
+        if let Some(profile) = &mut self.profile {
+            let size = window.inner_size();
+            let scale_factor = window.scale_factor();
+            profile.check_window(
+                size,
+                scale_factor,
+                window_drawable(&window, self.occluded, size),
+            );
+            (profile.observe)(ProfileEvent::Started(renderer.profile_window_sample(
+                ready_at,
+                size,
+                scale_factor,
+            )));
+        }
         self.renderer = Some(renderer);
-        self.timing = Some(UpdateTiming::new(Instant::now()));
+        self.timing = Some(UpdateTiming::new(ready_at));
         window.request_redraw();
         self.window = Some(window);
     }
@@ -171,24 +271,61 @@ impl<F: FnMut(Duration, &InputState, &mut Draw2d)> ApplicationHandler for Applic
         }
 
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => {
+                #[cfg(feature = "profiling")]
+                if let Some(profile) = &mut self.profile {
+                    (profile.observe)(ProfileEvent::Interrupted);
+                }
+                event_loop.exit();
+            }
             WindowEvent::RedrawRequested => {
-                if event_loop.exiting()
-                    || !window_drawable(window, self.occluded, window.inner_size())
-                {
+                if event_loop.exiting() {
+                    return;
+                }
+                let size = window.inner_size();
+                let drawable = window_drawable(window, self.occluded, size);
+                #[cfg(feature = "profiling")]
+                if let Some(profile) = &mut self.profile {
+                    profile.check_window(size, window.scale_factor(), drawable);
+                }
+                if !drawable {
                     return;
                 }
                 let Some(renderer) = &mut self.renderer else {
                     return;
                 };
-                if let Err(error) = renderer.render(&self.drawing) {
+                #[cfg(feature = "profiling")]
+                let mut sample = self
+                    .profile
+                    .as_ref()
+                    .map(|_| RenderSample::new(Instant::now()));
+                let result = renderer.render(
+                    &self.drawing,
+                    #[cfg(feature = "profiling")]
+                    sample.as_mut(),
+                );
+                #[cfg(feature = "profiling")]
+                if let (Some(profile), Some(mut sample)) = (&mut self.profile, sample) {
+                    let finished = Instant::now();
+                    sample.total = finished.duration_since(sample.at);
+                    sample.at = finished;
+                    sample.skipped = !sample.presented;
+                    (profile.observe)(ProfileEvent::Render(sample));
+                }
+                if let Err(error) = result {
                     self.error = Some(ApplicationError::Rendering(error));
                     event_loop.exit();
                 }
             }
             WindowEvent::Occluded(occluded) => {
                 self.occluded = occluded;
-                if window_drawable(window, occluded, window.inner_size()) {
+                let size = window.inner_size();
+                let drawable = window_drawable(window, occluded, size);
+                #[cfg(feature = "profiling")]
+                if let Some(profile) = &mut self.profile {
+                    profile.check_window(size, window.scale_factor(), drawable);
+                }
+                if drawable {
                     window.request_redraw();
                 }
             }
@@ -221,7 +358,13 @@ impl<F: FnMut(Duration, &InputState, &mut Draw2d)> ApplicationHandler for Applic
             }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 self.input.set_cursor_position(None);
-                if window_drawable(window, self.occluded, window.inner_size()) {
+                let size = window.inner_size();
+                let drawable = window_drawable(window, self.occluded, size);
+                #[cfg(feature = "profiling")]
+                if let Some(profile) = &mut self.profile {
+                    profile.check_window(size, window.scale_factor(), drawable);
+                }
+                if drawable {
                     window.request_redraw();
                 }
             }
@@ -246,12 +389,42 @@ impl<F: FnMut(Duration, &InputState, &mut Draw2d)> ApplicationHandler for Applic
                 return;
             }
             let size = window.inner_size();
-            let logical = size.to_logical::<f32>(window.scale_factor());
+            let scale_factor = window.scale_factor();
+            let logical = size.to_logical::<f32>(scale_factor);
             self.drawing.begin_frame((logical.width, logical.height));
+            #[cfg(feature = "profiling")]
+            let callback_started = self.profile.as_ref().map(|_| Instant::now());
+            #[cfg(feature = "profiling")]
+            let control = (self.update)(delta, &self.input, &mut self.drawing);
+            #[cfg(not(feature = "profiling"))]
             (self.update)(delta, &self.input, &mut self.drawing);
+            #[cfg(feature = "profiling")]
+            let callback_times = callback_started.map(|started| (started, Instant::now()));
             self.input.finish_update();
+            #[cfg(feature = "profiling")]
+            if matches!(control, ProfileControl::Exit) {
+                event_loop.exit();
+                return;
+            }
+            #[cfg(not(feature = "profiling"))]
             renderer.report_presentation_rate(Instant::now());
-            if window_drawable(window, self.occluded, size) {
+            #[cfg(feature = "profiling")]
+            if self.profile.is_none() {
+                renderer.report_presentation_rate(Instant::now());
+            }
+            let drawable = window_drawable(window, self.occluded, size);
+            #[cfg(feature = "profiling")]
+            if let (Some(profile), Some((started, finished))) = (&mut self.profile, callback_times)
+            {
+                profile.check_window(size, scale_factor, drawable);
+                (profile.observe)(ProfileEvent::Update(UpdateSample {
+                    at: finished,
+                    callback: finished.duration_since(started),
+                    commands: self.drawing.command_count(),
+                    drawable,
+                }));
+            }
+            if drawable {
                 window.request_redraw();
             }
             timing.skip_missed_deadline(Instant::now());
@@ -353,6 +526,34 @@ fn translate_mouse_button(button: NativeMouseButton) -> MouseButton {
 mod tests {
     use super::*;
     use winit::dpi::Size;
+
+    #[cfg(feature = "profiling")]
+    #[test]
+    fn profiling_reports_window_changes_without_interrupting_identical_snapshots() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        let interruptions = Rc::new(Cell::new(0));
+        let observed = Rc::clone(&interruptions);
+        let mut profile = ProfileObserver {
+            observe: Box::new(move |event| {
+                assert!(matches!(event, ProfileEvent::Interrupted));
+                observed.set(observed.get() + 1);
+            }),
+            window: None,
+        };
+        let size = PhysicalSize::new(640, 480);
+        profile.check_window(size, 1.0, true);
+        profile.check_window(size, 1.0, true);
+        assert_eq!(interruptions.get(), 0);
+
+        let resized = PhysicalSize::new(800, 480);
+        profile.check_window(resized, 1.0, true);
+        profile.check_window(resized, 1.25, true);
+        profile.check_window(resized, 1.25, false);
+        profile.check_window(resized, 1.25, false);
+        assert_eq!(interruptions.get(), 3);
+    }
 
     #[test]
     fn window_config_requests_a_resizable_window_with_the_configured_title_and_size() {

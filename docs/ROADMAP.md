@@ -7,6 +7,8 @@ time. Milestone 4 added keyboard and mouse input to the update callback.
 Milestone 5 added a GPU surface, graphics pipeline, and first colored triangle.
 Milestone 6 established the 2D drawing API and interactive sandbox scene.
 Assignment 006B extends it with filled circles, outlines, and lines.
+Assignment 006C adds repeatable CPU and native rendering measurements for
+that foundation.
 Milestones 7 through 13 describe planned work.
 [Windows smoke check](../README.md#manual-windows-smoke-check)
 

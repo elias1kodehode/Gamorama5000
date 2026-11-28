@@ -7,11 +7,42 @@ use winit::event_loop::OwnedDisplayHandle;
 use winit::window::Window;
 
 use crate::drawing::{Draw2d, Vertex};
+#[cfg(feature = "profiling")]
+use crate::profiling::{RenderSample, WindowSample};
 
 const GEOMETRY_SHADER: &str = include_str!("shaders/geometry_2d.wgsl");
 const VERTEX_STRIDE: u64 = size_of::<[f32; 6]>() as u64;
 const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 2] =
     wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x4];
+
+// Keep stage timers and their optional runtime checks out of default builds.
+macro_rules! measure_stage {
+    ($profile:ident, $field:ident, $operation:expr) => {{
+        #[cfg(not(feature = "profiling"))]
+        {
+            $operation
+        }
+        #[cfg(feature = "profiling")]
+        {
+            measure(
+                $profile.as_deref_mut().map(|sample| &mut sample.$field),
+                || $operation,
+            )
+        }
+    }};
+}
+
+#[cfg(feature = "profiling")]
+fn measure<T>(duration: Option<&mut Duration>, operation: impl FnOnce() -> T) -> T {
+    if let Some(duration) = duration {
+        let started = Instant::now();
+        let result = operation();
+        *duration += started.elapsed();
+        result
+    } else {
+        operation()
+    }
+}
 
 pub(crate) struct Renderer {
     surface: wgpu::Surface<'static>,
@@ -113,7 +144,43 @@ impl Renderer {
         self.gpu_error.get().cloned().map_or(Ok(()), Err)
     }
 
-    pub(crate) fn render(&mut self, drawing: &Draw2d) -> Result<(), String> {
+    #[cfg(feature = "profiling")]
+    pub(crate) fn profile_window_sample(
+        &self,
+        at: Instant,
+        size: PhysicalSize<u32>,
+        scale_factor: f64,
+    ) -> WindowSample {
+        let logical = size.to_logical::<f32>(scale_factor);
+        let info = self.adapter.get_info();
+        let present_mode = drawable_size(size)
+            .and_then(|size| {
+                self.surface
+                    .get_default_config(&self.adapter, size.width, size.height)
+            })
+            .map(|config| format!("{:?}", config.present_mode));
+        WindowSample {
+            at,
+            logical: (logical.width, logical.height),
+            physical: (size.width, size.height),
+            scale_factor,
+            adapter: info.name,
+            backend: format!("{:?}", info.backend),
+            device_type: format!("{:?}", info.device_type),
+            present_mode,
+        }
+    }
+
+    pub(crate) fn render(
+        &mut self,
+        drawing: &Draw2d,
+        #[cfg(feature = "profiling")] mut profile: Option<&mut RenderSample>,
+    ) -> Result<(), String> {
+        #[cfg(feature = "profiling")]
+        if let Some(sample) = profile.as_deref_mut() {
+            sample.commands = drawing.command_count();
+            sample.buffer_capacity = self.vertex_buffer.as_ref().map_or(0, wgpu::Buffer::size);
+        }
         self.check_error()?;
         let Some(mut size) = drawable_size(self.window.inner_size()) else {
             return Ok(());
@@ -122,7 +189,10 @@ impl Renderer {
             self.configure_surface(size)?;
         }
 
-        let mut frame = self.acquire_frame()?;
+        let mut frame = self.acquire_frame(
+            #[cfg(feature = "profiling")]
+            profile.as_deref_mut(),
+        )?;
         let surface_was_lost = matches!(frame, CurrentSurfaceTexture::Lost);
         if surface_was_lost || matches!(frame, CurrentSurfaceTexture::Outdated) {
             if surface_was_lost {
@@ -134,18 +204,31 @@ impl Renderer {
             };
             size = latest_size;
             self.configure_surface(size)?;
-            frame = self.acquire_frame()?;
+            frame = self.acquire_frame(
+                #[cfg(feature = "profiling")]
+                profile.as_deref_mut(),
+            )?;
         }
 
         check_acquisition(&frame, surface_was_lost)?;
         let logical = size.to_logical::<f32>(self.window.scale_factor());
         let viewport = (logical.width, logical.height);
         match frame {
-            CurrentSurfaceTexture::Success(texture) => {
-                self.present_frame(texture, drawing, viewport)
-            }
+            CurrentSurfaceTexture::Success(texture) => self.present_frame(
+                texture,
+                drawing,
+                viewport,
+                #[cfg(feature = "profiling")]
+                profile,
+            ),
             CurrentSurfaceTexture::Suboptimal(texture) => {
-                self.present_frame(texture, drawing, viewport)?;
+                self.present_frame(
+                    texture,
+                    drawing,
+                    viewport,
+                    #[cfg(feature = "profiling")]
+                    profile,
+                )?;
                 self.configured_size = None;
                 Ok(())
             }
@@ -192,14 +275,42 @@ impl Renderer {
         Ok(())
     }
 
-    fn acquire_frame(&self) -> Result<CurrentSurfaceTexture, String> {
-        let frame = self.surface.get_current_texture();
+    fn acquire_frame(
+        &self,
+        #[cfg(feature = "profiling")] mut profile: Option<&mut RenderSample>,
+    ) -> Result<CurrentSurfaceTexture, String> {
+        let frame = measure_stage!(profile, acquisition, self.surface.get_current_texture());
+        #[cfg(feature = "profiling")]
+        if let Some(sample) = profile
+            && matches!(
+                frame,
+                CurrentSurfaceTexture::Timeout
+                    | CurrentSurfaceTexture::Occluded
+                    | CurrentSurfaceTexture::Outdated
+                    | CurrentSurfaceTexture::Lost
+            )
+        {
+            sample.recoverable_failures += 1;
+        }
         self.check_error()?;
         Ok(frame)
     }
 
-    fn upload_vertices(&mut self, drawing: &Draw2d, viewport: (f32, f32)) -> Result<u32, String> {
-        drawing.generate_vertices(viewport, &mut self.vertices);
+    fn upload_vertices(
+        &mut self,
+        drawing: &Draw2d,
+        viewport: (f32, f32),
+        #[cfg(feature = "profiling")] mut profile: Option<&mut RenderSample>,
+    ) -> Result<u32, String> {
+        measure_stage!(
+            profile,
+            geometry,
+            drawing.generate_vertices(viewport, &mut self.vertices)
+        );
+        #[cfg(feature = "profiling")]
+        if let Some(sample) = profile.as_deref_mut() {
+            sample.vertices = self.vertices.len() as u64;
+        }
         let count = u32::try_from(self.vertices.len())
             .map_err(|_| "The 2D frame has too many vertices".to_owned())?;
         if count == 0 {
@@ -213,21 +324,41 @@ impl Renderer {
                 "The 2D geometry exceeds the graphics device's vertex buffer limit".to_owned()
             })?;
         if capacity > current {
-            self.vertex_buffer = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("2D vertex buffer"),
-                size: capacity,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }));
+            let buffer = measure_stage!(profile, buffer_growth, {
+                self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("2D vertex buffer"),
+                    size: capacity,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                })
+            });
+            self.vertex_buffer = Some(buffer);
             self.check_error()?;
+            #[cfg(feature = "profiling")]
+            if let Some(sample) = profile.as_deref_mut() {
+                sample.reallocations += 1;
+                sample.buffer_capacity = capacity;
+            }
         }
         let buffer = self
             .vertex_buffer
             .as_ref()
             .expect("nonempty geometry has a vertex buffer");
-        encode_vertices(&self.vertices, &mut self.upload_bytes);
-        self.queue.write_buffer(buffer, 0, &self.upload_bytes);
+        measure_stage!(
+            profile,
+            serialization,
+            encode_vertices(&self.vertices, &mut self.upload_bytes)
+        );
+        measure_stage!(
+            profile,
+            write_buffer,
+            self.queue.write_buffer(buffer, 0, &self.upload_bytes)
+        );
         self.check_error()?;
+        #[cfg(feature = "profiling")]
+        if let Some(sample) = profile {
+            sample.uploaded_bytes = self.upload_bytes.len() as u64;
+        }
         Ok(count)
     }
 
@@ -236,8 +367,42 @@ impl Renderer {
         frame: wgpu::SurfaceTexture,
         drawing: &Draw2d,
         viewport: (f32, f32),
+        #[cfg(feature = "profiling")] mut profile: Option<&mut RenderSample>,
     ) -> Result<(), String> {
-        let vertex_count = self.upload_vertices(drawing, viewport)?;
+        let vertex_count = self.upload_vertices(
+            drawing,
+            viewport,
+            #[cfg(feature = "profiling")]
+            profile.as_deref_mut(),
+        )?;
+        let commands = measure_stage!(
+            profile,
+            encoding,
+            self.encode_frame(&frame, drawing, vertex_count)
+        )?;
+        #[cfg(feature = "profiling")]
+        if let Some(sample) = profile.as_deref_mut() {
+            sample.draw_calls = u32::from(vertex_count != 0);
+        }
+        measure_stage!(profile, submit, self.queue.submit([commands]));
+        self.check_error()?;
+        self.window.pre_present_notify();
+        measure_stage!(profile, present, self.queue.present(frame));
+        self.check_error()?;
+        #[cfg(feature = "profiling")]
+        if let Some(sample) = profile {
+            sample.presented = true;
+        }
+        self.frames_presented += 1;
+        Ok(())
+    }
+
+    fn encode_frame(
+        &self,
+        frame: &wgpu::SurfaceTexture,
+        drawing: &Draw2d,
+        vertex_count: u32,
+    ) -> Result<wgpu::CommandBuffer, String> {
         let [r, g, b, a] = drawing.clear_color().components().map(f64::from);
         // Source-over blends into a premultiplied target.
         let clear = wgpu::Color {
@@ -277,13 +442,7 @@ impl Renderer {
             }
         }
         self.check_error()?;
-        self.queue.submit([encoder.finish()]);
-        self.check_error()?;
-        self.window.pre_present_notify();
-        self.queue.present(frame);
-        self.check_error()?;
-        self.frames_presented += 1;
-        Ok(())
+        Ok(encoder.finish())
     }
 }
 
@@ -326,7 +485,7 @@ fn buffer_capacity(current: u64, required: u64, limit: u64) -> Option<u64> {
     )
 }
 
-fn encode_vertices(vertices: &[Vertex], bytes: &mut Vec<u8>) {
+pub(crate) fn encode_vertices(vertices: &[Vertex], bytes: &mut Vec<u8>) {
     bytes.clear();
     for vertex in vertices {
         for component in vertex.position.into_iter().chain(vertex.color) {

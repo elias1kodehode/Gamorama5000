@@ -71,6 +71,23 @@ cargo test --workspace
 
 The rendering tests exercise primitive geometry, stroke thickness, order and alpha preservation, invalid inputs, viewport changes, shader validation, and renderer policies without creating a window or GPU device.
 
+## Rendering benchmark
+
+Run the benchmark in release mode from the workspace root. CPU mode measures
+command submission, geometry expansion, and vertex serialization in a fixed
+logical viewport. Window mode uses the native renderer and includes CPU-side
+frame timings and presentation counters.
+
+```powershell
+cargo run --release -p gamorama5000-benchmark -- --mode cpu --workload mixed --count 1000 --csv target/006c-cpu-mixed.csv
+cargo run --release -p gamorama5000-benchmark -- --mode window --workload mixed --count 1000 --csv target/006c-window-mixed.csv
+```
+
+Window mode needs an interactive desktop and a compatible graphics adapter.
+Leave the benchmark window visible at its initial size until the run ends.
+Use `cargo run --release -p gamorama5000-benchmark -- --help` for workload,
+seed, motion, warm-up, and duration options. [Benchmark methodology](docs/BENCHMARKING.md)
+
 ## Manual Windows smoke check
 
 Run the sandbox from PowerShell in an interactive Windows desktop session, on a display with room for the requested client area and the window frame. These steps verify presentation and native window behavior at runtime.
@@ -91,3 +108,4 @@ Run the sandbox from PowerShell in an interactive Windows desktop session, on a 
 - [Architecture](docs/ARCHITECTURE.md)
 - [Provisional roadmap](docs/ROADMAP.md)
 - [Architectural decisions](docs/DECISIONS.md)
+- [Rendering benchmark](docs/BENCHMARKING.md)

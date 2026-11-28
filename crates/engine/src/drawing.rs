@@ -200,6 +200,11 @@ impl Draw2d {
         self.clear_color
     }
 
+    #[cfg(feature = "profiling")]
+    pub(crate) fn command_count(&self) -> usize {
+        self.commands.len()
+    }
+
     pub(crate) fn generate_vertices(&self, viewport: (f32, f32), vertices: &mut Vec<Vertex>) {
         vertices.clear();
         let (width, height) = viewport;

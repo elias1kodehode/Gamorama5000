@@ -452,6 +452,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gamorama5000-benchmark"
+version = "0.1.0"
+dependencies = [
+ "gamorama5000-engine",
+]
+
+[[package]]
 name = "gamorama5000-engine"
 version = "0.1.0"
 dependencies = [

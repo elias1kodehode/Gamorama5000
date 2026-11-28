@@ -81,6 +81,12 @@ centered lines with flat caps. The drawing module triangulates these through
 the retained command and batching path, keeping graphics resources independent
 of individual shapes.
 
+### Rendering measurements before optimization
+
+Assignment 006C adds reproducible CPU and native window benchmarks for the
+existing 2D renderer. Measuring the current geometry, upload, and presentation
+paths provides a baseline for evaluating later renderer proposals.
+
 ## Foundation implementation choices
 
 Use a virtual workspace, Rust edition 2024, and Cargo resolver version 3. The
@@ -147,6 +153,16 @@ CPU and vertex cost per circle. Reuse the first ring points to close the final
 segment. Partition strokes into triangles with disjoint interiors to preserve
 source-over blending at shared edges. The supplied boundaries remain the
 outer bounds of outlined shapes, and line thickness is centered on its path.
+
+## Benchmark implementation choices
+
+Keep measurement behind the engine's `profiling` feature and workload and
+report logic in a separate executable. Share production geometry and encoding
+code so CPU tests exercise the same work as native frames. Bound stored
+samples, separate warm-up from measurement, and report the actual elapsed
+measurement window. Record presentation counts alongside CPU timings so
+window pacing and draw cost can be examined separately. Export labeled summary
+rows to CSV for comparisons using standard tools. [Benchmark methodology](BENCHMARKING.md)
 
 ## Future proposals
 
