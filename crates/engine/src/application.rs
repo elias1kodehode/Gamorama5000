@@ -1,16 +1,17 @@
 use std::error::Error;
 use std::fmt;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::error::OsError;
 use winit::event::{MouseButton as NativeMouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowAttributes, WindowId};
 
 use crate::input::{InputState, Key, MouseButton};
+use crate::rendering::{FrameOutcome, Renderer};
 use crate::timing::UpdateTiming;
 
 /// The initial configuration of the application's resizable window.
@@ -39,6 +40,10 @@ pub enum ApplicationError {
     EventLoopCreation(String),
     /// The native window could not be created.
     WindowCreation(String),
+    /// The renderer could not initialize its graphics resources.
+    GraphicsInitialization(String),
+    /// Rendering encountered an unrecoverable failure.
+    Rendering(String),
     /// The native event loop failed while running.
     EventLoopRun(String),
 }
@@ -52,6 +57,10 @@ impl fmt::Display for ApplicationError {
             Self::WindowCreation(message) => {
                 write!(formatter, "Could not create the window: {message}")
             }
+            Self::GraphicsInitialization(message) => {
+                write!(formatter, "Could not initialize graphics: {message}")
+            }
+            Self::Rendering(message) => write!(formatter, "Rendering failed: {message}"),
             Self::EventLoopRun(message) => write!(formatter, "The event loop failed: {message}"),
         }
     }
@@ -61,18 +70,18 @@ impl Error for ApplicationError {}
 
 /// Opens a native window and calls `update` until the window is closed.
 ///
-/// Call this once per process from the application's main thread. After the
-/// window is ready, the engine targets 60 updates per second. The callback
-/// receives the elapsed time since the last update started (or since the window
-/// became ready for the first update), capped at 100 milliseconds. The engine
+/// Call this once per process from the application's main thread. Once the
+/// window and renderer are ready, the engine targets 60 updates per second.
+/// The callback receives elapsed time since the last update began, or since
+/// readiness on the first update, capped at 100 milliseconds. The engine
 /// skips missed deadlines. The callback can query held input, transitions
 /// since the preceding update, and the last known client-area cursor position.
 /// Keep the callback short so the event loop can process window events.
 ///
 /// # Errors
 ///
-/// Returns an error if the event loop or window cannot be created, or if the
-/// event loop fails while running.
+/// Returns an error if native windowing or graphics cannot initialize, or if
+/// the event loop or renderer fails while running.
 ///
 /// # Panics
 ///
@@ -90,13 +99,16 @@ pub fn run(
         update,
         input: InputState::default(),
         timing: None,
+        renderer: None,
         window: None,
-        window_error: None,
+        occluded: false,
+        retry_redraw: false,
+        error: None,
     };
     let result = event_loop.run_app(&mut application);
 
-    if let Some(error) = application.window_error {
-        return Err(ApplicationError::WindowCreation(error.to_string()));
+    if let Some(error) = application.error {
+        return Err(error);
     }
     result.map_err(|error| ApplicationError::EventLoopRun(error.to_string()))
 }
@@ -106,27 +118,41 @@ struct Application<F> {
     update: F,
     input: InputState,
     timing: Option<UpdateTiming>,
-    window: Option<Window>,
-    window_error: Option<OsError>,
+    renderer: Option<Renderer>,
+    window: Option<Arc<Window>>,
+    occluded: bool,
+    retry_redraw: bool,
+    error: Option<ApplicationError>,
 }
 
 impl<F: FnMut(Duration, &InputState)> ApplicationHandler for Application<F> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() || self.window_error.is_some() {
+        if self.window.is_some() || self.error.is_some() {
             return;
         }
 
-        match event_loop.create_window(self.config.attributes()) {
-            Ok(window) => {
-                self.input.set_focused(window.has_focus());
-                self.window = Some(window);
-                self.timing = Some(UpdateTiming::new(Instant::now()));
-            }
+        let window = match event_loop.create_window(self.config.attributes()) {
+            Ok(window) => Arc::new(window),
             Err(error) => {
-                self.window_error = Some(error);
+                self.error = Some(ApplicationError::WindowCreation(error.to_string()));
                 event_loop.exit();
+                return;
             }
-        }
+        };
+        let renderer = match Renderer::new(Arc::clone(&window), event_loop.owned_display_handle()) {
+            Ok(renderer) => renderer,
+            Err(error) => {
+                self.error = Some(ApplicationError::GraphicsInitialization(error));
+                event_loop.exit();
+                return;
+            }
+        };
+
+        self.input.set_focused(window.has_focus());
+        self.renderer = Some(renderer);
+        self.timing = Some(UpdateTiming::new(Instant::now()));
+        window.request_redraw();
+        self.window = Some(window);
     }
 
     fn window_event(
@@ -144,6 +170,30 @@ impl<F: FnMut(Duration, &InputState)> ApplicationHandler for Application<F> {
 
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::RedrawRequested => {
+                self.retry_redraw = false;
+                if event_loop.exiting() || self.occluded || window.is_minimized() == Some(true) {
+                    return;
+                }
+                let Some(renderer) = &mut self.renderer else {
+                    return;
+                };
+                renderer.resize(window.inner_size());
+                match renderer.render() {
+                    Ok(FrameOutcome::Done) => {}
+                    Ok(FrameOutcome::Retry) => self.retry_redraw = true,
+                    Err(error) => {
+                        self.error = Some(ApplicationError::Rendering(error));
+                        event_loop.exit();
+                    }
+                }
+            }
+            WindowEvent::Occluded(occluded) => {
+                self.occluded = occluded;
+                if !occluded {
+                    window.request_redraw();
+                }
+            }
             WindowEvent::Focused(focused) => self.input.set_focused(focused),
             WindowEvent::KeyboardInput {
                 event,
@@ -168,10 +218,13 @@ impl<F: FnMut(Duration, &InputState)> ApplicationHandler for Application<F> {
                 });
                 self.input.set_cursor_position(position);
             }
-            WindowEvent::CursorLeft { .. }
-            | WindowEvent::Moved(_)
-            | WindowEvent::Resized(_)
-            | WindowEvent::ScaleFactorChanged { .. } => self.input.set_cursor_position(None),
+            WindowEvent::CursorLeft { .. } | WindowEvent::Moved(_) => {
+                self.input.set_cursor_position(None);
+            }
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                self.input.set_cursor_position(None);
+                window.request_redraw();
+            }
             _ => {}
         }
     }
@@ -185,8 +238,19 @@ impl<F: FnMut(Duration, &InputState)> ApplicationHandler for Application<F> {
         };
 
         if let Some(delta) = timing.update_if_due(Instant::now()) {
+            if let Some(Err(error)) = self.renderer.as_ref().map(Renderer::check_error) {
+                self.error = Some(ApplicationError::Rendering(error));
+                event_loop.exit();
+                return;
+            }
             (self.update)(delta, &self.input);
             self.input.finish_update();
+            if self.retry_redraw {
+                self.retry_redraw = false;
+                if let Some(window) = &self.window {
+                    window.request_redraw();
+                }
+            }
             timing.skip_missed_deadline(Instant::now());
         }
         event_loop.set_control_flow(ControlFlow::WaitUntil(timing.next_deadline()));

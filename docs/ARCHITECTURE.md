@@ -9,12 +9,12 @@ compatibility wherever practical.
 
 | Package | Directory | Responsibility |
 | --- | --- | --- |
-| `gamorama5000-engine` | `crates/engine/` | Reusable library that owns the native window, application event loop, update timing, and input state. |
-| `gamorama5000-sandbox` | `sandbox/` | Executable that configures the window and reports measured update timing and input. |
+| `gamorama5000-engine` | `crates/engine/` | Reusable library that owns the native window, event loop, update timing, input state, and graphics pipeline. |
+| `gamorama5000-sandbox` | `sandbox/` | Executable that opens the engine window, displays its sample triangle, and reports update timing and input. |
 
 The root Cargo manifest groups both packages in a virtual workspace. The sandbox
-has a local path dependency on the engine. The engine is the only package with a
-direct dependency on winit.
+has a local path dependency on the engine. The engine owns the direct dependencies
+on winit, wgpu, and pollster.
 
 ## Window and application lifecycle
 
@@ -25,14 +25,16 @@ the resulting physical dimensions. The sandbox requests `Gamorama5000 Sandbox`
 and 1280 × 720 logical pixels.
 
 An application calls `run(config, update)` once per process on its main thread.
-The engine starts the event loop and retains a single resizable window created
-when winit calls `resumed`. The operating system handles the native window
-controls. A close request stops updates and tells the loop to exit, after which
-`run` returns `Ok(())`. `ApplicationError` identifies failures in event loop
-creation, window creation, or event loop execution.
+The engine starts the event loop and creates a single resizable window when
+winit calls `resumed`. The operating system handles the native window controls.
+A close request stops updates and tells the loop to exit, after which `run`
+returns `Ok(())`. `ApplicationError` distinguishes failures in window or event
+loop setup and event loop execution. Graphics errors use
+`ApplicationError::GraphicsInitialization(String)` during startup and
+`ApplicationError::Rendering(String)` while running.
 
-Winit types and handlers are internal to the engine. The event loop gives the
-engine a place to integrate rendering in a later milestone.
+Native window and graphics types stay internal to the engine. The application
+callback continues to receive elapsed time and a read-only input view.
 
 ## Game loop and timing
 
@@ -41,14 +43,14 @@ The update callback accepts a standard-library `Duration` and a shared
 mutate captured application state. The callback runs on the same thread as
 window events, so long updates can delay work on that thread.
 
-The engine targets 60 updates per second using monotonic `Instant` values.
-It schedules the first update one interval after window creation. In winit's
-`about_to_wait` callback, it checks the current time and runs at most one
-update when the deadline is due. Between updates, the event loop uses
-`WaitUntil` to sleep until an event or the next deadline.
+The engine targets 60 updates per second using monotonic `Instant` values. It
+schedules the first update one interval after the window and renderer are
+ready. In winit's `about_to_wait` callback, it checks the current time and runs
+at most one update when the deadline is due. Between updates, the event loop
+uses `WaitUntil` to sleep until an event or the next deadline.
 
 The engine measures elapsed time from the preceding update start, or from
-window readiness for the first update. It caps the callback's delta at 100 ms.
+startup readiness for the first update. It caps the callback's delta at 100 ms.
 The schedule advances from the preceding deadline during normal operation.
 When the following deadline is already due, including after a long callback,
 the engine drops missed updates and sets a new deadline one interval from the
@@ -91,6 +93,41 @@ is unavailable before the first valid move, outside the client area, and
 after a window move, resize, or scale-factor change until a fresh move event
 supplies a valid position. Cursor motion can update the position while the
 window is unfocused when the operating system delivers a move event.
+
+## GPU initialization and triangle
+
+The engine shares one `Arc<Window>` between application state and the wgpu
+surface. The owned window handle lets wgpu's safe surface constructor keep the
+native window alive for as long as it needs it. The private renderer chooses a
+graphics adapter compatible with the surface, requests a device and command
+queue, and creates the render pipeline. Pollster waits for asynchronous GPU
+setup inside the synchronous startup handler. The renderer implementation is
+in `rendering.rs` and its shader is in `shaders/triangle.wgsl`.
+[wgpu API](https://docs.rs/wgpu/30.0.2/wgpu/) · [pollster API](https://docs.rs/pollster/1.0.3/pollster/)
+
+On `RedrawRequested`, the renderer acquires a surface texture, clears it to a
+dark color, draws three vertices, and submits the frame for presentation. The
+WGSL vertex shader uses `vertex_index` to select a fixed position and color
+for each vertex. The fragment shader outputs the color interpolated from the
+three vertices. [WGSL specification](https://gpuweb.github.io/gpuweb/wgsl/)
+
+The surface uses the latest physical client size, and changes are applied on
+the next drawable redraw. Zero dimensions skip configuration and drawing.
+The engine skips redraws while the window is minimized or occluded and requests
+a redraw after startup, resize, a display scale change, or the end of reported
+occlusion. Surface configuration uses adapter-supported settings and rebuilds
+the pipeline if the target format changes. Native redraw and the game update
+have separate event-loop paths.
+
+An outdated surface is reconfigured and a lost surface is recreated when its
+device is still usable. Both recovery paths attempt acquisition once more in
+the same redraw. The renderer presents a suboptimal texture and refreshes the
+configuration on a later redraw. A timeout, another outdated result after
+reconfiguration, or a new loss during that attempt can defer the frame to an
+existing update deadline. The renderer allows up to three scheduled retries.
+An occluded acquisition skips drawing until a later native redraw. Surface
+loss after recreation, exhausted retries, validation failure, or a captured
+device error stops the event loop and returns a rendering error.
 
 ## Planned systems
 

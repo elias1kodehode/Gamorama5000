@@ -57,6 +57,15 @@ Assignment 004 adds keyboard and mouse state through the update callback.
 Engine-defined key and mouse button types keep the sandbox and other callers
 independent of native event types. Input uses the existing window dependency.
 
+### Wgpu and WGSL for the first GPU draw
+
+Assignment 005 approves wgpu 30.0.2 for native graphics and pollster 1.0.3 to
+wait for asynchronous initialization. Wgpu provides portable access to drivers
+and surfaces. The engine owns the pipeline and writes the shader in WGSL.
+Pollster bridges the GPU setup calls into the existing synchronous event loop.
+Both dependencies belong to the engine.
+[wgpu API](https://docs.rs/wgpu/30.0.2/wgpu/) · [pollster API](https://docs.rs/pollster/1.0.3/pollster/)
+
 ## Foundation implementation choices
 
 Use a virtual workspace, Rust edition 2024, and Cargo resolver version 3. The
@@ -95,6 +104,20 @@ Represent the cursor in logical client coordinates to match the window size
 units. Invalidate the cached position on window geometry changes and wait for
 a fresh position from the operating system. Keep input event processing
 separate from update scheduling so input does not change update cadence.
+
+## Graphics implementation choices
+
+Share ownership of the native window with the surface using `Arc<Window>` so
+the surface can hold its window handle through the safe wgpu API. Keep the
+render pipeline private while the engine draws a single built-in triangle from
+shader constants. Use physical client dimensions for the surface and pause
+drawing when its dimensions are zero or the window is occluded.
+
+Draw in response to native redraw requests, and request a frame when opening or
+restoring a drawable window or changing its size. This allows the static scene
+to stay visible while avoiding a draw on every game update. Reuse update
+deadlines to pace transient acquisition retries. Return fatal graphics errors
+to the caller so a failed renderer exits cleanly.
 
 ## Future proposals
 

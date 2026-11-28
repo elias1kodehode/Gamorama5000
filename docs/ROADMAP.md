@@ -3,8 +3,9 @@
 This roadmap is provisional. Milestone 1 established the workspace, engine
 library, sandbox, and project documentation. Milestone 2 added the first native
 window and application lifecycle. Milestone 3 added paced updates and delta
-time. Milestone 4 adds keyboard and mouse input to the update callback.
-Milestones 5 through 13 describe planned work.
+time. Milestone 4 added keyboard and mouse input to the update callback.
+Milestone 5 adds a GPU surface, graphics pipeline, and first colored triangle.
+Milestones 6 through 13 describe planned work.
 [Windows smoke check](../README.md#manual-windows-smoke-check)
 
 1. Project foundation

@@ -2,6 +2,7 @@
 
 mod application;
 mod input;
+mod rendering;
 mod timing;
 
 pub use application::{ApplicationError, WindowConfig, run};
