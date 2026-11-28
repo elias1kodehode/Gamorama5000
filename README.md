@@ -17,7 +17,7 @@ cargo build --workspace
 cargo run -p gamorama5000-sandbox
 ```
 
-The sandbox opens a resizable window titled `Gamorama5000 Sandbox` and requests an initial client area of 1280 × 720 logical pixels. Use WASD to move the green rectangle at 260 logical pixels per second. The stationary orange triangle blends over a blue rectangle against a dark background. Native graphics startup requires a compatible GPU adapter and driver.
+The sandbox opens a resizable window titled `Gamorama5000 Sandbox` and requests an initial client area of 1280 × 720 logical pixels. Its scene shows filled circles, circle and rectangle outlines, lines at several angles, and overlapping translucent shapes. Use WASD to move the player rectangle at 260 logical pixels per second. Its center connects to the mouse cursor while a valid client-area position is available. Native graphics startup requires a compatible GPU adapter and driver.
 
 The terminal identifies the graphics adapter at startup. It reports input transitions, and about once per second it reports the measured update rate, average update delta, held demo controls, and cursor position when available. The renderer reports successful presentations per second separately.
 
@@ -34,17 +34,29 @@ use gamorama5000_engine::{Color, run};
 
 run(config, |_, _, draw| {
     draw.set_clear_color(Color::rgba(0.02, 0.03, 0.05, 1.0));
-    draw.fill_rectangle(24.0, 30.0, 120.0, 80.0, Color::rgba(0.1, 0.4, 0.9, 1.0));
-    draw.fill_triangle(
-        [100.0, 20.0],
-        [55.0, 135.0],
-        [170.0, 135.0],
-        Color::rgba(1.0, 0.35, 0.1, 0.6),
-    );
+    let blue = Color::rgba(0.1, 0.4, 0.9, 1.0);
+    let orange = Color::rgba(1.0, 0.35, 0.1, 0.6);
+    draw.fill_rectangle(24.0, 30.0, 120.0, 80.0, blue);
+    draw.stroke_rectangle(16.0, 22.0, 136.0, 96.0, 4.0, orange);
+    draw.fill_triangle([100.0, 20.0], [55.0, 135.0], [170.0, 135.0], orange);
+    draw.fill_circle(228.0, 68.0, 30.0, blue);
+    draw.stroke_circle(228.0, 68.0, 38.0, 4.0, orange);
+    draw.draw_line([182.0, 112.0], [264.0, 136.0], 5.0, blue);
 })?;
 ```
 
-`fill_rectangle` takes a top-left point, a positive width and height, and a color. `fill_triangle` takes three `[x, y]` points and a color. Shapes with non-finite coordinates are skipped. The `viewport_size()` method returns the client width and height in logical pixels. The origin is at the top left, with X increasing rightward and Y increasing downward, matching cursor coordinates.
+The `viewport_size()` method returns the client width and height in logical pixels. Drawing matches the cursor coordinate system. The origin is at the top left, X increases rightward, and Y increases downward. Positions, sizes, and stroke thickness all use logical pixels.
+
+| Method | Geometry |
+| --- | --- |
+| `fill_rectangle(x, y, width, height, color)` | Fills a rectangle from its top-left corner. |
+| `fill_triangle(a, b, c, color)` | Fills a triangle defined by three `[x, y]` points. |
+| `fill_circle(x, y, radius, color)` | Fills a circle centered at `(x, y)`. |
+| `stroke_circle(x, y, radius, thickness, color)` | Strokes inward from the outer radius. Fills the circle when thickness reaches the radius. |
+| `stroke_rectangle(x, y, width, height, thickness, color)` | Strokes inward from the rectangle's edges, using its top-left corner and full outer dimensions. Fills the rectangle when twice the thickness reaches its smaller dimension. |
+| `draw_line(start, end, thickness, color)` | Draws a line of the given total thickness centered between two `[x, y]` endpoints. Its flat caps end at those points. |
+
+Dimensions, radii, and thickness must be positive. The engine ignores non-finite geometry, zero-length lines, and shapes whose derived coordinates cannot be represented safely.
 
 `Color::rgba` takes normalized linear-light RGB and straight alpha. It clamps each channel to the range from 0 to 1 and treats NaN as zero. Later shapes blend over earlier shapes using source-over blending.
 
@@ -57,7 +69,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-The rendering tests exercise geometry generation, coordinates, frame retention, shader validation, and renderer policies without creating a window or GPU device.
+The rendering tests exercise primitive geometry, stroke thickness, order and alpha preservation, invalid inputs, viewport changes, shader validation, and renderer policies without creating a window or GPU device.
 
 ## Manual Windows smoke check
 
@@ -65,11 +77,11 @@ Run the sandbox from PowerShell in an interactive Windows desktop session, on a 
 
 1. Check that the title bar reads `Gamorama5000 Sandbox`.
 2. Check the initial client area before resizing. At 100% Windows display scaling, 1280 × 720 logical pixels correspond to 1280 × 720 physical pixels inside the frame and below the title bar.
-3. Check for the movable green rectangle, stationary blue rectangle, and translucent orange triangle on the dark background. The overlap between the stationary shapes should show a blended color. Move the green rectangle over the stationary shapes and check that it appears in front of both. Check that the terminal reports the graphics adapter and backend.
-4. Hold W, A, S, and D separately and check that the rectangle moves in the expected directions. Hold W and D together and compare its travel over the same time to its travel with one key. Check that the rectangle stays within the client area when it fits. The terminal should show one press and release per key hold and a held-input report during a longer hold.
-5. Drag a window edge to resize the window, then maximize and restore it. Check that shapes keep their logical sizes and proportions. Leave the window minimized for a few seconds and check that updates continue while the presentation rate drops to zero. Restore the window and check that drawing resumes. If a second monitor uses a different display scale, move the window to it and check that the scene continues to match the logical client size.
+3. Check for three increasingly large filled circles in the upper left, a thick translucent ring overlapping the largest circle, and a thin pale ring beside it. Look for a blended color in the overlap and an even ring where it crosses the background. Compare the corners of the translucent rectangle outline in the upper right with its straight edges. They should have the same opacity. Check the horizontal, vertical, and diagonal lines in the lower right and the graphics adapter report in the terminal.
+4. Hold W, A, S, and D separately and check that the player rectangle moves in the expected directions. Hold W and D together and compare its travel over the same time to its travel with one key. Check that the rectangle stays within the client area when it fits. The terminal should show one press and release per key hold and a held-input report during a longer hold.
+5. Drag a window edge to resize the window, then maximize and restore it. Check that circles stay round and shapes keep their logical sizes and proportions. Leave the window minimized for a few seconds and check that updates continue while the presentation rate drops to zero. Restore the window and check that drawing resumes. If a second monitor uses a different display scale, move the window to it and check that the scene continues to match the logical client size.
 6. Let the sandbox run for several seconds and check that updates per second, average update delta, and `frames/s presented` are reported separately. Under light load, expect values around 60 updates per second and 16.7 ms per update. Presentation rate can vary with GPU, operating system scheduling, and window visibility.
-7. Press and release each of the left, right, and middle mouse buttons inside the window. Move the cursor around the client area and check the periodic coordinate report. Move it outside and wait for the next report to show that the position is unavailable.
+7. Move the cursor around the client area. Check that the pale line from the player's center follows the cursor while you move the player and disappears when the cursor leaves the client area. Resize the window and move the cursor again to check that the line uses the fresh position. Press and release the left, right, and middle mouse buttons and check that the cursor and input diagnostics still appear.
 8. With the window focused, hold W until its press is reported, then use Alt+Tab while holding W. Check for a W release when focus is lost. Release W while the other window is focused, return to the sandbox, then press and release W afresh. Check that the new press and release are reported normally.
 9. Close the window and verify that PowerShell returns to the prompt and `$LASTEXITCODE` is `0`.
 

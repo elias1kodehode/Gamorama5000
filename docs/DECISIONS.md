@@ -74,6 +74,13 @@ client coordinates align with input and preserve the size of a shape across
 resizes. GPU resources and presentation belong to the renderer, and the sandbox
 defines the particular geometry and movement in its scene.
 
+### Extended 2D primitives
+
+Assignment 006B adds filled circles, inward circle and rectangle outlines, and
+centered lines with flat caps. The drawing module triangulates these through
+the retained command and batching path, keeping graphics resources independent
+of individual shapes.
+
 ## Foundation implementation choices
 
 Use a virtual workspace, Rust edition 2024, and Cargo resolver version 3. The
@@ -131,6 +138,15 @@ repaint. Keep presentation on the native redraw path so the update scheduler
 and input lifecycle keep their timing. Pace temporary acquisition failures
 with ordinary redraw scheduling so a healthy device can continue after a
 temporary failure. Return fatal graphics errors to the caller.
+
+## Primitive geometry choices
+
+Choose a circle's segment count from a 0.25-logical-pixel chord-error target,
+bounded to 8–256 segments. This scales geometry with radius and puts a bound on
+CPU and vertex cost per circle. Reuse the first ring points to close the final
+segment. Partition strokes into triangles with disjoint interiors to preserve
+source-over blending at shared edges. The supplied boundaries remain the
+outer bounds of outlined shapes, and line thickness is centered on its path.
 
 ## Future proposals
 

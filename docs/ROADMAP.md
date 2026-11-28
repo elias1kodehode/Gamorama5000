@@ -5,7 +5,8 @@ library, sandbox, and project documentation. Milestone 2 added the first native
 window and application lifecycle. Milestone 3 added paced updates and delta
 time. Milestone 4 added keyboard and mouse input to the update callback.
 Milestone 5 added a GPU surface, graphics pipeline, and first colored triangle.
-Milestone 6 adds an engine-owned 2D drawing API and an interactive sandbox scene.
+Milestone 6 established the 2D drawing API and interactive sandbox scene.
+Assignment 006B extends it with filled circles, outlines, and lines.
 Milestones 7 through 13 describe planned work.
 [Windows smoke check](../README.md#manual-windows-smoke-check)
 

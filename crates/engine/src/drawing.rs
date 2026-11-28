@@ -1,3 +1,5 @@
+mod geometry;
+
 /// An RGBA color with linear-light RGB components and straight alpha.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Color([f32; 4]);
@@ -65,15 +67,7 @@ impl Draw2d {
     /// `width` extends to the right and `height` extends downward. Rectangles
     /// with empty or non-finite bounds are ignored.
     pub fn fill_rectangle(&mut self, x: f32, y: f32, width: f32, height: f32, color: Color) {
-        let right = x + width;
-        let bottom = y + height;
-        if x < right && y < bottom && [x, y, right, bottom].into_iter().all(f32::is_finite) {
-            self.commands.push(DrawCommand::Rectangle {
-                top_left: [x, y],
-                bottom_right: [right, bottom],
-                color,
-            });
-        }
+        self.submit_rectangle([x, y], [width, height], None, color);
     }
 
     /// Fills the triangle defined by the three `[x, y]` points `a`, `b`, and `c`.
@@ -83,7 +77,116 @@ impl Draw2d {
     pub fn fill_triangle(&mut self, a: [f32; 2], b: [f32; 2], c: [f32; 2], color: Color) {
         let points = [a, b, c];
         if points.iter().flatten().all(|axis| axis.is_finite()) {
-            self.commands.push(DrawCommand::Triangle { points, color });
+            self.commands.push(DrawCommand {
+                shape: Shape::Triangle(points),
+                color,
+            });
+        }
+    }
+
+    /// Fills a circle centered at `(x, y)` with the given `radius`.
+    ///
+    /// The center and radius are in logical pixels. A nonpositive radius or
+    /// non-finite or unrepresentable geometry is ignored.
+    pub fn fill_circle(&mut self, x: f32, y: f32, radius: f32, color: Color) {
+        self.submit_circle([x, y], radius, None, color);
+    }
+
+    /// Draws an outline inside the circle centered at `(x, y)`.
+    ///
+    /// `radius` gives the outer radius, and `thickness` extends inward. Both
+    /// are in logical pixels. A thickness at least as large as the radius
+    /// fills the circle. Nonpositive lengths or non-finite or unrepresentable
+    /// geometry are ignored.
+    pub fn stroke_circle(&mut self, x: f32, y: f32, radius: f32, thickness: f32, color: Color) {
+        if valid_length(thickness) {
+            self.submit_circle([x, y], radius, Some(thickness), color);
+        }
+    }
+
+    /// Draws an outline inside the rectangle with top-left corner `(x, y)`.
+    ///
+    /// `width` extends right, `height` extends down, and `thickness` extends
+    /// inward from each edge. All values are in logical pixels. If the inset
+    /// consumes the interior, the rectangle is filled. Nonpositive thickness
+    /// or empty, non-finite, or unrepresentable geometry is ignored.
+    pub fn stroke_rectangle(
+        &mut self,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        thickness: f32,
+        color: Color,
+    ) {
+        if valid_length(thickness) {
+            self.submit_rectangle([x, y], [width, height], Some(thickness), color);
+        }
+    }
+
+    /// Draws a line from `start` to `end`, both given as `[x, y]`.
+    ///
+    /// The line has flat ends at the endpoints, and its `thickness` in
+    /// logical pixels is centered on the segment. Zero-length segments,
+    /// nonpositive thickness, and non-finite or unrepresentable geometry are
+    /// ignored.
+    pub fn draw_line(&mut self, start: [f32; 2], end: [f32; 2], thickness: f32, color: Color) {
+        if start != end
+            && valid_length(thickness)
+            && start.into_iter().chain(end).all(f32::is_finite)
+        {
+            self.commands.push(DrawCommand {
+                shape: Shape::Line {
+                    start,
+                    end,
+                    thickness,
+                },
+                color,
+            });
+        }
+    }
+
+    fn submit_rectangle(
+        &mut self,
+        top_left: [f32; 2],
+        [width, height]: [f32; 2],
+        stroke: Option<f32>,
+        color: Color,
+    ) {
+        let [left, top] = top_left;
+        let right = left + width;
+        let bottom = top + height;
+        if left < right
+            && top < bottom
+            && [left, top, right, bottom].into_iter().all(f32::is_finite)
+        {
+            self.commands.push(DrawCommand {
+                shape: Shape::Rectangle {
+                    top_left,
+                    bottom_right: [right, bottom],
+                    stroke,
+                },
+                color,
+            });
+        }
+    }
+
+    fn submit_circle(&mut self, center: [f32; 2], radius: f32, stroke: Option<f32>, color: Color) {
+        if valid_length(radius)
+            && center.into_iter().all(|axis| {
+                let low = axis - radius;
+                let high = axis + radius;
+                low.is_finite() && high.is_finite() && low < high
+            })
+        {
+            self.commands.push(DrawCommand {
+                shape: Shape::Circle {
+                    center,
+                    radius,
+                    stroke,
+                },
+                color,
+            });
         }
     }
 
@@ -105,39 +208,32 @@ impl Draw2d {
         }
 
         for command in &self.commands {
-            match *command {
-                DrawCommand::Rectangle {
-                    top_left: [left, top],
-                    bottom_right: [right, bottom],
-                    color,
-                } => {
-                    let positions = [
-                        [left, top],
-                        [left, bottom],
-                        [right, top],
-                        [right, top],
-                        [left, bottom],
-                        [right, bottom],
-                    ];
-                    append_vertices(positions, color, viewport, vertices);
-                }
-                DrawCommand::Triangle { points, color } => {
-                    append_vertices(points, color, viewport, vertices);
-                }
-            }
+            geometry::append_command(command, viewport, vertices);
         }
     }
 }
 
-enum DrawCommand {
+struct DrawCommand {
+    shape: Shape,
+    color: Color,
+}
+
+enum Shape {
     Rectangle {
         top_left: [f32; 2],
         bottom_right: [f32; 2],
-        color: Color,
+        stroke: Option<f32>,
     },
-    Triangle {
-        points: [[f32; 2]; 3],
-        color: Color,
+    Triangle([[f32; 2]; 3]),
+    Circle {
+        center: [f32; 2],
+        radius: f32,
+        stroke: Option<f32>,
+    },
+    Line {
+        start: [f32; 2],
+        end: [f32; 2],
+        thickness: f32,
     },
 }
 
@@ -147,29 +243,14 @@ pub(crate) struct Vertex {
     pub(crate) color: [f32; 4],
 }
 
-fn append_vertices<const N: usize>(
-    points: [[f32; 2]; N],
-    color: Color,
-    viewport: (f32, f32),
-    vertices: &mut Vec<Vertex>,
-) {
-    let positions = points.map(|point| logical_to_ndc(point, viewport));
-    if positions.iter().flatten().all(|axis| axis.is_finite()) {
-        let color = color.components();
-        vertices.extend(positions.map(|position| Vertex { position, color }));
-    }
-}
-
-fn logical_to_ndc([x, y]: [f32; 2], (width, height): (f32, f32)) -> [f32; 2] {
-    // Keep intermediate calculations finite even for large offscreen positions.
-    let x = 2.0 * f64::from(x) / f64::from(width) - 1.0;
-    let y = 1.0 - 2.0 * f64::from(y) / f64::from(height);
-    [x as f32, y as f32]
+fn valid_length(length: f32) -> bool {
+    length.is_finite() && length > 0.0
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use geometry::logical_to_ndc;
 
     #[test]
     fn rectangle_expands_to_two_triangles_with_a_shared_edge() {

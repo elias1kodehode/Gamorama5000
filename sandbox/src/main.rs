@@ -1,7 +1,7 @@
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use gamorama5000_engine::{Color, ENGINE_NAME, Key, MouseButton, WindowConfig, run};
+use gamorama5000_engine::{Color, Draw2d, ENGINE_NAME, Key, MouseButton, WindowConfig, run};
 
 const DEMO_KEYS: [Key; 5] = [Key::W, Key::A, Key::S, Key::D, Key::Space];
 const DEMO_MOUSE_BUTTONS: [MouseButton; 3] =
@@ -29,27 +29,8 @@ fn main() -> ExitCode {
             i8::from(input.is_key_down(Key::S)) - i8::from(input.is_key_down(Key::W)),
         );
         player_position = move_rectangle(player_position, direction, delta, draw.viewport_size());
-        draw.set_clear_color(Color::rgba(0.015, 0.022, 0.04, 1.0));
-        draw.fill_rectangle(
-            120.0,
-            90.0,
-            300.0,
-            200.0,
-            Color::rgba(0.045, 0.32, 0.67, 1.0),
-        );
-        draw.fill_triangle(
-            [260.0, 40.0],
-            [520.0, 230.0],
-            [225.0, 345.0],
-            Color::rgba(0.95, 0.43, 0.075, 0.62),
-        );
-        draw.fill_rectangle(
-            player_position.0,
-            player_position.1,
-            PLAYER_SIZE.0,
-            PLAYER_SIZE.1,
-            Color::rgba(0.10, 0.80, 0.38, 1.0),
-        );
+        let cursor_position = input.cursor_position();
+        draw_demo(draw, player_position, cursor_position);
 
         for key in DEMO_KEYS {
             if input.is_key_pressed(key) {
@@ -93,7 +74,6 @@ fn main() -> ExitCode {
                 println!("Held input | keys {held_keys:?} | mouse buttons {held_buttons:?}");
             }
 
-            let cursor_position = input.cursor_position();
             if let Some((x, y)) = cursor_position {
                 println!("Cursor position ({x:.1}, {y:.1}) logical pixels");
             } else if cursor_was_available {
@@ -113,6 +93,61 @@ fn main() -> ExitCode {
             eprintln!("{error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+fn draw_demo(
+    draw: &mut Draw2d,
+    (player_x, player_y): (f32, f32),
+    cursor_position: Option<(f64, f64)>,
+) {
+    let blue = Color::rgba(0.10, 0.49, 0.81, 1.0);
+    let pale = Color::rgba(0.75, 0.84, 0.92, 1.0);
+    let amber = Color::rgba(0.90, 0.56, 0.06, 1.0);
+
+    draw.set_clear_color(Color::rgba(0.015, 0.022, 0.04, 1.0));
+    draw.fill_circle(92.0, 140.0, 14.0, blue);
+    draw.fill_circle(173.0, 140.0, 30.0, blue);
+    draw.fill_circle(297.0, 140.0, 58.0, blue);
+    draw.stroke_circle(
+        350.0,
+        174.0,
+        66.0,
+        18.0,
+        Color::rgba(0.90, 0.56, 0.06, 0.65),
+    );
+    draw.stroke_circle(514.0, 140.0, 42.0, 6.0, pale);
+    draw.stroke_rectangle(
+        720.0,
+        76.0,
+        340.0,
+        164.0,
+        14.0,
+        Color::rgba(0.70, 0.22, 0.55, 0.60),
+    );
+
+    draw.draw_line([675.0, 364.0], [931.0, 364.0], 8.0, blue);
+    draw.draw_line([1020.0, 334.0], [1020.0, 535.0], 12.0, pale);
+    draw.draw_line([690.0, 529.0], [936.0, 419.0], 16.0, amber);
+
+    draw.fill_rectangle(
+        player_x,
+        player_y,
+        PLAYER_SIZE.0,
+        PLAYER_SIZE.1,
+        Color::rgba(0.10, 0.80, 0.38, 1.0),
+    );
+    if let Some((cursor_x, cursor_y)) = cursor_position {
+        let center = [
+            player_x + PLAYER_SIZE.0 * 0.5,
+            player_y + PLAYER_SIZE.1 * 0.5,
+        ];
+        draw.draw_line(
+            center,
+            [cursor_x as f32, cursor_y as f32],
+            5.0,
+            Color::rgba(0.92, 0.93, 0.98, 0.88),
+        );
     }
 }
 

@@ -10,7 +10,7 @@ compatibility wherever practical.
 | Package | Directory | Responsibility |
 | --- | --- | --- |
 | `gamorama5000-engine` | `crates/engine/` | Reusable library that owns the native window, event loop, timing, input state, and 2D renderer. |
-| `gamorama5000-sandbox` | `sandbox/` | Executable that submits a 2D scene, updates its movable rectangle, and reports update timing and input. |
+| `gamorama5000-sandbox` | `sandbox/` | Executable that demonstrates drawing primitives, drives a movable rectangle and cursor line, and reports update timing and input. |
 
 The root Cargo manifest groups both packages in a virtual workspace. The sandbox
 has a local path dependency on the engine. The engine owns the direct dependencies
@@ -100,19 +100,19 @@ window is unfocused when the operating system delivers a move event.
 
 The engine clears the drawing collection at the start of each application
 update and sets the clear color to opaque black. The application uses `Draw2d`
-to query the viewport, set a clear color, and submit filled rectangles and
-triangles. The `drawing.rs` module stores these commands with logical positions
+to query the viewport, set a clear color, and submit filled shapes, outlines,
+and lines. The `drawing.rs` module stores these commands with logical positions
 and colors in submission order. The engine retains the latest completed scene
-for native redraws. The sandbox owns both the scene geometry and the
-rectangle's movement. It normalizes the input direction before multiplying
-its speed by elapsed time, so diagonal movement covers the same distance as
-movement along one axis.
+for native redraws. The sandbox owns the scene geometry, the cursor-directed
+line, and the rectangle's movement. It normalizes the input direction before
+multiplying its speed by elapsed time, so diagonal movement covers the same
+distance as movement along one axis.
 
 The geometry uses the same logical pixels as cursor input, with the origin at
 the client area's top left, positive X to the right, and positive Y downward.
-At redraw time, CPU geometry generation expands each rectangle into two
-triangles and maps the vertex positions into normalized device coordinates
-using the current logical width and height. The top-left corner maps to
+At redraw time, CPU geometry generation expands the commands into triangles
+and maps their vertex positions into normalized device coordinates using the
+current logical width and height. The top-left corner maps to
 `(-1, 1)` and the bottom-right corner to `(1, -1)`. Surface configuration uses
 physical client dimensions. Keeping the latest geometry in logical coordinates
 lets a resize redraw at the new viewport size while preserving logical shape
@@ -126,6 +126,39 @@ update deadline. The renderer counts frames after submission and presentation
 calls complete without a reported error. Its rate measures the application
 side of presentation. Wgpu does not provide per-frame compositor or display
 feedback. The sandbox counts updates independently.
+
+## Drawing primitives
+
+The private `drawing/geometry.rs` module expands each shape into the same
+triangle list in submission order. A filled circle triangulates a fan around
+its center. An outlined circle uses the specified radius as its outer radius
+and subtracts the thickness for its inner radius. Two triangles per segment
+connect the corresponding inner and outer points. Both radii use the same
+angles and the final segment reuses the first points to close each loop.
+Thickness at least equal to the radius uses the filled-circle geometry.
+
+The circle segment count targets a maximum deviation of 0.25 logical pixels
+between an arc and its chord. For radius `r` and `n` equal segments, the
+deviation is `2r × sin²(π / (2n))`. Inverting this in `f64` gives a half-angle
+of `2 × asin(sqrt(min(1, 0.25 / (2r))))`. The sine form stays accurate when the
+angle is small. The geometry module rounds `π / half-angle` up and clamps it
+to 8–256 segments. Very large circles can exceed the target at the segment cap,
+and DPI scaling increases the deviation in physical pixels. Edges use the
+existing single-sample triangle rasterizer.
+
+A rectangle outline uses full-width top and bottom strips, with left and right
+strips between them. Their triangle interiors are disjoint, so a translucent
+stroke blends once at the corners. The outline becomes a fill when the stroke
+consumes the interior. For a line with endpoint difference `[dx, dy]`, the
+unit perpendicular is `[-dy, dx] / hypot(dx, dy)`. Offsetting each endpoint by
+half the thickness in both perpendicular directions gives four corners. Those
+corners form two triangles with flat caps at the given endpoints.
+
+Non-finite inputs, invalid sizes, and zero-length lines are skipped. Wider
+intermediate calculations help keep geometry finite at extreme input values.
+The geometry module appends directly to the reusable CPU vertex vector and
+removes any partial shape if one of its vertices cannot be represented safely.
+All primitives share the same shader, vertex format, and GPU buffer.
 
 ## GPU initialization and rendering
 
