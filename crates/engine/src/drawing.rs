@@ -1,4 +1,8 @@
 mod geometry;
+mod sprites;
+
+use sprites::SpriteCommand;
+pub(crate) use sprites::{BatchKind, SpriteFrame};
 
 use crate::{Camera2d, Transform2d};
 
@@ -8,6 +12,8 @@ pub struct Color([f32; 4]);
 
 impl Color {
     const BLACK: Self = Self([0.0, 0.0, 0.0, 1.0]);
+    /// Opaque white, also the neutral sprite tint.
+    pub const WHITE: Self = Self([1.0; 4]);
 
     /// Creates a color from red, green, blue, and opacity, in that order.
     ///
@@ -37,6 +43,8 @@ impl Color {
 /// Submit all desired shapes and the background color on each update.
 pub struct Draw2d {
     commands: Vec<DrawCommand>,
+    sprites: Vec<SpriteCommand>,
+    pub(crate) texture_owner: Option<u64>,
     spaces: Vec<DrawSpan>,
     viewport: (f32, f32),
     clear_color: Color,
@@ -47,6 +55,8 @@ impl Default for Draw2d {
     fn default() -> Self {
         Self {
             commands: Vec::new(),
+            sprites: Vec::new(),
+            texture_owner: None,
             spaces: Vec::new(),
             viewport: (0.0, 0.0),
             clear_color: Color::BLACK,
@@ -228,6 +238,7 @@ impl Draw2d {
 
     pub(crate) fn begin_frame(&mut self, viewport: (f32, f32)) {
         self.commands.clear();
+        self.sprites.clear();
         self.spaces.clear();
         self.viewport = viewport;
         self.clear_color = Color::BLACK;
@@ -237,12 +248,21 @@ impl Draw2d {
         self.clear_color
     }
 
-    #[cfg(feature = "profiling")]
     pub(crate) fn command_count(&self) -> usize {
-        self.commands.len()
+        self.commands.len() + self.sprites.len()
+    }
+
+    pub(crate) fn has_sprites(&self) -> bool {
+        !self.sprites.is_empty()
+    }
+
+    #[cfg(feature = "profiling")]
+    pub(crate) fn sprite_count(&self) -> usize {
+        self.sprites.len()
     }
 
     pub(crate) fn generate_vertices(&mut self, viewport: (f32, f32), vertices: &mut Vec<Vertex>) {
+        debug_assert!(self.sprites.is_empty());
         vertices.clear();
         let (width, height) = viewport;
         if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
@@ -289,7 +309,7 @@ impl Draw2d {
     }
 
     fn set_space(&mut self, space: DrawSpace) {
-        let start = self.commands.len();
+        let start = self.command_count();
         if self.spaces.last().is_some_and(|span| span.start == start) {
             self.spaces.pop();
         }

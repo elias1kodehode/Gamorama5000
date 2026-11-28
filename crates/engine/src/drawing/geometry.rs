@@ -4,6 +4,30 @@ use crate::Transform2d;
 
 use super::{DrawCommand, Shape, Vertex};
 
+pub(super) fn sprite_corners(
+    [[left, top], [right, bottom]]: [[f32; 2]; 2],
+    viewport: (f32, f32),
+    transform: Transform2d,
+) -> Option<[[f32; 2]; 4]> {
+    if transform == Transform2d::IDENTITY {
+        let [left, top] = project([left, top], viewport)?;
+        let [right, bottom] = project([right, bottom], viewport)?;
+        Some([[left, top], [left, bottom], [right, top], [right, bottom]])
+    } else {
+        let projection = TransformedProjection {
+            viewport,
+            transform,
+            scale: 1.0,
+        };
+        Some([
+            projection.point([left, top])?,
+            projection.point([left, bottom])?,
+            projection.point([right, top])?,
+            projection.point([right, bottom])?,
+        ])
+    }
+}
+
 const MAX_CIRCLE_SAGITTA: f64 = 0.25;
 const MIN_CIRCLE_SEGMENTS: usize = 8;
 const MAX_CIRCLE_SEGMENTS: usize = 256;

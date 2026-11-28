@@ -624,3 +624,106 @@ measurement. Mean CPU redraw time was 2.272 ms,
 with 1.015 ms mean geometry time. CPU timings characterize
 command generation and calls into the graphics API. GPU execution would
 require a separate measurement.
+
+## Assignment 006E texture and sprite measurements
+
+### Untextured compatibility
+
+The fresh before executable came from clean revision
+`e160489e05fcc1238397ad58b361e19f885aa93a`. Both sets used release binaries
+built with Rust 1.100.1 on x86-64 Windows and an Intel Core i9-12900KF.
+The viewport was 1280 × 720, motion static and seed 12345 for all cases.
+The primary workload used 10,000 medium rings with 2 s warm-up and 5 s
+measurement. Rectangles, mixed and medium circles used 10,000 primitives
+with 1 s warm-up and 3 s measurement. Mixed used the small radius range.
+The CSVs and tool output are under ignored `target/006e/`.
+
+Times are milliseconds. Combined covers command submission, geometry,
+and serialization. Work counts match for every untextured comparison.
+
+| Workload | Run | Samples | Geometry mean | Serialize mean | Combined mean | Median | p95 | Vertices | Bytes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Medium rings 1 | before | 913 | 2.560 | 2.837 | 5.480 | 5.229 | 7.349 | 1,330,878 | 31,941,072 |
+| Medium rings 1 | after | 983 | 2.427 | 2.582 | 5.089 | 5.039 | 5.663 | 1,330,878 | 31,941,072 |
+| Medium rings 2 | before | 990 | 2.389 | 2.583 | 5.055 | 4.980 | 5.561 | 1,330,878 | 31,941,072 |
+| Medium rings 2 | after | 975 | 2.431 | 2.619 | 5.131 | 5.066 | 5.759 | 1,330,878 | 31,941,072 |
+| Medium rings 3 | before | 973 | 2.437 | 2.622 | 5.139 | 5.105 | 5.628 | 1,330,878 | 31,941,072 |
+| Medium rings 3 | after | 974 | 2.443 | 2.612 | 5.135 | 5.066 | 5.685 | 1,330,878 | 31,941,072 |
+| Mixed | before | 4,254 | 0.442 | 0.211 | 0.705 | 0.659 | 0.916 | 234,453 | 5,626,872 |
+| Mixed | after | 4,276 | 0.444 | 0.207 | 0.701 | 0.667 | 0.868 | 234,453 | 5,626,872 |
+| Rectangles | before | 15,201 | 0.107 | 0.053 | 0.197 | 0.185 | 0.240 | 60,000 | 1,440,000 |
+| Rectangles | after | 15,352 | 0.107 | 0.053 | 0.195 | 0.185 | 0.234 | 60,000 | 1,440,000 |
+| Medium circles | before | 1,277 | 1.178 | 1.099 | 2.350 | 2.294 | 2.840 | 665,580 | 15,973,920 |
+| Medium circles | after | 1,242 | 1.198 | 1.146 | 2.417 | 2.368 | 2.912 | 665,580 | 15,973,920 |
+
+The ring means average 5.224 ms before and 5.118 ms
+after, a 2.0% reduction across these
+runs. The first baseline was slower than the subsequent two. Rectangle
+and mixed means changed by under 1%. The first medium circle pair
+increased from 2.350 to
+2.417 ms. Both geometry and
+serialization moved. Alternating the saved binaries in two follow-up
+pairs gave 2.472 and 2.432 ms before and
+2.463 and 2.466 ms after. The mean difference
+narrowed to 0.5%, within the
+spread of those pairs. The direct path skips sprite batch construction
+and still processes 24 bytes per vertex.
+
+### Native sprite workloads
+
+Run in a visible, uncovered window. Existing benchmark commands continue
+to work. The sprite switch is native-only with static motion and its own
+workload. The five cases are shared full texture, alternating source regions,
+alternating textures, sprite/primitive interleaving, and object transforms
+plus camera. The transformed case adds one untransformed screen-space sprite.
+Alternating and interleaved cases cap the count at 1,000. Other cases support
+up to 10,000. All use deterministic positions seeded through the existing
+`--seed` option and 12 × 12 sprite destinations before transformation.
+
+```powershell
+$benchTag = Get-Date -Format 'yyyyMMdd-HHmmssfff'
+cargo run --release -p gamorama5000-benchmark -- --mode cpu --workload rings --radius medium --count 10000 --seed 12345 --warmup 2 --duration 5 --csv "target/006e-rings-$benchTag.csv"
+cargo run --release -p gamorama5000-benchmark -- --mode window --sprites shared --count 10000 --seed 12345 --warmup 1 --duration 3 --csv "target/006e-shared-$benchTag.csv"
+```
+
+The native suite used 1 s warm-up and 3 s measurement with seed 12345.
+All eight runs completed with 180 updates and 180 successful presentations
+on an NVIDIA GeForce RTX 5070 using Vulkan and Fifo presentation. Logical
+and physical dimensions were 1280 × 720 at scale 1. Each run met the
+controlled-comparison checks and observed the same cumulative immutable
+upload count throughout measurement as at startup.
+
+| Case | Sprites requested | Sprite vertices/frame | Primitive vertices/frame | Sprite bytes/frame | Primitive bytes/frame | Draws/frame | Texture binds/frame | Initial uploads/run | Geometry mean ms | Redraw mean ms | Redraw p95 ms |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| shared | 100 | 600 | 0 | 19,200 | 0 | 1 | 1 | 1 | 0.004 | 0.258 | 0.400 |
+| shared | 1,000 | 6,000 | 0 | 192,000 | 0 | 1 | 1 | 1 | 0.024 | 0.293 | 0.347 |
+| shared | 10,000 | 60,000 | 0 | 1,920,000 | 0 | 1 | 1 | 1 | 0.230 | 0.838 | 0.976 |
+| regions | 1,000 | 6,000 | 0 | 192,000 | 0 | 1 | 1 | 1 | 0.024 | 0.302 | 0.379 |
+| alternating | 100 | 600 | 0 | 19,200 | 0 | 100 | 100 | 2 | 0.003 | 0.275 | 0.379 |
+| alternating | 1,000 | 6,000 | 0 | 192,000 | 0 | 1,000 | 1,000 | 2 | 0.025 | 0.515 | 0.606 |
+| interleaved | 100 | 600 | 600 | 19,200 | 14,400 | 200 | 100 | 1 | 0.005 | 0.361 | 0.555 |
+| transformed | 1,000 | 6,006 | 0 | 192,192 | 0 | 1 | 1 | 1 | 0.030 | 0.347 | 0.417 |
+
+All shared sprites and their source-region variations batch into one draw.
+The transformed run batches world and screen sprites together. Alternating
+1,000 textures produces 1,000 draws and binds per frame even with only two
+persistent images. Interleaving 100 sprites with 100 primitives produces
+200 draws and 100 binds. Texture uploads remain one per successful
+registration. Per-frame uploads consist of the vertex streams.
+
+The separate resize/minimize/restore run issued 332 draws over 332
+presentations and recorded three interruptions and 31 nondrawable updates.
+It stopped as planned and was classified as invalid for a controlled timing
+comparison. It still reported exactly one immutable upload at startup and
+one cumulative at redraw. Those measurements are in
+`target/006e/native-interrupted-regions.csv`.
+
+Native CSV fields for total vertices, draw calls, and uploaded bytes retain
+their prior meaning. Vertex totals and bytes include both streams when
+sprites are present. The new `sprite_commands`, `textured_vertices`,
+`untextured_vertices`, `textured_vertex_bytes`, `untextured_vertex_bytes`
+and `texture_bind_calls` are measured totals. `textures_created` and
+`initial_texture_uploads` count resources at startup.
+`texture_uploads_observed_total` is the sampled maximum of the cumulative
+upload counter. CPU times describe caller-side work and API calls.
+Time executing GPU commands would require a separate measurement.

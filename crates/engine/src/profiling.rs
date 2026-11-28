@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use crate::drawing::{Draw2d, Vertex};
 use crate::rendering::VertexBytes;
 
-pub use crate::application::run_profiled;
+pub use crate::application::{run_profiled, run_profiled_with_textures};
 
 /// The engine package version used by this build.
 pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -42,6 +42,8 @@ pub struct WindowSample {
     pub backend: String,
     pub device_type: String,
     pub present_mode: Option<String>,
+    pub textures_created: u64,
+    pub texture_uploads: u64,
 }
 
 /// One completed application update. `at` is the callback completion time.
@@ -72,6 +74,12 @@ pub struct RenderSample {
     pub commands: usize,
     pub vertices: u64,
     pub uploaded_bytes: u64,
+    pub sprite_commands: usize,
+    pub sprite_vertices: u64,
+    pub sprite_vertex_bytes: u64,
+    pub texture_binds: u32,
+    /// Cumulative successful immutable texture uploads, including startup.
+    pub texture_uploads_total: u64,
     pub buffer_capacity: u64,
     pub reallocations: u32,
     pub draw_calls: u32,
@@ -96,6 +104,11 @@ impl RenderSample {
             commands: 0,
             vertices: 0,
             uploaded_bytes: 0,
+            sprite_commands: 0,
+            sprite_vertices: 0,
+            sprite_vertex_bytes: 0,
+            texture_binds: 0,
+            texture_uploads_total: 0,
             buffer_capacity: 0,
             reallocations: 0,
             draw_calls: 0,

@@ -194,6 +194,20 @@ path keeps the ordinary two-corner rectangle and legacy pixel calculations.
 Input remains in logical client coordinates so applications choose how to
 interpret a cursor through a camera.
 
+## Immutable textures and sprite batches
+
+Assignment 006E registers textures during startup. The renderer owns
+application-lifetime resources and returns opaque handles, so retained
+commands can keep referring to the same textures through surface changes.
+Use sRGB RGBA8 textures, shared nearest and linear clamp samplers, and
+straight-alpha tint with source-over blending.
+
+Separate the sprite and primitive vertex streams and group adjacent
+compatible commands in submission order. Texture selection controls the
+binding. Source rectangles, transforms and colors only affect the vertex
+data. Keep the primitive-only path at one draw and measure texture uploads
+separately from per-frame vertex uploads.
+
 ## Future proposals
 
 Future library selections, simulation timing policies, engine subsystem

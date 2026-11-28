@@ -1,6 +1,7 @@
 mod config;
 mod report;
 mod sampling;
+mod sprites;
 mod workload;
 
 use std::cell::{Cell, RefCell};
@@ -11,11 +12,13 @@ use std::time::{Duration, Instant};
 use gamorama5000_engine::WindowConfig;
 use gamorama5000_engine::profiling::{
     CpuProfiler, ENGINE_VERSION, ProfileControl, ProfileEvent, run_profiled,
+    run_profiled_with_textures,
 };
 
 use crate::config::{Config, HELP, Mode};
 use crate::report::Report;
 use crate::sampling::{NativeCapture, intervals};
+use crate::sprites::SpriteScene;
 use crate::workload::{HEIGHT, Scene, WIDTH};
 
 const CPU_SAMPLE_LIMIT: usize = 20_000;
@@ -43,14 +46,18 @@ fn main() -> ExitCode {
 }
 
 fn run_benchmark(config: &Config) -> Result<(), String> {
-    let scene = Scene::new(config);
-    let mut report = build_report(config, &scene);
+    let scene = config.sprites.is_none().then(|| Scene::new(config));
+    let mut report = build_report(config, scene.as_ref());
     let result = match config.mode {
         Mode::Cpu => {
-            run_cpu(config, &scene, &mut report);
+            run_cpu(
+                config,
+                scene.as_ref().expect("CPU mode uses primitive geometry"),
+                &mut report,
+            );
             Ok(())
         }
-        Mode::Window => run_window(config, &scene, &mut report),
+        Mode::Window => run_window(config, scene.as_ref(), &mut report),
     };
     if let Some(path) = &config.csv {
         report
@@ -61,7 +68,7 @@ fn run_benchmark(config: &Config) -> Result<(), String> {
     result
 }
 
-fn build_report(config: &Config, scene: &Scene) -> Report {
+fn build_report(config: &Config, scene: Option<&Scene>) -> Report {
     let mut report = Report::new();
     report.metadata("engine_version", ENGINE_VERSION);
     report.metadata(
@@ -93,8 +100,17 @@ fn build_report(config: &Config, scene: &Scene) -> Report {
             .map_or_else(|_| "unavailable".into(), |value| value.to_string()),
     );
     report.metadata("mode", config.mode.as_str());
-    report.metadata("workload", config.workload.as_str());
-    report.metadata("workload_description", scene.description());
+    if let Some(sprites) = config.sprites {
+        report.metadata("workload", "sprites");
+        report.metadata(
+            "workload_description",
+            "12 x 12 sprites at deterministic static positions",
+        );
+        report.metadata("sprite_workload", sprites.as_str());
+    } else if let Some(scene) = scene {
+        report.metadata("workload", config.workload.as_str());
+        report.metadata("workload_description", scene.description());
+    }
     report.metadata("count", config.count);
     report.metadata("seed", config.seed);
     report.metadata("motion", config.motion.as_str());
@@ -213,7 +229,7 @@ fn run_cpu(config: &Config, scene: &Scene, report: &mut Report) {
     );
 }
 
-fn run_window(config: &Config, scene: &Scene, report: &mut Report) -> Result<(), String> {
+fn run_window(config: &Config, scene: Option<&Scene>, report: &mut Report) -> Result<(), String> {
     let started = Rc::new(Cell::new(None::<Instant>));
     let observer_start = Rc::clone(&started);
     let capture = Rc::new(RefCell::new(NativeCapture::new(
@@ -224,36 +240,55 @@ fn run_window(config: &Config, scene: &Scene, report: &mut Report) -> Result<(),
     let stopped = Cell::new(false);
     let mut step = 0;
     let mut measuring = false;
-    let result = run_profiled(
-        WindowConfig {
-            title: format!("Gamorama5000 Benchmark - {}", config.workload.as_str()),
-            width: WIDTH,
-            height: HEIGHT,
-        },
-        |_, _, draw| {
-            let Some(start) = started.get() else {
-                return ProfileControl::Exit;
-            };
-            let elapsed = start.elapsed();
-            if elapsed >= config.warmup + config.duration {
-                stopped.set(true);
-                return ProfileControl::Exit;
-            }
-            if !measuring && elapsed >= config.warmup {
-                measuring = true;
-                step = 0;
-            }
-            scene.submit(draw, step);
-            step += 1;
-            ProfileControl::Continue
-        },
-        move |event| {
-            if let ProfileEvent::Started(window) = &event {
-                observer_start.set(Some(window.at));
-            }
-            observer_capture.borrow_mut().record(event);
-        },
-    );
+    let window = WindowConfig {
+        title: format!(
+            "Gamorama5000 Benchmark - {}",
+            config
+                .sprites
+                .map_or(config.workload.as_str(), |case| case.as_str())
+        ),
+        width: WIDTH,
+        height: HEIGHT,
+    };
+    let mut update = |draw: &mut gamorama5000_engine::Draw2d, sprites: Option<&SpriteScene>| {
+        let Some(start) = started.get() else {
+            return ProfileControl::Exit;
+        };
+        let elapsed = start.elapsed();
+        if elapsed >= config.warmup + config.duration {
+            stopped.set(true);
+            return ProfileControl::Exit;
+        }
+        if !measuring && elapsed >= config.warmup {
+            measuring = true;
+            step = 0;
+        }
+        if let Some(sprites) = sprites {
+            sprites.submit(draw);
+        } else {
+            scene
+                .expect("ordinary window uses primitive geometry")
+                .submit(draw, step);
+        }
+        step += 1;
+        ProfileControl::Continue
+    };
+    let observe = move |event| {
+        if let ProfileEvent::Started(window) = &event {
+            observer_start.set(Some(window.at));
+        }
+        observer_capture.borrow_mut().record(event);
+    };
+    let result = if let Some(case) = config.sprites {
+        run_profiled_with_textures(
+            window,
+            |registry| SpriteScene::create(registry, case, config.count, config.seed),
+            |sprites, _, _, draw| update(draw, Some(sprites)),
+            observe,
+        )
+    } else {
+        run_profiled(window, |_, _, draw| update(draw, None), observe)
+    };
     let capture = capture.borrow();
     let outcome = native_outcome(&capture, result.is_ok(), stopped.get());
     report.metadata("status", outcome.status);
@@ -326,6 +361,8 @@ fn report_native(report: &mut Report, capture: &NativeCapture, finished_at: Inst
         report.metadata("gpu_adapter", &window.adapter);
         report.metadata("gpu_backend", &window.backend);
         report.metadata("gpu_device_type", &window.device_type);
+        report.value("textures_created", "textures", window.textures_created);
+        report.value("initial_texture_uploads", "uploads", window.texture_uploads);
         report.metadata(
             "present_mode",
             window.present_mode.as_deref().unwrap_or("unavailable"),
@@ -399,6 +436,25 @@ fn report_native(report: &mut Report, capture: &NativeCapture, finished_at: Inst
         ("interruptions", "events", totals.interruptions),
         ("update_commands", "commands", totals.update_commands),
         ("render_commands", "commands", totals.render_commands),
+        ("sprite_commands", "commands", totals.sprite_commands),
+        ("textured_vertices", "vertices", totals.sprite_vertices),
+        (
+            "untextured_vertices",
+            "vertices",
+            totals.vertices - totals.sprite_vertices,
+        ),
+        ("textured_vertex_bytes", "bytes", totals.sprite_vertex_bytes),
+        (
+            "untextured_vertex_bytes",
+            "bytes",
+            totals.uploaded_bytes - totals.sprite_vertex_bytes,
+        ),
+        ("texture_bind_calls", "calls", totals.texture_binds),
+        (
+            "texture_uploads_observed_total",
+            "uploads",
+            totals.texture_uploads_total,
+        ),
         ("generated_vertices", "vertices", totals.vertices),
         ("generated_triangles", "triangles", totals.vertices / 3),
         ("uploaded_bytes", "bytes", totals.uploaded_bytes),

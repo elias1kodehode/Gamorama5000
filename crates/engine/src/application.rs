@@ -16,6 +16,7 @@ use crate::input::{InputState, Key, MouseButton};
 use crate::profiling::{ProfileControl, ProfileEvent, RenderSample, UpdateSample};
 use crate::rendering::{Renderer, drawable_size};
 use crate::timing::UpdateTiming;
+use crate::{TextureError, TextureRegistry};
 
 /// The initial configuration of the application's resizable window.
 pub struct WindowConfig {
@@ -92,11 +93,37 @@ impl Error for ApplicationError {}
 /// Creating the native event loop off the main thread can panic.
 pub fn run(
     config: WindowConfig,
-    update: impl FnMut(Duration, &InputState, &mut Draw2d),
+    mut update: impl FnMut(Duration, &InputState, &mut Draw2d),
+) -> Result<(), ApplicationError> {
+    run_with_state(
+        config,
+        |_| Ok(()),
+        move |_, delta, input, drawing| update(delta, input, drawing),
+    )
+}
+
+/// Registers immutable textures after GPU startup. The initializer's result
+/// becomes application state, borrowed by the update callback.
+pub fn run_with_textures<T>(
+    config: WindowConfig,
+    initialize: impl FnOnce(&mut TextureRegistry<'_>) -> Result<T, TextureError>,
+    update: impl FnMut(&mut T, Duration, &InputState, &mut Draw2d),
+) -> Result<(), ApplicationError> {
+    run_with_state(
+        config,
+        |renderer| initialize(&mut renderer.texture_registry()?),
+        update,
+    )
+}
+
+fn run_with_state<T>(
+    config: WindowConfig,
+    initialize: impl FnOnce(&mut Renderer) -> Result<T, TextureError>,
+    update: impl FnMut(&mut T, Duration, &InputState, &mut Draw2d),
 ) -> Result<(), ApplicationError> {
     #[cfg(not(feature = "profiling"))]
     {
-        run_application(config, update)
+        run_application(config, initialize, update)
     }
 
     #[cfg(feature = "profiling")]
@@ -104,8 +131,9 @@ pub fn run(
         let mut update = update;
         run_application(
             config,
-            move |delta, input, drawing| {
-                update(delta, input, drawing);
+            initialize,
+            move |state, delta, input, drawing| {
+                update(state, delta, input, drawing);
                 ProfileControl::Continue
             },
             None,
@@ -118,10 +146,31 @@ pub fn run(
 #[cfg(feature = "profiling")]
 pub fn run_profiled(
     config: WindowConfig,
-    update: impl FnMut(Duration, &InputState, &mut Draw2d) -> ProfileControl,
+    mut update: impl FnMut(Duration, &InputState, &mut Draw2d) -> ProfileControl,
     observe: impl FnMut(ProfileEvent) + 'static,
 ) -> Result<(), ApplicationError> {
-    run_application(config, update, Some(Box::new(observe)))
+    run_application(
+        config,
+        |_| Ok(()),
+        move |_, delta, input, draw| update(delta, input, draw),
+        Some(Box::new(observe)),
+    )
+}
+
+/// Runs a texture-initialized application with the same profiling events as run_profiled.
+#[cfg(feature = "profiling")]
+pub fn run_profiled_with_textures<T>(
+    config: WindowConfig,
+    initialize: impl FnOnce(&mut TextureRegistry<'_>) -> Result<T, TextureError>,
+    update: impl FnMut(&mut T, Duration, &InputState, &mut Draw2d) -> ProfileControl,
+    observe: impl FnMut(ProfileEvent) + 'static,
+) -> Result<(), ApplicationError> {
+    run_application(
+        config,
+        |renderer| initialize(&mut renderer.texture_registry()?),
+        update,
+        Some(Box::new(observe)),
+    )
 }
 
 #[cfg(not(feature = "profiling"))]
@@ -129,9 +178,10 @@ type UpdateControl = ();
 #[cfg(feature = "profiling")]
 type UpdateControl = ProfileControl;
 
-fn run_application(
+fn run_application<T>(
     config: WindowConfig,
-    update: impl FnMut(Duration, &InputState, &mut Draw2d) -> UpdateControl,
+    initialize: impl FnOnce(&mut Renderer) -> Result<T, TextureError>,
+    update: impl FnMut(&mut T, Duration, &InputState, &mut Draw2d) -> UpdateControl,
     #[cfg(feature = "profiling")] observe: Option<Box<dyn FnMut(ProfileEvent)>>,
 ) -> Result<(), ApplicationError> {
     let event_loop =
@@ -140,6 +190,8 @@ fn run_application(
 
     let mut application = Application {
         config,
+        initialize: Some(initialize),
+        state: None,
         update,
         input: InputState::default(),
         drawing: Draw2d::default(),
@@ -162,8 +214,10 @@ fn run_application(
     result.map_err(|error| ApplicationError::EventLoopRun(error.to_string()))
 }
 
-struct Application<F> {
+struct Application<I, F, T> {
     config: WindowConfig,
+    initialize: Option<I>,
+    state: Option<T>,
     update: F,
     input: InputState,
     drawing: Draw2d,
@@ -209,8 +263,10 @@ impl ProfileObserver {
     }
 }
 
-impl<F: FnMut(Duration, &InputState, &mut Draw2d) -> UpdateControl> ApplicationHandler
-    for Application<F>
+impl<I, F, T> ApplicationHandler for Application<I, F, T>
+where
+    I: FnOnce(&mut Renderer) -> Result<T, TextureError>,
+    F: FnMut(&mut T, Duration, &InputState, &mut Draw2d) -> UpdateControl,
 {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() || self.error.is_some() {
@@ -225,14 +281,28 @@ impl<F: FnMut(Duration, &InputState, &mut Draw2d) -> UpdateControl> ApplicationH
                 return;
             }
         };
-        let renderer = match Renderer::new(Arc::clone(&window), event_loop.owned_display_handle()) {
-            Ok(renderer) => renderer,
+        let mut renderer =
+            match Renderer::new(Arc::clone(&window), event_loop.owned_display_handle()) {
+                Ok(renderer) => renderer,
+                Err(error) => {
+                    self.error = Some(ApplicationError::GraphicsInitialization(error));
+                    event_loop.exit();
+                    return;
+                }
+            };
+        let initialize = self
+            .initialize
+            .take()
+            .expect("first resume initializes application state");
+        match initialize(&mut renderer) {
+            Ok(state) => self.state = Some(state),
             Err(error) => {
-                self.error = Some(ApplicationError::GraphicsInitialization(error));
+                self.error = Some(ApplicationError::GraphicsInitialization(error.to_string()));
                 event_loop.exit();
                 return;
             }
-        };
+        }
+        self.drawing.texture_owner = renderer.texture_owner();
 
         self.input.set_focused(window.has_focus());
         let ready_at = Instant::now();
@@ -376,9 +446,12 @@ impl<F: FnMut(Duration, &InputState, &mut Draw2d) -> UpdateControl> ApplicationH
         if event_loop.exiting() {
             return;
         }
-        let (Some(timing), Some(window), Some(renderer)) =
-            (&mut self.timing, &self.window, &mut self.renderer)
-        else {
+        let (Some(timing), Some(window), Some(renderer), Some(state)) = (
+            &mut self.timing,
+            &self.window,
+            &mut self.renderer,
+            &mut self.state,
+        ) else {
             return;
         };
 
@@ -395,9 +468,9 @@ impl<F: FnMut(Duration, &InputState, &mut Draw2d) -> UpdateControl> ApplicationH
             #[cfg(feature = "profiling")]
             let callback_started = self.profile.as_ref().map(|_| Instant::now());
             #[cfg(feature = "profiling")]
-            let control = (self.update)(delta, &self.input, &mut self.drawing);
+            let control = (self.update)(state, delta, &self.input, &mut self.drawing);
             #[cfg(not(feature = "profiling"))]
-            (self.update)(delta, &self.input, &mut self.drawing);
+            (self.update)(state, delta, &self.input, &mut self.drawing);
             #[cfg(feature = "profiling")]
             let callback_times = callback_started.map(|started| (started, Instant::now()));
             self.input.finish_update();

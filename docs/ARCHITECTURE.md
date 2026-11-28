@@ -149,7 +149,7 @@ use only the original command stream. At update start, the active
 transform is identity and the camera is absent. At redraw, each range
 combines object and camera coefficients using the current viewport. Any
 screen overlay can be submitted after clearing the camera and resetting
-the object transform. All shapes still go into one ordered vertex stream.
+the object transform. Primitives and sprites share this state model.
 
 Construction and conversions reject non-finite inputs, nonpositive scales,
 zoom and viewports, and unrepresentable results. Coefficients and
@@ -204,7 +204,7 @@ Non-finite inputs, invalid sizes, and zero-length lines are skipped. Wider
 intermediate calculations help keep geometry finite at extreme input values.
 The geometry module appends directly to the reusable CPU vertex vector and
 removes any partial shape if one of its vertices cannot be represented safely.
-All primitives share the same shader, vertex format, and GPU buffer.
+Untextured primitives share the same shader, vertex format, and GPU buffer.
 
 Each `Draw2d` instance lazily caches intermediate unit-circle directions by
 segment count. Fills and rings share these directions across frames. The first
@@ -228,8 +228,8 @@ of that vector to a contiguous byte view. The renderer uploads that view to
 one reusable GPU vertex buffer. The buffer
 grows geometrically as needed, up to the device limit. The vertex shader reads
 the position and color attributes and the fragment shader writes the
-interpolated color. The renderer clears the acquired surface texture, issues
-one draw for nonempty geometry, and submits and presents the frame.
+interpolated color. An untextured frame clears the surface and draws all
+nonempty geometry in one call before submission and presentation.
 [WGSL specification](https://gpuweb.github.io/gpuweb/wgsl/)
 
 `Color::rgba` takes normalized linear-light RGB in the sRGB gamut and straight
@@ -258,6 +258,51 @@ surface, the renderer replaces it and resumes acquisition on a later redraw.
 An occluded acquisition skips drawing. Surface loss after recreation,
 validation failure, or a captured device error stops the event loop and
 returns a rendering error.
+
+## Immutable textures and sprites
+
+`run_with_textures` lends a `TextureRegistry` to the initializer after
+device creation. The initializer's returned state is available mutably
+to each update. The renderer owns textures and bind groups for the whole
+application. A `TextureHandle` is a copyable opaque value containing an
+application identity, texture index, and dimensions. The identity rejects
+handles from other applications. Retained submissions resolve their
+handles against the same store. Resize, minimize and surface recreation
+keep the device and texture store. A surface format change rebuilds the
+pipelines against the existing texture bind-group layout.
+
+`create_rgba8` validates device dimension limits, checks row and image
+size arithmetic and exact byte length, and caps the application at 4,096
+textures and 256 MiB of RGBA8 payload. Device error scopes capture creation
+and upload errors. `Queue::write_texture` accepts a tight width × 4 byte
+stride, including narrow or odd widths. The 256-byte alignment used for
+encoder buffer-to-texture copies is unnecessary here. Each immutable
+texture uses one `Rgba8UnormSrgb` mip level. The store shares a nearest and
+a linear sampler with clamp-to-edge addressing.
+
+Divide source X edges by image width and Y edges by height to get UVs.
+The top-left UV is (0, 0), with V increasing down. Two triangles cover
+the destination quad. Each corner uses the captured object and camera
+state with the current redraw viewport. UVs stay attached to the corners.
+
+The sprite shader samples linear RGB from the sRGB texture. It multiplies
+RGB by the linear tint and straight alpha by tint opacity. Source-over
+blending preserves earlier layers at transparent texels. Linear sampling
+can mix colors from neighboring atlas cells and transparent texels.
+Repeated-edge padding and edge-colored transparent pixels can help.
+
+The sprite stream stores position XY, UV and tint RGBA in 32 bytes per
+vertex. The primitive stream retains its 24-byte records and serializer.
+Mixed redraws merge primitive and sprite submissions by command index
+alongside drawing-state spans. Consecutive compatible geometry coalesces.
+Changing pipeline or texture starts another batch. Filtering belongs to
+the texture. Source region, transform and tint are vertex data and do not
+force a split. One render pass consumes the ordered batch list and reused
+vertex buffers. The primitive-only path bypasses mixed batch construction.
+
+Image decoders can supply RGBA8 pixels through the current registration
+interface if approved. A later asset manager can add scene-specific
+lifetimes, decoding, and other upload policies.
 
 ## Rendering benchmark
 

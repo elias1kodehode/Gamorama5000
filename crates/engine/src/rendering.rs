@@ -6,9 +6,10 @@ use winit::dpi::PhysicalSize;
 use winit::event_loop::OwnedDisplayHandle;
 use winit::window::Window;
 
-use crate::drawing::{Draw2d, Vertex};
+use crate::drawing::{BatchKind, Draw2d, Vertex};
 #[cfg(feature = "profiling")]
 use crate::profiling::{RenderSample, WindowSample};
+use crate::{TextureError, TextureRegistry};
 
 const GEOMETRY_SHADER: &str = include_str!("shaders/geometry_2d.wgsl");
 const VERTEX_STRIDE: u64 = size_of::<[f32; 6]>() as u64;
@@ -31,6 +32,8 @@ macro_rules! measure_stage {
         }
     }};
 }
+
+mod sprites;
 
 #[cfg(feature = "profiling")]
 fn measure<T>(duration: Option<&mut Duration>, operation: impl FnOnce() -> T) -> T {
@@ -57,6 +60,7 @@ pub(crate) struct Renderer {
     vertices: Vec<Vertex>,
     upload_bytes: VertexBytes,
     vertex_buffer: Option<wgpu::Buffer>,
+    sprites: Option<sprites::SpriteRenderer>,
     presentation_started: Instant,
     frames_presented: u64,
     gpu_error: Arc<OnceLock<String>>,
@@ -117,6 +121,7 @@ impl Renderer {
             vertices: Vec::new(),
             upload_bytes: VertexBytes::default(),
             vertex_buffer: None,
+            sprites: None,
             presentation_started: Instant::now(),
             frames_presented: 0,
             gpu_error,
@@ -144,6 +149,22 @@ impl Renderer {
         self.gpu_error.get().cloned().map_or(Ok(()), Err)
     }
 
+    pub(crate) fn texture_registry(&mut self) -> Result<TextureRegistry<'_>, TextureError> {
+        let sprites = self.sprites.insert(sprites::SpriteRenderer::new(
+            &self.device,
+            self.pipeline_format,
+        )?);
+        Ok(TextureRegistry {
+            store: &mut sprites.store,
+            device: &self.device,
+            queue: &self.queue,
+        })
+    }
+
+    pub(crate) fn texture_owner(&self) -> Option<u64> {
+        self.sprites.as_ref().map(|sprites| sprites.store.owner)
+    }
+
     #[cfg(feature = "profiling")]
     pub(crate) fn profile_window_sample(
         &self,
@@ -168,6 +189,14 @@ impl Renderer {
             backend: format!("{:?}", info.backend),
             device_type: format!("{:?}", info.device_type),
             present_mode,
+            textures_created: self
+                .sprites
+                .as_ref()
+                .map_or(0, |sprites| sprites.store.count()),
+            texture_uploads: self
+                .sprites
+                .as_ref()
+                .map_or(0, |sprites| sprites.store.uploads),
         }
     }
 
@@ -179,7 +208,12 @@ impl Renderer {
         #[cfg(feature = "profiling")]
         if let Some(sample) = profile.as_deref_mut() {
             sample.commands = drawing.command_count();
-            sample.buffer_capacity = self.vertex_buffer.as_ref().map_or(0, wgpu::Buffer::size);
+            sample.sprite_commands = drawing.sprite_count();
+            sample.texture_uploads_total = self
+                .sprites
+                .as_ref()
+                .map_or(0, |sprites| sprites.store.uploads);
+            sample.buffer_capacity = self.vertex_capacity();
         }
         self.check_error()?;
         let Some(mut size) = drawable_size(self.window.inner_size()) else {
@@ -266,6 +300,10 @@ impl Renderer {
         }
         if config.format != self.pipeline_format {
             self.pipeline = geometry_pipeline(&self.device, config.format);
+            if let Some(sprites) = &mut self.sprites {
+                sprites.pipeline =
+                    sprites::pipeline(&self.device, config.format, &sprites.store.layout);
+            }
             self.pipeline_format = config.format;
             self.check_error()?;
         }
@@ -298,15 +336,8 @@ impl Renderer {
 
     fn upload_vertices(
         &mut self,
-        drawing: &mut Draw2d,
-        viewport: (f32, f32),
         #[cfg(feature = "profiling")] mut profile: Option<&mut RenderSample>,
     ) -> Result<u32, String> {
-        measure_stage!(
-            profile,
-            geometry,
-            drawing.generate_vertices(viewport, &mut self.vertices)
-        );
         #[cfg(feature = "profiling")]
         if let Some(sample) = profile.as_deref_mut() {
             sample.vertices = self.vertices.len() as u64;
@@ -337,7 +368,6 @@ impl Renderer {
             #[cfg(feature = "profiling")]
             if let Some(sample) = profile.as_deref_mut() {
                 sample.reallocations += 1;
-                sample.buffer_capacity = capacity;
             }
         }
         let buffer = self
@@ -370,20 +400,63 @@ impl Renderer {
         viewport: (f32, f32),
         #[cfg(feature = "profiling")] mut profile: Option<&mut RenderSample>,
     ) -> Result<(), String> {
+        let mixed = drawing.has_sprites();
+        if mixed {
+            let sprites = self
+                .sprites
+                .as_mut()
+                .ok_or("Sprite frame has no texture registry")?;
+            measure_stage!(
+                profile,
+                geometry,
+                drawing.generate_mixed(viewport, &mut self.vertices, &mut sprites.frame)
+            );
+        } else {
+            measure_stage!(
+                profile,
+                geometry,
+                drawing.generate_vertices(viewport, &mut self.vertices)
+            );
+        }
         let vertex_count = self.upload_vertices(
-            drawing,
-            viewport,
             #[cfg(feature = "profiling")]
             profile.as_deref_mut(),
         )?;
+        if mixed {
+            let sprites = self
+                .sprites
+                .as_mut()
+                .expect("mixed geometry has sprite resources");
+            sprites.upload(
+                &self.device,
+                &self.queue,
+                #[cfg(feature = "profiling")]
+                profile.as_deref_mut(),
+            )?;
+            self.check_error()?;
+        }
         let commands = measure_stage!(
             profile,
             encoding,
-            self.encode_frame(&frame, drawing, vertex_count)
+            self.encode_frame(&frame, drawing, vertex_count, mixed)
         )?;
         #[cfg(feature = "profiling")]
         if let Some(sample) = profile.as_deref_mut() {
+            sample.buffer_capacity = self.vertex_capacity();
             sample.draw_calls = u32::from(vertex_count != 0);
+            if mixed {
+                let batches = &self
+                    .sprites
+                    .as_ref()
+                    .expect("mixed geometry has batches")
+                    .frame
+                    .batches;
+                sample.draw_calls = batches.len() as u32;
+                sample.texture_binds = batches
+                    .iter()
+                    .filter(|batch| matches!(batch.kind, BatchKind::Sprite(_)))
+                    .count() as u32;
+            }
         }
         measure_stage!(profile, submit, self.queue.submit([commands]));
         self.check_error()?;
@@ -403,6 +476,7 @@ impl Renderer {
         frame: &wgpu::SurfaceTexture,
         drawing: &Draw2d,
         vertex_count: u32,
+        mixed: bool,
     ) -> Result<wgpu::CommandBuffer, String> {
         let [r, g, b, a] = drawing.clear_color().components().map(f64::from);
         // Source-over blends into a premultiplied target.
@@ -432,7 +506,9 @@ impl Renderer {
                 })],
                 ..Default::default()
             });
-            if vertex_count != 0 {
+            if mixed {
+                self.encode_batches(&mut pass)?;
+            } else if vertex_count != 0 {
                 let buffer = self
                     .vertex_buffer
                     .as_ref()
@@ -444,6 +520,46 @@ impl Renderer {
         }
         self.check_error()?;
         Ok(encoder.finish())
+    }
+
+    fn encode_batches(&self, pass: &mut wgpu::RenderPass<'_>) -> Result<(), String> {
+        let sprites = self
+            .sprites
+            .as_ref()
+            .expect("mixed geometry has a sprite pipeline");
+        for batch in &sprites.frame.batches {
+            match batch.kind {
+                BatchKind::Primitive => {
+                    let buffer = self
+                        .vertex_buffer
+                        .as_ref()
+                        .expect("primitive batch has a buffer");
+                    pass.set_pipeline(&self.pipeline);
+                    pass.set_vertex_buffer(0, buffer.slice(..));
+                }
+                BatchKind::Sprite(texture) => {
+                    let buffer = sprites.buffer.as_ref().expect("sprite batch has a buffer");
+                    let binding = sprites
+                        .store
+                        .binding(texture)
+                        .ok_or("Sprite batch references an unknown texture")?;
+                    pass.set_pipeline(&sprites.pipeline);
+                    pass.set_bind_group(0, binding, &[]);
+                    pass.set_vertex_buffer(0, buffer.slice(..));
+                }
+            }
+            pass.draw(batch.vertices.start as u32..batch.vertices.end as u32, 0..1);
+        }
+        Ok(())
+    }
+    #[cfg(feature = "profiling")]
+    fn vertex_capacity(&self) -> u64 {
+        self.vertex_buffer.as_ref().map_or(0, wgpu::Buffer::size)
+            + self
+                .sprites
+                .as_ref()
+                .and_then(|sprites| sprites.buffer.as_ref())
+                .map_or(0, wgpu::Buffer::size)
     }
 }
 

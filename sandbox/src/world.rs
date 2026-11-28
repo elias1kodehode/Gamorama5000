@@ -8,8 +8,8 @@ const WORLD_EDGE: f32 = 3200.0;
 const GRID_SPACING: i16 = 100;
 
 #[derive(Default)]
-struct Scene {
-    player: [f32; 2],
+pub(super) struct Scene {
+    pub(super) player: [f32; 2],
     camera_position: [f64; 2],
     rotation: f64,
     log_zoom: f64,
@@ -17,10 +17,7 @@ struct Scene {
 
 pub(super) fn run(config: WindowConfig) -> Result<(), ApplicationError> {
     println!("WASD player | arrows pan | Q/E rotate | Z/X zoom | R reset camera");
-    let mut scene = Scene {
-        player: [-165.0, 125.0],
-        ..Scene::default()
-    };
+    let mut scene = Scene::new();
     gamorama5000_engine::run(config, |delta, input, draw| {
         scene.update(delta, input);
         scene.draw(input, draw);
@@ -28,7 +25,19 @@ pub(super) fn run(config: WindowConfig) -> Result<(), ApplicationError> {
 }
 
 impl Scene {
-    fn update(&mut self, delta: Duration, input: &InputState) {
+    pub(super) fn new() -> Self {
+        Self {
+            player: [-165.0, 125.0],
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn camera(&self) -> Camera2d {
+        Camera2d::new(self.camera_position, self.rotation, self.log_zoom.exp2())
+            .expect("bounded sandbox camera")
+    }
+
+    pub(super) fn update(&mut self, delta: Duration, input: &InputState) {
         let dt = delta.as_secs_f64();
         let player = direction(input, Key::A, Key::D, Key::W, Key::S);
         for (position, axis) in self.player.iter_mut().zip(player) {
@@ -57,8 +66,7 @@ impl Scene {
     }
 
     fn draw(&self, input: &InputState, draw: &mut Draw2d) {
-        let camera = Camera2d::new(self.camera_position, self.rotation, self.log_zoom.exp2())
-            .expect("bounded sandbox camera");
+        let camera = self.camera();
         let viewport = draw.viewport_size();
         draw.set_clear_color(Color::rgba(0.012, 0.019, 0.032, 1.0));
         draw.set_camera(camera);
@@ -85,7 +93,7 @@ impl Scene {
     }
 }
 
-fn draw_grid(draw: &mut Draw2d) {
+pub(super) fn draw_grid(draw: &mut Draw2d) {
     let grid = Color::rgba(0.038, 0.060, 0.085, 1.0);
     let axis_x = Color::rgba(0.19, 0.32, 0.39, 1.0);
     let axis_y = Color::rgba(0.20, 0.25, 0.32, 1.0);

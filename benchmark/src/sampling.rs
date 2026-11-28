@@ -53,6 +53,11 @@ pub(crate) struct NativeTotals {
     pub buffer_capacity: u64,
     pub reallocations: u64,
     pub draw_calls: u64,
+    pub sprite_commands: u64,
+    pub sprite_vertices: u64,
+    pub sprite_vertex_bytes: u64,
+    pub texture_binds: u64,
+    pub texture_uploads_total: u64,
     pub interruptions: u64,
 }
 
@@ -74,6 +79,11 @@ impl NativeTotals {
         self.buffer_capacity = self.buffer_capacity.max(sample.buffer_capacity);
         self.reallocations += u64::from(sample.reallocations);
         self.draw_calls += u64::from(sample.draw_calls);
+        self.sprite_commands += sample.sprite_commands as u64;
+        self.sprite_vertices += sample.sprite_vertices;
+        self.sprite_vertex_bytes += sample.sprite_vertex_bytes;
+        self.texture_binds += u64::from(sample.texture_binds);
+        self.texture_uploads_total = self.texture_uploads_total.max(sample.texture_uploads_total);
     }
 }
 
@@ -231,6 +241,11 @@ mod tests {
             commands: 1,
             vertices: u64::from(presented) * 6,
             uploaded_bytes: u64::from(presented) * 144,
+            sprite_commands: 0,
+            sprite_vertices: 0,
+            sprite_vertex_bytes: 0,
+            texture_binds: 0,
+            texture_uploads_total: 0,
             buffer_capacity: 256,
             reallocations: 0,
             draw_calls: u32::from(presented),

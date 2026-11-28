@@ -5,6 +5,7 @@ use gamorama5000_engine::{
     ApplicationError, Color, Draw2d, ENGINE_NAME, Key, MouseButton, WindowConfig, run,
 };
 
+mod sprites;
 mod world;
 
 const DEMO_KEYS: [Key; 5] = [Key::W, Key::A, Key::S, Key::D, Key::Space];
@@ -14,25 +15,29 @@ const PLAYER_SIZE: (f32, f32) = (96.0, 72.0);
 const PLAYER_SPEED: f32 = 260.0;
 
 fn main() -> ExitCode {
-    let primitives = match std::env::args().nth(1).as_deref() {
-        None => false,
-        Some("--primitives") => true,
+    let mode = std::env::args().nth(1);
+    match mode.as_deref() {
+        None | Some("--primitives" | "--sprites") => {}
         Some("-h" | "--help") => {
-            println!("Run the world camera demo, or use --primitives for the original scene.");
+            println!(
+                "Run the world camera demo, --sprites for textured drawing, or --primitives for the original scene."
+            );
             return ExitCode::SUCCESS;
         }
         Some(flag) => {
             eprintln!("Unknown sandbox argument {flag:?}. Use --help for options.");
             return ExitCode::FAILURE;
         }
-    };
+    }
     let config = WindowConfig {
         title: format!("{ENGINE_NAME} Sandbox"),
         width: 1280,
         height: 720,
     };
-    if !primitives {
-        return exit_with(world::run(config));
+    match mode.as_deref() {
+        Some("--sprites") => return exit_with(sprites::run(config)),
+        None => return exit_with(world::run(config)),
+        _ => {}
     }
 
     let mut report_started = None;

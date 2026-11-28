@@ -12,6 +12,8 @@ that foundation. Assignment 006C.1 uses those measurements to validate
 packed vertex serialization and reuse of circle directions.
 Assignment 006D adds world coordinates, uniform object transformations, a
 movable 2D camera, and screen overlays within the same batch.
+Assignment 006E adds immutable RGBA8 textures, sprite-sheet regions, and
+ordered textured and untextured batches.
 Milestones 7 through 13 describe planned work.
 [Windows smoke check](../README.md#manual-windows-smoke-check)
 

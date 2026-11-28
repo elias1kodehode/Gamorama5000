@@ -29,6 +29,12 @@ The sandbox requests a resizable 1280 × 720 logical-pixel client area. The defa
 
 Run `cargo run -p gamorama5000-sandbox -- --primitives` for the original screen-space demonstrations. WASD moves the player and the pale line follows the cursor.
 
+Run `cargo run -p gamorama5000-sandbox -- --sprites` for textured drawing.
+The panel shows nearest, linear, and tinted nearest sampling from left
+to right. The small ship and beacon use different regions of one sprite
+sheet. WASD moves the large ship. The arrows, Q/E, Z/X and R control the
+camera. The comparison panel stays fixed while the world sprites move.
+
 The terminal identifies the graphics adapter at startup. The primitives demo reports input transitions, update rate, average delta, held controls and cursor position. The renderer reports successful presentations per second separately.
 
 ## Application updates
@@ -106,6 +112,44 @@ return `Option`. Invalid arguments or results return `None`, including
 non-finite inputs and nonpositive scale, zoom, or viewport dimensions.
 [Coordinate spaces and precision](docs/ARCHITECTURE.md#2d-coordinate-spaces)
 
+### Drawing sprites
+
+Register immutable textures during startup. The engine owns them for the
+application's lifetime. The update callback receives the returned state.
+Pixel data is tightly packed RGBA8, left to right and top to bottom.
+Image RGB is sRGB and alpha is linear and straight.
+
+```rust
+use gamorama5000_engine::{Color, TextureFilter, run_with_textures};
+
+run_with_textures(
+    config,
+    |textures| {
+        let rgba = [255, 64, 32, 255, 64, 224, 128, 128];
+        textures.create_rgba8([2, 1], &rgba, TextureFilter::Nearest)
+    },
+    |texture, _, _, draw| {
+        draw.draw_sprite(*texture, [40.0, 60.0, 80.0, 40.0], Color::WHITE);
+        draw.draw_sprite_region(
+            *texture, [1, 0, 1, 1], [130.0, 60.0, 40.0, 40.0],
+            Color::rgba(1.0, 0.9, 0.7, 0.5),
+        );
+    },
+)?;
+```
+
+Both rectangles use `[x, y, width, height]`. The source uses unsigned
+image pixels and the destination uses the active drawing space. Sprite
+methods return `false` for invalid or empty bounds, a non-finite
+destination, or a handle from a different application. `Color::WHITE`
+is neutral. Tint uses linear RGB and its alpha multiplies texture alpha.
+Sprite and shape overlap follows submission order.
+
+Choose nearest sampling for sharp pixel art. Linear sampling can reach
+adjacent texels across source rectangle edges. Repeated-edge padding
+between sprite-sheet cells helps prevent seams.
+[Texture architecture](docs/ARCHITECTURE.md#immutable-textures-and-sprites)
+
 ## Development checks
 
 ```powershell
@@ -135,6 +179,12 @@ Use `cargo run --release -p gamorama5000-benchmark -- --help` for workload,
 seed, motion, warm-up, and duration options. [Benchmark methodology](docs/BENCHMARKING.md)
 
 ## Manual Windows smoke check
+
+In `--sprites`, inspect the red, green, blue, and transparent cells.
+Compare the sharp nearest boundary with the smooth linear boundary.
+The stripe should blend across all three specimens. Move the player and
+camera, then resize, minimize, restore and close. The comparison panel
+stays anchored at the top left.
 
 Run the default sandbox in an interactive Windows desktop session. Pan right
 and watch the grid move left. Use Q/E and Z/X to rotate and zoom around the

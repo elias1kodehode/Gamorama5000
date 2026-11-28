@@ -2,6 +2,8 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::sprites::SpriteCase;
+
 const DEFAULT_COUNT: usize = 1000;
 const DEFAULT_OVERDRAW_COUNT: usize = 100;
 const MAX_COUNT: usize = 10_000;
@@ -30,6 +32,8 @@ Options
       Circle and ring radius range. Default small.
   --transformed
       Apply alternating object transforms and a camera to the scene.
+  --sprites shared|regions|alternating|interleaved|transformed
+      Use the selected sprite workload in window mode.
   --csv PATH
       Write a CSV result to this path.
   -h, --help
@@ -127,6 +131,7 @@ pub(crate) struct Config {
     pub(crate) motion: Motion,
     pub(crate) radius: Radius,
     pub(crate) transformed: bool,
+    pub(crate) sprites: Option<SpriteCase>,
     pub(crate) csv: Option<PathBuf>,
 }
 
@@ -142,6 +147,7 @@ impl Default for Config {
             motion: Motion::Static,
             radius: Radius::Small,
             transformed: false,
+            sprites: None,
             csv: None,
         }
     }
@@ -167,6 +173,14 @@ impl Config {
             };
             match flag.as_str() {
                 "--transformed" => config.transformed = true,
+                "--sprites" => {
+                    config.sprites = Some(parse_choice(
+                        &flag,
+                        &value()?,
+                        &SpriteCase::ALL,
+                        SpriteCase::as_str,
+                    )?)
+                }
                 "--mode" => {
                     config.mode =
                         parse_choice(&flag, &value()?, &[Mode::Cpu, Mode::Window], Mode::as_str)?;
@@ -216,6 +230,23 @@ impl Config {
             }
         }
 
+        if let Some(case) = config.sprites {
+            if config.mode != Mode::Window
+                || config.transformed
+                || seen.contains("--workload")
+                || seen.contains("--radius")
+                || config.motion != Motion::Static
+            {
+                return Err("--sprites requires window mode, static motion, and its own workload and transforms".to_owned());
+            }
+            if !(1..=case.max_count()).contains(&config.count) {
+                return Err(format!(
+                    "--count for sprites must be in 1..={}",
+                    case.max_count()
+                ));
+            }
+            return Ok(Some(config));
+        }
         let count_range = match config.workload {
             Workload::Empty => 0..=0,
             Workload::Overdraw => 1..=MAX_OVERDRAW_COUNT,
@@ -290,6 +321,44 @@ mod tests {
     }
 
     #[test]
+    fn accepts_native_sprite_cases_and_caps_many_texture_switches() {
+        let config = parse(&[
+            "--mode",
+            "window",
+            "--sprites",
+            "shared",
+            "--count",
+            "10000",
+        ])
+        .unwrap()
+        .unwrap();
+        assert_eq!(config.sprites, Some(SpriteCase::Shared));
+        assert_eq!(config.count, 10_000);
+        assert!(parse(&["--sprites", "regions"]).is_err());
+        assert!(
+            parse(&[
+                "--mode",
+                "window",
+                "--sprites",
+                "alternating",
+                "--count",
+                "1001"
+            ])
+            .is_err()
+        );
+        assert!(
+            parse(&[
+                "--mode",
+                "window",
+                "--sprites",
+                "transformed",
+                "--transformed"
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
     fn parses_all_options() {
         let config = parse(&[
             "--mode",
@@ -326,6 +395,7 @@ mod tests {
                 motion: Motion::Moving,
                 radius: Radius::Medium,
                 transformed: true,
+                sprites: None,
                 csv: Some(PathBuf::from("benchmark results.csv")),
             }
         );
