@@ -4,14 +4,15 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
-use winit::dpi::LogicalSize;
+use winit::dpi::{LogicalSize, PhysicalSize};
 use winit::event::{MouseButton as NativeMouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowAttributes, WindowId};
 
+use crate::drawing::Draw2d;
 use crate::input::{InputState, Key, MouseButton};
-use crate::rendering::{FrameOutcome, Renderer};
+use crate::rendering::{Renderer, drawable_size};
 use crate::timing::UpdateTiming;
 
 /// The initial configuration of the application's resizable window.
@@ -76,6 +77,7 @@ impl Error for ApplicationError {}
 /// readiness on the first update, capped at 100 milliseconds. The engine
 /// skips missed deadlines. The callback can query held input, transitions
 /// since the preceding update, and the last known client-area cursor position.
+/// Use the drawing interface to submit the complete 2D scene for the update.
 /// Keep the callback short so the event loop can process window events.
 ///
 /// # Errors
@@ -88,7 +90,7 @@ impl Error for ApplicationError {}
 /// Creating the native event loop off the main thread can panic.
 pub fn run(
     config: WindowConfig,
-    update: impl FnMut(Duration, &InputState),
+    update: impl FnMut(Duration, &InputState, &mut Draw2d),
 ) -> Result<(), ApplicationError> {
     let event_loop =
         EventLoop::new().map_err(|error| ApplicationError::EventLoopCreation(error.to_string()))?;
@@ -98,11 +100,11 @@ pub fn run(
         config,
         update,
         input: InputState::default(),
+        drawing: Draw2d::default(),
         timing: None,
         renderer: None,
         window: None,
         occluded: false,
-        retry_redraw: false,
         error: None,
     };
     let result = event_loop.run_app(&mut application);
@@ -117,15 +119,15 @@ struct Application<F> {
     config: WindowConfig,
     update: F,
     input: InputState,
+    drawing: Draw2d,
     timing: Option<UpdateTiming>,
     renderer: Option<Renderer>,
     window: Option<Arc<Window>>,
     occluded: bool,
-    retry_redraw: bool,
     error: Option<ApplicationError>,
 }
 
-impl<F: FnMut(Duration, &InputState)> ApplicationHandler for Application<F> {
+impl<F: FnMut(Duration, &InputState, &mut Draw2d)> ApplicationHandler for Application<F> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() || self.error.is_some() {
             return;
@@ -171,26 +173,22 @@ impl<F: FnMut(Duration, &InputState)> ApplicationHandler for Application<F> {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::RedrawRequested => {
-                self.retry_redraw = false;
-                if event_loop.exiting() || self.occluded || window.is_minimized() == Some(true) {
+                if event_loop.exiting()
+                    || !window_drawable(window, self.occluded, window.inner_size())
+                {
                     return;
                 }
                 let Some(renderer) = &mut self.renderer else {
                     return;
                 };
-                renderer.resize(window.inner_size());
-                match renderer.render() {
-                    Ok(FrameOutcome::Done) => {}
-                    Ok(FrameOutcome::Retry) => self.retry_redraw = true,
-                    Err(error) => {
-                        self.error = Some(ApplicationError::Rendering(error));
-                        event_loop.exit();
-                    }
+                if let Err(error) = renderer.render(&self.drawing) {
+                    self.error = Some(ApplicationError::Rendering(error));
+                    event_loop.exit();
                 }
             }
             WindowEvent::Occluded(occluded) => {
                 self.occluded = occluded;
-                if !occluded {
+                if window_drawable(window, occluded, window.inner_size()) {
                     window.request_redraw();
                 }
             }
@@ -223,7 +221,9 @@ impl<F: FnMut(Duration, &InputState)> ApplicationHandler for Application<F> {
             }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 self.input.set_cursor_position(None);
-                window.request_redraw();
+                if window_drawable(window, self.occluded, window.inner_size()) {
+                    window.request_redraw();
+                }
             }
             _ => {}
         }
@@ -233,28 +233,35 @@ impl<F: FnMut(Duration, &InputState)> ApplicationHandler for Application<F> {
         if event_loop.exiting() {
             return;
         }
-        let Some(timing) = &mut self.timing else {
+        let (Some(timing), Some(window), Some(renderer)) =
+            (&mut self.timing, &self.window, &mut self.renderer)
+        else {
             return;
         };
 
         if let Some(delta) = timing.update_if_due(Instant::now()) {
-            if let Some(Err(error)) = self.renderer.as_ref().map(Renderer::check_error) {
+            if let Err(error) = renderer.check_error() {
                 self.error = Some(ApplicationError::Rendering(error));
                 event_loop.exit();
                 return;
             }
-            (self.update)(delta, &self.input);
+            let size = window.inner_size();
+            let logical = size.to_logical::<f32>(window.scale_factor());
+            self.drawing.begin_frame((logical.width, logical.height));
+            (self.update)(delta, &self.input, &mut self.drawing);
             self.input.finish_update();
-            if self.retry_redraw {
-                self.retry_redraw = false;
-                if let Some(window) = &self.window {
-                    window.request_redraw();
-                }
+            renderer.report_presentation_rate(Instant::now());
+            if window_drawable(window, self.occluded, size) {
+                window.request_redraw();
             }
             timing.skip_missed_deadline(Instant::now());
         }
         event_loop.set_control_flow(ControlFlow::WaitUntil(timing.next_deadline()));
     }
+}
+
+fn window_drawable(window: &Window, occluded: bool, size: PhysicalSize<u32>) -> bool {
+    !occluded && drawable_size(size).is_some() && window.is_minimized() != Some(true)
 }
 
 fn translate_key(physical_key: PhysicalKey) -> Option<Key> {

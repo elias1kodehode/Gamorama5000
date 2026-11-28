@@ -1,11 +1,13 @@
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use gamorama5000_engine::{ENGINE_NAME, Key, MouseButton, WindowConfig, run};
+use gamorama5000_engine::{Color, ENGINE_NAME, Key, MouseButton, WindowConfig, run};
 
 const DEMO_KEYS: [Key; 5] = [Key::W, Key::A, Key::S, Key::D, Key::Space];
 const DEMO_MOUSE_BUTTONS: [MouseButton; 3] =
     [MouseButton::Left, MouseButton::Right, MouseButton::Middle];
+const PLAYER_SIZE: (f32, f32) = (96.0, 72.0);
+const PLAYER_SPEED: f32 = 260.0;
 
 fn main() -> ExitCode {
     let config = WindowConfig {
@@ -18,9 +20,37 @@ fn main() -> ExitCode {
     let mut update_count = 0_u32;
     let mut total_delta = Duration::ZERO;
     let mut cursor_was_available = false;
+    let mut player_position = (80.0, 440.0);
 
-    let result = run(config, |delta, input| {
+    let result = run(config, |delta, input, draw| {
         let now = Instant::now();
+        let direction = (
+            i8::from(input.is_key_down(Key::D)) - i8::from(input.is_key_down(Key::A)),
+            i8::from(input.is_key_down(Key::S)) - i8::from(input.is_key_down(Key::W)),
+        );
+        player_position = move_rectangle(player_position, direction, delta, draw.viewport_size());
+        draw.set_clear_color(Color::rgba(0.015, 0.022, 0.04, 1.0));
+        draw.fill_rectangle(
+            120.0,
+            90.0,
+            300.0,
+            200.0,
+            Color::rgba(0.045, 0.32, 0.67, 1.0),
+        );
+        draw.fill_triangle(
+            [260.0, 40.0],
+            [520.0, 230.0],
+            [225.0, 345.0],
+            Color::rgba(0.95, 0.43, 0.075, 0.62),
+        );
+        draw.fill_rectangle(
+            player_position.0,
+            player_position.1,
+            PLAYER_SIZE.0,
+            PLAYER_SIZE.1,
+            Color::rgba(0.10, 0.80, 0.38, 1.0),
+        );
+
         for key in DEMO_KEYS {
             if input.is_key_pressed(key) {
                 println!("Key {key:?} pressed");
@@ -83,5 +113,89 @@ fn main() -> ExitCode {
             eprintln!("{error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+fn move_rectangle(
+    (mut x, mut y): (f32, f32),
+    (horizontal, vertical): (i8, i8),
+    delta: Duration,
+    (viewport_width, viewport_height): (f32, f32),
+) -> (f32, f32) {
+    if viewport_width <= 0.0 || viewport_height <= 0.0 {
+        return (x, y);
+    }
+
+    let horizontal = f32::from(horizontal);
+    let vertical = f32::from(vertical);
+    let length = horizontal.hypot(vertical);
+    if length > 0.0 {
+        let distance = PLAYER_SPEED * delta.as_secs_f32();
+        x += (horizontal / length) * distance;
+        y += (vertical / length) * distance;
+    }
+
+    (
+        x.clamp(0.0, (viewport_width - PLAYER_SIZE.0).max(0.0)),
+        y.clamp(0.0, (viewport_height - PLAYER_SIZE.1).max(0.0)),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn moves_at_the_same_speed_with_diagonal_input() {
+        let delta = Duration::from_millis(100);
+        let viewport = (1280.0, 720.0);
+        let start = (200.0, 200.0);
+        let straight = move_rectangle(start, (1, 0), delta, viewport);
+        let diagonal = move_rectangle(start, (1, -1), delta, viewport);
+
+        let straight_distance = straight.0 - start.0;
+        let diagonal_distance = (diagonal.0 - start.0).hypot(diagonal.1 - start.1);
+        assert!((straight_distance - 26.0).abs() < 0.001);
+        assert!((diagonal_distance - straight_distance).abs() < 0.001);
+        assert!(diagonal.0 > start.0 && diagonal.1 < start.1);
+    }
+
+    #[test]
+    fn movement_uses_elapsed_time() {
+        let viewport = (1280.0, 720.0);
+        let start = (200.0, 200.0);
+        let one_step = move_rectangle(start, (1, 0), Duration::from_millis(100), viewport);
+        let half_step = move_rectangle(start, (1, 0), Duration::from_millis(50), viewport);
+        let two_steps = move_rectangle(half_step, (1, 0), Duration::from_millis(50), viewport);
+
+        assert!((one_step.0 - two_steps.0).abs() < 0.001);
+        assert_eq!(one_step.1, two_steps.1);
+    }
+
+    #[test]
+    fn clamps_to_the_viewport_even_when_it_is_smaller_than_the_rectangle() {
+        let delta = Duration::from_millis(100);
+        let viewport = (200.0, 120.0);
+        assert_eq!(
+            move_rectangle((95.0, 45.0), (1, 1), delta, viewport),
+            (104.0, 48.0)
+        );
+        assert_eq!(
+            move_rectangle((5.0, 5.0), (-1, -1), delta, viewport),
+            (0.0, 0.0)
+        );
+        assert_eq!(
+            move_rectangle((95.0, 45.0), (0, 0), delta, (32.0, 50.0)),
+            (0.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn preserves_position_when_the_viewport_has_no_area() {
+        let position = (80.0, 440.0);
+        assert_eq!(
+            move_rectangle(position, (1, 0), Duration::from_millis(100), (0.0, 720.0)),
+            position
+        );
     }
 }

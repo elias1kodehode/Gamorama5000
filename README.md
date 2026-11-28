@@ -4,7 +4,7 @@ Gamorama5000 is a general-purpose 2D and 3D game engine project written in Rust.
 
 The project also explores AI-assisted development. The project owner directs the project and approves significant architectural changes.
 
-The workspace contains a reusable engine library and a sandbox executable that demonstrates native window management, timed application updates, gameplay input, and a first GPU-rendered triangle. The sandbox uses the engine's public API.
+The workspace contains a reusable engine library and a sandbox executable that demonstrates native window management, timed application updates, gameplay input, and GPU-accelerated 2D drawing. The sandbox uses the engine's public API.
 
 ## Build and run
 
@@ -17,15 +17,36 @@ cargo build --workspace
 cargo run -p gamorama5000-sandbox
 ```
 
-The sandbox opens a resizable window titled `Gamorama5000 Sandbox` and requests an initial client area of 1280 × 720 logical pixels. It displays a triangle with red, green, and blue corners on a dark background. Native graphics startup requires a compatible GPU adapter and driver. The terminal identifies the selected adapter at startup and reports input transitions and timing statistics while the sandbox runs.
+The sandbox opens a resizable window titled `Gamorama5000 Sandbox` and requests an initial client area of 1280 × 720 logical pixels. Use WASD to move the green rectangle at 260 logical pixels per second. The stationary orange triangle blends over a blue rectangle against a dark background. Native graphics startup requires a compatible GPU adapter and driver.
 
-The keyboard demonstration uses W, A, S, D, and Space. The mouse demonstration uses the left, right, and middle buttons. About once per second the terminal reports the measured update rate and average update delta, along with any held demo controls and the cursor position when available.
+The terminal identifies the graphics adapter at startup. It reports input transitions, and about once per second it reports the measured update rate, average update delta, held demo controls, and cursor position when available. The renderer reports successful presentations per second separately.
 
 ## Application updates
 
-Call `run(config, |dt, input| { /* update application state */ })` from the main thread. The `std::time::Duration` represents elapsed time since the preceding update began, capped at 100 ms. The first update measures from the point when the window and renderer are ready. The callback can change its own captured state and query the shared `&InputState` for held keys and buttons, presses and releases since the previous update, and the current cursor position.
+Call `run(config, |dt, input, draw| { /* update state and submit drawing */ })` from the main thread. The callback receives a `std::time::Duration` capped at 100 ms, a shared `&InputState`, and a mutable `&mut Draw2d`. Existing two-argument callbacks can add `_` as the third argument if they only use timing and input.
 
-Existing callbacks with one argument can add a second argument named `_` if they only use the delta. Use `run(config, |_, _| {})` for an empty update callback.
+### Drawing in an update
+
+Submit the complete scene each update. Each update starts with an empty draw list and an opaque black clear color. The engine keeps the completed scene available for redraws until the next update replaces it.
+
+```rust
+use gamorama5000_engine::{Color, run};
+
+run(config, |_, _, draw| {
+    draw.set_clear_color(Color::rgba(0.02, 0.03, 0.05, 1.0));
+    draw.fill_rectangle(24.0, 30.0, 120.0, 80.0, Color::rgba(0.1, 0.4, 0.9, 1.0));
+    draw.fill_triangle(
+        [100.0, 20.0],
+        [55.0, 135.0],
+        [170.0, 135.0],
+        Color::rgba(1.0, 0.35, 0.1, 0.6),
+    );
+})?;
+```
+
+`fill_rectangle` takes a top-left point, a positive width and height, and a color. `fill_triangle` takes three `[x, y]` points and a color. Shapes with non-finite coordinates are skipped. The `viewport_size()` method returns the client width and height in logical pixels. The origin is at the top left, with X increasing rightward and Y increasing downward, matching cursor coordinates.
+
+`Color::rgba` takes normalized linear-light RGB and straight alpha. It clamps each channel to the range from 0 to 1 and treats NaN as zero. Later shapes blend over earlier shapes using source-over blending.
 
 ## Development checks
 
@@ -36,7 +57,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-The native renderer tests validate the shader, zero-size handling, and retry limits without creating a window or GPU device.
+The rendering tests exercise geometry generation, coordinates, frame retention, shader validation, and renderer policies without creating a window or GPU device.
 
 ## Manual Windows smoke check
 
@@ -44,10 +65,10 @@ Run the sandbox from PowerShell in an interactive Windows desktop session, on a 
 
 1. Check that the title bar reads `Gamorama5000 Sandbox`.
 2. Check the initial client area before resizing. At 100% Windows display scaling, 1280 × 720 logical pixels correspond to 1280 × 720 physical pixels inside the frame and below the title bar.
-3. Check for one triangle against the dark background, with smoothly blended red, green, and blue corners. Check that the terminal reports the graphics adapter and backend.
-4. Drag a window edge to resize it, then maximize and restore it. Check that the triangle is visible at each size. Minimize the window, then restore it and check that the triangle reappears.
-5. Let the sandbox run for several seconds. Check that the terminal prints an update rate and average delta about once per second. Under light load, expect values around 60 updates per second and 16.7 ms per update. Operating system scheduling and system load can affect these measurements.
-6. Focus the sandbox window. Press and hold W for several seconds, then release it. Check for one press and one release in the terminal and a held-input report during the hold. Try holding W and D together, then releasing them individually.
+3. Check for the movable green rectangle, stationary blue rectangle, and translucent orange triangle on the dark background. The overlap between the stationary shapes should show a blended color. Move the green rectangle over the stationary shapes and check that it appears in front of both. Check that the terminal reports the graphics adapter and backend.
+4. Hold W, A, S, and D separately and check that the rectangle moves in the expected directions. Hold W and D together and compare its travel over the same time to its travel with one key. Check that the rectangle stays within the client area when it fits. The terminal should show one press and release per key hold and a held-input report during a longer hold.
+5. Drag a window edge to resize the window, then maximize and restore it. Check that shapes keep their logical sizes and proportions. Leave the window minimized for a few seconds and check that updates continue while the presentation rate drops to zero. Restore the window and check that drawing resumes. If a second monitor uses a different display scale, move the window to it and check that the scene continues to match the logical client size.
+6. Let the sandbox run for several seconds and check that updates per second, average update delta, and `frames/s presented` are reported separately. Under light load, expect values around 60 updates per second and 16.7 ms per update. Presentation rate can vary with GPU, operating system scheduling, and window visibility.
 7. Press and release each of the left, right, and middle mouse buttons inside the window. Move the cursor around the client area and check the periodic coordinate report. Move it outside and wait for the next report to show that the position is unavailable.
 8. With the window focused, hold W until its press is reported, then use Alt+Tab while holding W. Check for a W release when focus is lost. Release W while the other window is focused, return to the sandbox, then press and release W afresh. Check that the new press and release are reported normally.
 9. Close the window and verify that PowerShell returns to the prompt and `$LASTEXITCODE` is `0`.

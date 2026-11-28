@@ -66,6 +66,14 @@ Pollster bridges the GPU setup calls into the existing synchronous event loop.
 Both dependencies belong to the engine.
 [wgpu API](https://docs.rs/wgpu/30.0.2/wgpu/) · [pollster API](https://docs.rs/pollster/1.0.3/pollster/)
 
+### Engine-defined 2D drawing
+
+Assignment 006 adds an engine-owned interface for setting a clear color and
+submitting filled rectangles and triangles during the update callback. Logical
+client coordinates align with input and preserve the size of a shape across
+resizes. GPU resources and presentation belong to the renderer, and the sandbox
+defines the particular geometry and movement in its scene.
+
 ## Foundation implementation choices
 
 Use a virtual workspace, Rust edition 2024, and Cargo resolver version 3. The
@@ -108,16 +116,21 @@ separate from update scheduling so input does not change update cadence.
 ## Graphics implementation choices
 
 Share ownership of the native window with the surface using `Arc<Window>` so
-the surface can hold its window handle through the safe wgpu API. Keep the
-render pipeline private while the engine draws a single built-in triangle from
-shader constants. Use physical client dimensions for the surface and pause
-drawing when its dimensions are zero or the window is occluded.
+the surface can hold its window handle through the safe wgpu API. Use physical
+client dimensions for the surface and pause drawing when its dimensions are
+zero or the window is minimized or occluded.
 
-Draw in response to native redraw requests, and request a frame when opening or
-restoring a drawable window or changing its size. This allows the static scene
-to stay visible while avoiding a draw on every game update. Reuse update
-deadlines to pace transient acquisition retries. Return fatal graphics errors
-to the caller so a failed renderer exits cleanly.
+Retain logical geometry after the callback so a native redraw can project it
+with the current viewport. Use one reusable vertex stream and preserve
+submission order so translucent geometry composites predictably. Use
+linear-light colors and source-over blending, with an sRGB surface preferred
+for output encoding.
+
+Request a redraw after each drawable update and on window changes that need a
+repaint. Keep presentation on the native redraw path so the update scheduler
+and input lifecycle keep their timing. Pace temporary acquisition failures
+with ordinary redraw scheduling so a healthy device can continue after a
+temporary failure. Return fatal graphics errors to the caller.
 
 ## Future proposals
 

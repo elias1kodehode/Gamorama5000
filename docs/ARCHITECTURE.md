@@ -9,8 +9,8 @@ compatibility wherever practical.
 
 | Package | Directory | Responsibility |
 | --- | --- | --- |
-| `gamorama5000-engine` | `crates/engine/` | Reusable library that owns the native window, event loop, update timing, input state, and graphics pipeline. |
-| `gamorama5000-sandbox` | `sandbox/` | Executable that opens the engine window, displays its sample triangle, and reports update timing and input. |
+| `gamorama5000-engine` | `crates/engine/` | Reusable library that owns the native window, event loop, timing, input state, and 2D renderer. |
+| `gamorama5000-sandbox` | `sandbox/` | Executable that submits a 2D scene, updates its movable rectangle, and reports update timing and input. |
 
 The root Cargo manifest groups both packages in a virtual workspace. The sandbox
 has a local path dependency on the engine. The engine owns the direct dependencies
@@ -34,14 +34,16 @@ loop setup and event loop execution. Graphics errors use
 `ApplicationError::Rendering(String)` while running.
 
 Native window and graphics types stay internal to the engine. The application
-callback continues to receive elapsed time and a read-only input view.
+callback receives elapsed time, a read-only input view, and mutable access to
+the 2D drawing interface for the duration of the update.
 
 ## Game loop and timing
 
-The update callback accepts a standard-library `Duration` and a shared
-`&InputState`. The `FnMut` bound allows repeated calls and lets the closure
-mutate captured application state. The callback runs on the same thread as
-window events, so long updates can delay work on that thread.
+The update callback accepts a standard-library `Duration`, a shared
+`&InputState`, and an exclusive `&mut Draw2d`. The `FnMut` bound allows repeated
+calls and lets the closure mutate captured application state. The callback
+runs on the same thread as window events, so long updates can delay work on
+that thread.
 
 The engine targets 60 updates per second using monotonic `Instant` values. It
 schedules the first update one interval after the window and renderer are
@@ -94,7 +96,38 @@ after a window move, resize, or scale-factor change until a fresh move event
 supplies a valid position. Cursor motion can update the position while the
 window is unfocused when the operating system delivers a move event.
 
-## GPU initialization and triangle
+## 2D drawing and frame lifecycle
+
+The engine clears the drawing collection at the start of each application
+update and sets the clear color to opaque black. The application uses `Draw2d`
+to query the viewport, set a clear color, and submit filled rectangles and
+triangles. The `drawing.rs` module stores these commands with logical positions
+and colors in submission order. The engine retains the latest completed scene
+for native redraws. The sandbox owns both the scene geometry and the
+rectangle's movement. It normalizes the input direction before multiplying
+its speed by elapsed time, so diagonal movement covers the same distance as
+movement along one axis.
+
+The geometry uses the same logical pixels as cursor input, with the origin at
+the client area's top left, positive X to the right, and positive Y downward.
+At redraw time, CPU geometry generation expands each rectangle into two
+triangles and maps the vertex positions into normalized device coordinates
+using the current logical width and height. The top-left corner maps to
+`(-1, 1)` and the bottom-right corner to `(1, -1)`. Surface configuration uses
+physical client dimensions. Keeping the latest geometry in logical coordinates
+lets a resize redraw at the new viewport size while preserving logical shape
+dimensions, even before another update runs.
+
+A completed update requests a redraw while the window is drawable. The engine
+also requests redraws after startup, resize, a display scale change, or the end
+of reported occlusion. Rendering runs on `RedrawRequested` with the retained
+scene. The update callback and input transition clearing run on the existing
+update deadline. The renderer counts frames after submission and presentation
+calls complete without a reported error. Its rate measures the application
+side of presentation. Wgpu does not provide per-frame compositor or display
+feedback. The sandbox counts updates independently.
+
+## GPU initialization and rendering
 
 The engine shares one `Arc<Window>` between application state and the wgpu
 surface. The owned window handle lets wgpu's safe surface constructor keep the
@@ -102,32 +135,44 @@ native window alive for as long as it needs it. The private renderer chooses a
 graphics adapter compatible with the surface, requests a device and command
 queue, and creates the render pipeline. Pollster waits for asynchronous GPU
 setup inside the synchronous startup handler. The renderer implementation is
-in `rendering.rs` and its shader is in `shaders/triangle.wgsl`.
+in `rendering.rs` and its shader is `shaders/geometry_2d.wgsl`.
 [wgpu API](https://docs.rs/wgpu/30.0.2/wgpu/) · [pollster API](https://docs.rs/pollster/1.0.3/pollster/)
 
-On `RedrawRequested`, the renderer acquires a surface texture, clears it to a
-dark color, draws three vertices, and submits the frame for presentation. The
-WGSL vertex shader uses `vertex_index` to select a fixed position and color
-for each vertex. The fragment shader outputs the color interpolated from the
-three vertices. [WGSL specification](https://gpuweb.github.io/gpuweb/wgsl/)
+The renderer packs six `f32` values per vertex, two for the position and four
+for RGBA, into a reusable CPU byte buffer with safe standard-library
+conversions. It uploads them to one reusable GPU vertex buffer. The buffer
+grows geometrically as needed, up to the device limit. The vertex shader reads
+the position and color attributes and the fragment shader writes the
+interpolated color. The renderer clears the acquired surface texture, issues
+one draw for nonempty geometry, and submits and presents the frame.
+[WGSL specification](https://gpuweb.github.io/gpuweb/wgsl/)
+
+`Color::rgba` takes normalized linear-light RGB in the sRGB gamut and straight
+alpha. Each channel is clamped from 0 to 1, with NaN mapped to zero. Color
+values blend using standard source-over blending in submission order. The
+renderer premultiplies the clear color for the blend target and uses the
+surface's default alpha compositing mode for presentation. It prefers an sRGB
+surface format for output encoding and uses an available linear format when
+sRGB is unavailable. The linear fallback can change displayed brightness on a
+compositor that expects encoded sRGB.
+[wgpu surface color spaces](https://docs.rs/wgpu/30.0.2/wgpu/#surface-color-spaces-and-hdr-output)
 
 The surface uses the latest physical client size, and changes are applied on
 the next drawable redraw. Zero dimensions skip configuration and drawing.
-The engine skips redraws while the window is minimized or occluded and requests
-a redraw after startup, resize, a display scale change, or the end of reported
-occlusion. Surface configuration uses adapter-supported settings and rebuilds
-the pipeline if the target format changes. Native redraw and the game update
-have separate event-loop paths.
+The engine skips drawing while the window is minimized or occluded. Surface
+configuration uses adapter-supported settings and rebuilds the pipeline if the
+target format changes.
 
 An outdated surface is reconfigured and a lost surface is recreated when its
 device is still usable. Both recovery paths attempt acquisition once more in
 the same redraw. The renderer presents a suboptimal texture and refreshes the
-configuration on a later redraw. A timeout, another outdated result after
-reconfiguration, or a new loss during that attempt can defer the frame to an
-existing update deadline. The renderer allows up to three scheduled retries.
-An occluded acquisition skips drawing until a later native redraw. Surface
-loss after recreation, exhausted retries, validation failure, or a captured
-device error stops the event loop and returns a rendering error.
+configuration on a later redraw. Timeouts and repeated outdated acquisitions
+skip the current frame, with the next attempt paced by the normal update
+deadline while the window is drawable. If reconfiguration reveals a lost
+surface, the renderer replaces it and resumes acquisition on a later redraw.
+An occluded acquisition skips drawing. Surface loss after recreation,
+validation failure, or a captured device error stops the event loop and
+returns a rendering error.
 
 ## Planned systems
 

@@ -1,24 +1,17 @@
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use wgpu::CurrentSurfaceTexture;
 use winit::dpi::PhysicalSize;
 use winit::event_loop::OwnedDisplayHandle;
 use winit::window::Window;
 
-const TRIANGLE_SHADER: &str = include_str!("shaders/triangle.wgsl");
-const CLEAR_COLOR: wgpu::Color = wgpu::Color {
-    r: 0.013,
-    g: 0.019,
-    b: 0.036,
-    a: 1.0,
-};
-const MAX_RETRY_REDRAWS: u8 = 3;
+use crate::drawing::{Draw2d, Vertex};
 
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum FrameOutcome {
-    Done,
-    Retry,
-}
+const GEOMETRY_SHADER: &str = include_str!("shaders/geometry_2d.wgsl");
+const VERTEX_STRIDE: u64 = size_of::<[f32; 6]>() as u64;
+const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 2] =
+    wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x4];
 
 pub(crate) struct Renderer {
     surface: wgpu::Surface<'static>,
@@ -29,9 +22,12 @@ pub(crate) struct Renderer {
     queue: wgpu::Queue,
     pipeline: wgpu::RenderPipeline,
     pipeline_format: wgpu::TextureFormat,
-    size: PhysicalSize<u32>,
     configured_size: Option<PhysicalSize<u32>>,
-    retries_remaining: u8,
+    vertices: Vec<Vertex>,
+    upload_bytes: Vec<u8>,
+    vertex_buffer: Option<wgpu::Buffer>,
+    presentation_started: Instant,
+    frames_presented: u64,
     gpu_error: Arc<OnceLock<String>>,
 }
 
@@ -74,14 +70,9 @@ impl Renderer {
             let _ = device_lost.set(format!("Graphics device lost ({reason:?}) {message}"));
         });
 
-        let pipeline_format = surface
-            .get_capabilities(&adapter)
-            .formats
-            .first()
-            .copied()
+        let pipeline_format = preferred_format(&surface.get_capabilities(&adapter).formats)
             .ok_or_else(|| "The graphics adapter reports no supported surface format".to_owned())?;
-        let pipeline = triangle_pipeline(&device, pipeline_format);
-        let size = window.inner_size();
+        let pipeline = geometry_pipeline(&device, pipeline_format);
         let renderer = Self {
             surface,
             instance,
@@ -91,9 +82,12 @@ impl Renderer {
             queue,
             pipeline,
             pipeline_format,
-            size,
             configured_size: None,
-            retries_remaining: MAX_RETRY_REDRAWS,
+            vertices: Vec::new(),
+            upload_bytes: Vec::new(),
+            vertex_buffer: None,
+            presentation_started: Instant::now(),
+            frames_presented: 0,
             gpu_error,
         };
         renderer.check_error()?;
@@ -105,11 +99,13 @@ impl Renderer {
         Ok(renderer)
     }
 
-    pub(crate) fn resize(&mut self, size: PhysicalSize<u32>) {
-        if self.size != size {
-            self.size = size;
-            self.configured_size = None;
-            self.retries_remaining = MAX_RETRY_REDRAWS;
+    pub(crate) fn report_presentation_rate(&mut self, now: Instant) {
+        let elapsed = now.duration_since(self.presentation_started);
+        if elapsed >= Duration::from_secs(1) {
+            let rate = self.frames_presented as f64 / elapsed.as_secs_f64();
+            println!("{rate:.1} frames/s presented");
+            self.presentation_started = now;
+            self.frames_presented = 0;
         }
     }
 
@@ -117,10 +113,10 @@ impl Renderer {
         self.gpu_error.get().cloned().map_or(Ok(()), Err)
     }
 
-    pub(crate) fn render(&mut self) -> Result<FrameOutcome, String> {
+    pub(crate) fn render(&mut self, drawing: &Draw2d) -> Result<(), String> {
         self.check_error()?;
-        let Some(size) = drawable_size(self.size) else {
-            return Ok(FrameOutcome::Done);
+        let Some(mut size) = drawable_size(self.window.inner_size()) else {
+            return Ok(());
         };
         if self.configured_size != Some(size) {
             self.configure_surface(size)?;
@@ -129,61 +125,64 @@ impl Renderer {
         let mut frame = self.acquire_frame()?;
         let surface_was_lost = matches!(frame, CurrentSurfaceTexture::Lost);
         if surface_was_lost || matches!(frame, CurrentSurfaceTexture::Outdated) {
-            // The native size may have changed before the resize event arrives.
-            self.resize(self.window.inner_size());
-            let Some(size) = drawable_size(self.size) else {
-                return Ok(FrameOutcome::Done);
-            };
             if surface_was_lost {
-                self.surface = self
-                    .instance
-                    .create_surface(Arc::clone(&self.window))
-                    .map_err(|error| {
-                        format!("Could not recreate the lost presentation surface ({error})")
-                    })?;
+                self.recreate_surface()?;
             }
+            // The native size may have changed before the resize event arrives.
+            let Some(latest_size) = drawable_size(self.window.inner_size()) else {
+                return Ok(());
+            };
+            size = latest_size;
             self.configure_surface(size)?;
             frame = self.acquire_frame()?;
         }
 
+        check_acquisition(&frame, surface_was_lost)?;
+        let logical = size.to_logical::<f32>(self.window.scale_factor());
+        let viewport = (logical.width, logical.height);
         match frame {
-            CurrentSurfaceTexture::Success(texture) => self.present_frame(texture),
+            CurrentSurfaceTexture::Success(texture) => {
+                self.present_frame(texture, drawing, viewport)
+            }
             CurrentSurfaceTexture::Suboptimal(texture) => {
-                let outcome = self.present_frame(texture)?;
+                self.present_frame(texture, drawing, viewport)?;
                 self.configured_size = None;
-                Ok(outcome)
+                Ok(())
             }
-            CurrentSurfaceTexture::Timeout => {
-                schedule_retry(&mut self.retries_remaining, "Surface acquisition timed out")
-            }
-            CurrentSurfaceTexture::Occluded => Ok(FrameOutcome::Done),
             CurrentSurfaceTexture::Outdated => {
                 self.configured_size = None;
-                schedule_retry(
-                    &mut self.retries_remaining,
-                    "The presentation surface stayed outdated",
-                )
+                Ok(())
             }
-            CurrentSurfaceTexture::Lost if !surface_was_lost => schedule_retry(
-                &mut self.retries_remaining,
-                "The presentation surface became lost during reconfiguration",
-            ),
-            CurrentSurfaceTexture::Lost => {
-                Err("The presentation surface remained lost after recovery".to_owned())
-            }
-            CurrentSurfaceTexture::Validation => {
-                Err("Surface acquisition failed graphics validation".to_owned())
-            }
+            // An outdated surface can become lost during the recovery attempt.
+            // Replace it now and acquire from the new surface on a later redraw.
+            CurrentSurfaceTexture::Lost => self.recreate_surface(),
+            // The next drawable game update requests another redraw.
+            _ => Ok(()),
         }
     }
 
+    fn recreate_surface(&mut self) -> Result<(), String> {
+        self.surface = self
+            .instance
+            .create_surface(Arc::clone(&self.window))
+            .map_err(|error| {
+                format!("Could not recreate the lost presentation surface ({error})")
+            })?;
+        self.configured_size = None;
+        Ok(())
+    }
+
     fn configure_surface(&mut self, size: PhysicalSize<u32>) -> Result<(), String> {
-        let config = self
+        let mut config = self
             .surface
             .get_default_config(&self.adapter, size.width, size.height)
             .ok_or_else(|| "The graphics adapter no longer supports the surface".to_owned())?;
+        if !config.format.is_srgb() {
+            config.format = preferred_format(&self.surface.get_capabilities(&self.adapter).formats)
+                .unwrap_or(config.format);
+        }
         if config.format != self.pipeline_format {
-            self.pipeline = triangle_pipeline(&self.device, config.format);
+            self.pipeline = geometry_pipeline(&self.device, config.format);
             self.pipeline_format = config.format;
             self.check_error()?;
         }
@@ -199,29 +198,83 @@ impl Renderer {
         Ok(frame)
     }
 
-    fn present_frame(&mut self, frame: wgpu::SurfaceTexture) -> Result<FrameOutcome, String> {
+    fn upload_vertices(&mut self, drawing: &Draw2d, viewport: (f32, f32)) -> Result<u32, String> {
+        drawing.generate_vertices(viewport, &mut self.vertices);
+        let count = u32::try_from(self.vertices.len())
+            .map_err(|_| "The 2D frame has too many vertices".to_owned())?;
+        if count == 0 {
+            return Ok(0);
+        }
+
+        let current = self.vertex_buffer.as_ref().map_or(0, wgpu::Buffer::size);
+        let required = u64::from(count) * VERTEX_STRIDE;
+        let capacity = buffer_capacity(current, required, self.device.limits().max_buffer_size)
+            .ok_or_else(|| {
+                "The 2D geometry exceeds the graphics device's vertex buffer limit".to_owned()
+            })?;
+        if capacity > current {
+            self.vertex_buffer = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("2D vertex buffer"),
+                size: capacity,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+            self.check_error()?;
+        }
+        let buffer = self
+            .vertex_buffer
+            .as_ref()
+            .expect("nonempty geometry has a vertex buffer");
+        encode_vertices(&self.vertices, &mut self.upload_bytes);
+        self.queue.write_buffer(buffer, 0, &self.upload_bytes);
+        self.check_error()?;
+        Ok(count)
+    }
+
+    fn present_frame(
+        &mut self,
+        frame: wgpu::SurfaceTexture,
+        drawing: &Draw2d,
+        viewport: (f32, f32),
+    ) -> Result<(), String> {
+        let vertex_count = self.upload_vertices(drawing, viewport)?;
+        let [r, g, b, a] = drawing.clear_color().components().map(f64::from);
+        // Source-over blends into a premultiplied target.
+        let clear = wgpu::Color {
+            r: r * a,
+            g: g * a,
+            b: b * a,
+            a,
+        };
         let target = frame.texture.create_view(&Default::default());
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Triangle commands"),
+                label: Some("2D frame commands"),
             });
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Triangle draw"),
+                label: Some("2D geometry pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &target,
                     resolve_target: None,
                     depth_slice: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(CLEAR_COLOR),
+                        load: wgpu::LoadOp::Clear(clear),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
                 ..Default::default()
             });
-            pass.set_pipeline(&self.pipeline);
-            pass.draw(0..3, 0..1);
+            if vertex_count != 0 {
+                let buffer = self
+                    .vertex_buffer
+                    .as_ref()
+                    .expect("nonempty geometry has a vertex buffer");
+                pass.set_pipeline(&self.pipeline);
+                pass.set_vertex_buffer(0, buffer.slice(..u64::from(vertex_count) * VERTEX_STRIDE));
+                pass.draw(0..vertex_count, 0..1);
+            }
         }
         self.check_error()?;
         self.queue.submit([encoder.finish()]);
@@ -229,42 +282,86 @@ impl Renderer {
         self.window.pre_present_notify();
         self.queue.present(frame);
         self.check_error()?;
-        self.retries_remaining = MAX_RETRY_REDRAWS;
-        Ok(FrameOutcome::Done)
+        self.frames_presented += 1;
+        Ok(())
     }
 }
 
-fn drawable_size(size: PhysicalSize<u32>) -> Option<PhysicalSize<u32>> {
+pub(crate) fn drawable_size(size: PhysicalSize<u32>) -> Option<PhysicalSize<u32>> {
     (size.width != 0 && size.height != 0).then_some(size)
 }
 
-fn schedule_retry(retries_remaining: &mut u8, reason: &str) -> Result<FrameOutcome, String> {
-    if *retries_remaining == 0 {
-        return Err(format!("{reason} after {MAX_RETRY_REDRAWS} redraw retries"));
+fn check_acquisition(frame: &CurrentSurfaceTexture, recreated: bool) -> Result<(), String> {
+    match frame {
+        CurrentSurfaceTexture::Lost if recreated => {
+            Err("The presentation surface remained lost after recovery".to_owned())
+        }
+        CurrentSurfaceTexture::Validation => {
+            Err("Surface acquisition failed graphics validation".to_owned())
+        }
+        _ => Ok(()),
     }
-    *retries_remaining -= 1;
-    Ok(FrameOutcome::Retry)
 }
 
-fn triangle_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
+fn preferred_format(formats: &[wgpu::TextureFormat]) -> Option<wgpu::TextureFormat> {
+    formats
+        .iter()
+        .copied()
+        .find(wgpu::TextureFormat::is_srgb)
+        .or_else(|| formats.first().copied())
+}
+
+fn buffer_capacity(current: u64, required: u64, limit: u64) -> Option<u64> {
+    if required > limit {
+        return None;
+    }
+    if required <= current {
+        return Some(current);
+    }
+    Some(
+        required
+            .checked_next_power_of_two()
+            .unwrap_or(limit)
+            .min(limit),
+    )
+}
+
+fn encode_vertices(vertices: &[Vertex], bytes: &mut Vec<u8>) {
+    bytes.clear();
+    for vertex in vertices {
+        for component in vertex.position.into_iter().chain(vertex.color) {
+            bytes.extend_from_slice(&component.to_ne_bytes());
+        }
+    }
+}
+
+fn geometry_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("Triangle shader"),
-        source: wgpu::ShaderSource::Wgsl(TRIANGLE_SHADER.into()),
+        label: Some("2D geometry shader"),
+        source: wgpu::ShaderSource::Wgsl(GEOMETRY_SHADER.into()),
     });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("Triangle pipeline"),
+        label: Some("2D geometry pipeline"),
         layout: None,
         vertex: wgpu::VertexState {
             module: &shader,
-            entry_point: Some("triangle_vertex"),
+            entry_point: Some("geometry_vertex"),
             compilation_options: Default::default(),
-            buffers: &[],
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: VERTEX_STRIDE,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &VERTEX_ATTRIBUTES,
+            })],
         },
         fragment: Some(wgpu::FragmentState {
             module: &shader,
-            entry_point: Some("triangle_fragment"),
+            entry_point: Some("geometry_fragment"),
             compilation_options: Default::default(),
-            targets: &[Some(format.into())],
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
         }),
         primitive: Default::default(),
         depth_stencil: None,
@@ -288,25 +385,61 @@ mod tests {
     }
 
     #[test]
-    fn consecutive_skips_exhaust_the_retry_budget() {
-        let mut retries_remaining = MAX_RETRY_REDRAWS;
-        for _ in 0..MAX_RETRY_REDRAWS {
-            assert_eq!(
-                schedule_retry(&mut retries_remaining, "Test acquisition failure"),
-                Ok(FrameOutcome::Retry)
-            );
+    fn transient_acquisition_skips_stay_nonfatal_across_paced_redraws() {
+        for _ in 0..8 {
+            assert!(check_acquisition(&CurrentSurfaceTexture::Timeout, false).is_ok());
         }
-        assert!(schedule_retry(&mut retries_remaining, "Test acquisition failure").is_err());
+        assert!(check_acquisition(&CurrentSurfaceTexture::Outdated, false).is_ok());
+        assert!(check_acquisition(&CurrentSurfaceTexture::Occluded, false).is_ok());
+        assert!(check_acquisition(&CurrentSurfaceTexture::Lost, false).is_ok());
+        assert!(check_acquisition(&CurrentSurfaceTexture::Lost, true).is_err());
+        assert!(check_acquisition(&CurrentSurfaceTexture::Validation, false).is_err());
+    }
+
+    #[test]
+    fn buffer_capacity_reuses_storage_and_respects_the_device_limit() {
+        assert_eq!(buffer_capacity(0, 0, 200), Some(0));
+        assert_eq!(buffer_capacity(0, 72, 200), Some(128));
+        assert_eq!(buffer_capacity(128, 72, 200), Some(128));
+        assert_eq!(buffer_capacity(128, 144, 200), Some(200));
+        assert_eq!(buffer_capacity(128, 201, 200), None);
+    }
+
+    #[test]
+    fn vertex_bytes_match_the_position_and_rgba_layout() {
+        let vertex = Vertex {
+            position: [-1.0, 0.5],
+            color: [1.0, 0.0, 0.25, 0.75],
+        };
+        let mut bytes = vec![255; 32];
+        encode_vertices(&[vertex], &mut bytes);
+        assert_eq!(bytes.len() as u64, VERTEX_STRIDE);
+        let expected: Vec<_> = [-1.0_f32, 0.5, 1.0, 0.0, 0.25, 0.75]
+            .into_iter()
+            .flat_map(f32::to_ne_bytes)
+            .collect();
+        assert_eq!(bytes, expected);
+        encode_vertices(&[], &mut bytes);
+        assert!(bytes.is_empty());
+    }
+
+    #[test]
+    fn prefers_an_srgb_surface_when_available() {
+        let linear = wgpu::TextureFormat::Rgba8Unorm;
+        let srgb = wgpu::TextureFormat::Rgba8UnormSrgb;
+        assert_eq!(preferred_format(&[linear, srgb]), Some(srgb));
+        assert_eq!(preferred_format(&[linear]), Some(linear));
+        assert_eq!(preferred_format(&[]), None);
     }
 
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
-    fn triangle_shader_is_valid_wgsl() {
+    fn geometry_shader_is_valid_wgsl() {
         use wgpu::naga::{front::wgsl, valid};
 
-        let module = wgsl::parse_str(TRIANGLE_SHADER).expect("parse the embedded triangle shader");
+        let module = wgsl::parse_str(GEOMETRY_SHADER).expect("parse the embedded geometry shader");
         valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::empty())
             .validate(&module)
-            .expect("validate the triangle shader without optional GPU capabilities");
+            .expect("validate the geometry shader without optional GPU capabilities");
     }
 }
