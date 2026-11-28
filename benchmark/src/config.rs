@@ -28,6 +28,8 @@ Options
       Fixed or periodically translated shapes. Default static.
   --radius small|medium
       Circle and ring radius range. Default small.
+  --transformed
+      Apply alternating object transforms and a camera to the scene.
   --csv PATH
       Write a CSV result to this path.
   -h, --help
@@ -124,6 +126,7 @@ pub(crate) struct Config {
     pub(crate) seed: u64,
     pub(crate) motion: Motion,
     pub(crate) radius: Radius,
+    pub(crate) transformed: bool,
     pub(crate) csv: Option<PathBuf>,
 }
 
@@ -138,6 +141,7 @@ impl Default for Config {
             seed: 12_345,
             motion: Motion::Static,
             radius: Radius::Small,
+            transformed: false,
             csv: None,
         }
     }
@@ -162,6 +166,7 @@ impl Config {
                     .ok_or_else(|| format!("{flag} needs a value"))
             };
             match flag.as_str() {
+                "--transformed" => config.transformed = true,
                 "--mode" => {
                     config.mode =
                         parse_choice(&flag, &value()?, &[Mode::Cpu, Mode::Window], Mode::as_str)?;
@@ -303,6 +308,7 @@ mod tests {
             "moving",
             "--radius",
             "medium",
+            "--transformed",
             "--csv",
             "benchmark results.csv",
         ])
@@ -319,6 +325,7 @@ mod tests {
                 seed: 0,
                 motion: Motion::Moving,
                 radius: Radius::Medium,
+                transformed: true,
                 csv: Some(PathBuf::from("benchmark results.csv")),
             }
         );

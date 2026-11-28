@@ -10,6 +10,8 @@ Assignment 006B extends it with filled circles, outlines, and lines.
 Assignment 006C adds repeatable CPU and native rendering measurements for
 that foundation. Assignment 006C.1 uses those measurements to validate
 packed vertex serialization and reuse of circle directions.
+Assignment 006D adds world coordinates, uniform object transformations, a
+movable 2D camera, and screen overlays within the same batch.
 Milestones 7 through 13 describe planned work.
 [Windows smoke check](../README.md#manual-windows-smoke-check)
 

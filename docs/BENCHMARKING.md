@@ -530,3 +530,97 @@ keys, resize, minimize, restore and close. The native comparison uses matching
 excluding the two 8 × 8 rounded desktop corners. The full captures differed
 by 33 corner pixels at each size. Local captures, pixel counts and executable
 logs are under `target/006c1/`.
+
+## Assignment 006D transformation measurements
+
+### Configuration
+
+The before executable came from clean revision
+`89a15b91f448fba7cc884e41ba3e152e29ac8312`. Before and after used the same
+release toolchain, Rust 1.100.1, on Windows x86-64 with the Intel Core
+i9-12900KF. Primary runs used 10,000 medium rings, seed 12345, static
+motion, a logical 1280 × 720 viewport, 2 s warm-up and 5 s measurement.
+The mixed, rectangle and medium-circle cases used the same count, seed and
+viewport with 1 s warm-up and 3 s measurement. Mixed used the small radius
+range. Raw CSVs, logs and saved binaries are under `target/006d/`.
+
+The project owner's earlier optimized medium-ring result was 4.877830 ms
+combined mean, 2.283020 ms geometry, 2.517919 ms serialization, 5.379800 ms
+combined p95 and 1,025 iterations. It produced 1,330,878 vertices and
+31,941,072 bytes per iteration. The fresh before runs establish the
+comparison for this assignment.
+
+### Same-workload CPU comparison
+
+Times are milliseconds. Combined measures command submission, geometry and serialization.
+
+| Workload | Run | Samples | Geometry mean | Serialize mean | Combined mean | Median | p95 | Vertices | Bytes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Medium rings 1 | before | 902 | 2.537 | 2.931 | 5.546 | 5.364 | 7.232 | 1,330,878 | 31,941,072 |
+| Medium rings 1 | after | 944 | 2.507 | 2.714 | 5.301 | 5.139 | 6.455 | 1,330,878 | 31,941,072 |
+| Medium rings 2 | before | 980 | 2.391 | 2.636 | 5.104 | 5.046 | 5.729 | 1,330,878 | 31,941,072 |
+| Medium rings 2 | after | 939 | 2.515 | 2.732 | 5.326 | 5.155 | 6.633 | 1,330,878 | 31,941,072 |
+| Medium rings 3 | before | 971 | 2.410 | 2.664 | 5.153 | 5.074 | 5.771 | 1,330,878 | 31,941,072 |
+| Medium rings 3 | after | 945 | 2.500 | 2.712 | 5.292 | 5.137 | 6.376 | 1,330,878 | 31,941,072 |
+| Mixed | before | 4465 | 0.413 | 0.210 | 0.672 | 0.633 | 0.868 | 234,453 | 5,626,872 |
+| Mixed | after | 4182 | 0.447 | 0.218 | 0.717 | 0.663 | 0.966 | 234,453 | 5,626,872 |
+| Rectangles | before | 17648 | 0.080 | 0.054 | 0.170 | 0.158 | 0.214 | 60,000 | 1,440,000 |
+| Rectangles | after | 14995 | 0.108 | 0.055 | 0.200 | 0.186 | 0.243 | 60,000 | 1,440,000 |
+| Medium circles | before | 1272 | 1.172 | 1.117 | 2.359 | 2.300 | 2.821 | 665,580 | 15,973,920 |
+| Medium circles | after | 1224 | 1.213 | 1.164 | 2.452 | 2.337 | 3.209 | 665,580 | 15,973,920 |
+
+The three ring means average 5.268 ms before and 5.307 ms
+after, an increase of 0.7%. The first
+baseline run was slower than the next two. Later ring runs are tightly
+grouped but have higher p95 than the second and third baseline runs.
+The single mixed and medium-circle measurements increased by 6.8% and
+3.9%. Their geometry and serialization timings both moved, so these runs
+have limited power to attribute the changes.
+
+Rectangles increased from 0.170 to 0.200 ms. Two interleaved repeats
+confirmed 0.1647–0.1654 ms before and 0.2009–0.2031 ms after. The geometry
+stage rose from 0.074–0.076 to 0.112–0.113 ms while serialization stayed
+near 0.053 ms. The command, vertex and byte counts match. The default
+path already bypasses transformed point math and retains the original
+two-corner rectangle projection. A first shared projection struct carried
+unused coefficients in the direct path and clocked 0.206 ms combined.
+Splitting the projection types brings that to 0.200 ms in the suite.
+A targeted inline hint gave 0.195–0.199 ms in the alternating test. It
+was removed because it only recovered a small fraction of the difference.
+The measured cost is localized to geometry. The shared geometry refactor
+can change the compiled hot path, but the timing evidence leaves the
+specific instruction-level cause open. The remaining cost is about
+0.03–0.04 ms per 10,000 rectangles, or about 0.2% of a 60 Hz budget.
+
+### Opt-in transformed workload
+
+`--transformed` alternates two object transforms per primitive. The
+first translates by [12, 8], rotates by 0.12 radians and scales to 1.1.
+The second translates by [−8, 4], rotates by −0.09 radians and scales
+to 0.95. A camera centered at [640, 360] rotates by 0.06 radians and uses
+1.2 zoom. One stationary screen-space outline finishes the batch.
+
+```powershell
+$benchTag = Get-Date -Format 'yyyyMMdd-HHmmssfff'
+cargo run --release -p gamorama5000-benchmark -- --mode cpu --workload mixed --count 10000 --seed 12345 --motion static --warmup 1 --duration 3 --transformed --csv "target/006d-transformed-$benchTag.csv"
+cargo run --release -p gamorama5000-benchmark -- --mode window --workload mixed --count 10000 --seed 12345 --motion static --warmup 1 --duration 5 --transformed --csv "target/006d-native-$benchTag.csv"
+```
+
+The transformed CPU run recorded 2090 samples with
+1.436 ms combined mean, 1.756
+ms p95, 1.037 ms geometry and 0.259
+ms serialization. It submitted 10,001 commands and produced 253,947 vertices
+and 6,094,728 bytes per iteration. Zoom-aware tessellation and the HUD add
+geometry, so this comparison includes workload growth as well as projection
+and state overhead.
+
+The Windows run on an NVIDIA GeForce RTX 5070 with Vulkan used 1280 × 720
+logical and physical pixels at scale factor 1. The five-second measurement
+completed at a planned stop with 300 updates, 300 presentations, 300 draws
+and zero skipped redraws. Every presentation issued one draw for the
+combined world and HUD geometry and uploaded 6,094,728 bytes. One GPU
+vertex-buffer allocation occurred in warm-up and zero occurred during
+measurement. Mean CPU redraw time was 2.272 ms,
+with 1.015 ms mean geometry time. CPU timings characterize
+command generation and calls into the graphics API. GPU execution would
+require a separate measurement.

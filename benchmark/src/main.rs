@@ -99,6 +99,12 @@ fn build_report(config: &Config, scene: &Scene) -> Report {
     report.metadata("seed", config.seed);
     report.metadata("motion", config.motion.as_str());
     report.metadata("radius", config.radius.as_str());
+    if config.transformed {
+        report.metadata(
+            "transforms",
+            "Alternating object scales 1.1 and 0.95, angles 0.12 and -0.09 rad; camera rotation 0.06 rad, zoom 1.2; one screen-space outline",
+        );
+    }
     report.value("requested_warmup", "s", config.warmup.as_secs_f64());
     report.value("requested_measurement", "s", config.duration.as_secs_f64());
     report

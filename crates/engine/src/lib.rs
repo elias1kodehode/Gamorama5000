@@ -7,10 +7,12 @@ mod input;
 pub mod profiling;
 mod rendering;
 mod timing;
+mod transform;
 
 pub use application::{ApplicationError, WindowConfig, run};
 pub use drawing::{Color, Draw2d};
 pub use input::{InputState, Key, MouseButton};
+pub use transform::{Camera2d, Transform2d};
 
 /// The display name shared by applications that use the engine.
 pub const ENGINE_NAME: &str = "Gamorama5000";

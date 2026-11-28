@@ -1,5 +1,7 @@
 use std::f64::consts::{PI, TAU};
 
+use crate::Transform2d;
+
 use super::{DrawCommand, Shape, Vertex};
 
 const MAX_CIRCLE_SAGITTA: f64 = 0.25;
@@ -35,9 +37,46 @@ pub(super) fn append_command(
     output: &mut Vec<Vertex>,
     circle_directions: &mut CircleDirections,
 ) {
+    append(
+        command,
+        DirectProjection(viewport),
+        output,
+        circle_directions,
+    );
+}
+
+pub(super) fn append_transformed(
+    commands: &[DrawCommand],
+    viewport: (f32, f32),
+    transform: Transform2d,
+    output: &mut Vec<Vertex>,
+    circle_directions: &mut CircleDirections,
+) {
+    if transform == Transform2d::IDENTITY {
+        for command in commands {
+            append_command(command, viewport, output, circle_directions);
+        }
+        return;
+    }
+    let projection = TransformedProjection {
+        viewport,
+        transform,
+        scale: transform.scale(),
+    };
+    for command in commands {
+        append(command, projection, output, circle_directions);
+    }
+}
+
+fn append<P: Projection>(
+    command: &DrawCommand,
+    projection: P,
+    output: &mut Vec<Vertex>,
+    circle_directions: &mut CircleDirections,
+) {
     let beginning = output.len();
     let result = Geometry {
-        viewport,
+        projection,
         color: command.color.components(),
         output,
     }
@@ -47,13 +86,13 @@ pub(super) fn append_command(
     }
 }
 
-struct Geometry<'a> {
-    viewport: (f32, f32),
+struct Geometry<'a, P> {
+    projection: P,
     color: [f32; 4],
     output: &'a mut Vec<Vertex>,
 }
 
-impl Geometry<'_> {
+impl<P: Projection> Geometry<'_, P> {
     fn append(&mut self, shape: &Shape, circle_directions: &mut CircleDirections) -> Option<()> {
         match *shape {
             Shape::Rectangle {
@@ -68,9 +107,9 @@ impl Geometry<'_> {
             } => self.rectangle(top_left, bottom_right),
             Shape::Triangle([a, b, c]) => {
                 self.triangle([
-                    project(a, self.viewport)?,
-                    project(b, self.viewport)?,
-                    project(c, self.viewport)?,
+                    self.projection.point(a)?,
+                    self.projection.point(b)?,
+                    self.projection.point(c)?,
                 ]);
                 Some(())
             }
@@ -100,9 +139,20 @@ impl Geometry<'_> {
     }
 
     fn rectangle(&mut self, top_left: [f32; 2], bottom_right: [f32; 2]) -> Option<()> {
-        let [left, top] = project(top_left, self.viewport)?;
-        let [right, bottom] = project(bottom_right, self.viewport)?;
-        self.quadrilateral([[left, top], [left, bottom], [right, top], [right, bottom]]);
+        if P::TRANSFORMED {
+            let [left, top] = top_left;
+            let [right, bottom] = bottom_right;
+            self.quadrilateral([
+                self.projection.point([left, top])?,
+                self.projection.point([left, bottom])?,
+                self.projection.point([right, top])?,
+                self.projection.point([right, bottom])?,
+            ]);
+        } else {
+            let [left, top] = self.projection.point(top_left)?;
+            let [right, bottom] = self.projection.point(bottom_right)?;
+            self.quadrilateral([[left, top], [left, bottom], [right, top], [right, bottom]]);
+        }
         Some(())
     }
 
@@ -135,19 +185,16 @@ impl Geometry<'_> {
         stroke: Option<f32>,
         circle_directions: &mut CircleDirections,
     ) -> Option<()> {
-        let center_point = project(center, self.viewport)?;
+        let center_point = self.projection.point(center)?;
         let center = center.map(f64::from);
         let radius = f64::from(radius);
         let inner_radius = stroke.map_or(0.0, |thickness| (radius - f64::from(thickness)).max(0.0));
-        let viewport = self.viewport;
+        let projection = self.projection;
         let point_on_circle = |distance, direction: [f64; 2]| {
-            project_precise(
-                [
-                    center[0] + distance * direction[0],
-                    center[1] + distance * direction[1],
-                ],
-                viewport,
-            )
+            projection.precise_point([
+                center[0] + distance * direction[0],
+                center[1] + distance * direction[1],
+            ])
         };
         let rim_points = |direction| {
             let outer = point_on_circle(radius, direction)?;
@@ -159,7 +206,7 @@ impl Geometry<'_> {
             Some([outer, inner])
         };
 
-        let segments = circle_segment_count(radius);
+        let segments = circle_segment_count(projection.screen_radius(radius));
         let first = rim_points([1.0, 0.0])?;
         let mut previous = first;
         let intermediate = circle_directions.intermediate(segments);
@@ -192,12 +239,75 @@ impl Geometry<'_> {
         let offset_x = -dy / length * half_thickness;
         let offset_y = dx / length * half_thickness;
         self.quadrilateral([
-            project_precise([start_x + offset_x, start_y + offset_y], self.viewport)?,
-            project_precise([start_x - offset_x, start_y - offset_y], self.viewport)?,
-            project_precise([end_x + offset_x, end_y + offset_y], self.viewport)?,
-            project_precise([end_x - offset_x, end_y - offset_y], self.viewport)?,
+            self.projection
+                .precise_point([start_x + offset_x, start_y + offset_y])?,
+            self.projection
+                .precise_point([start_x - offset_x, start_y - offset_y])?,
+            self.projection
+                .precise_point([end_x + offset_x, end_y + offset_y])?,
+            self.projection
+                .precise_point([end_x - offset_x, end_y - offset_y])?,
         ]);
         Some(())
+    }
+}
+
+// The two static projections share tessellation without a per-vertex mode check.
+trait Projection: Copy {
+    const TRANSFORMED: bool;
+    fn point(self, point: [f32; 2]) -> Option<[f32; 2]>;
+    fn precise_point(self, point: [f64; 2]) -> Option<[f32; 2]>;
+    fn screen_radius(self, radius: f64) -> f64;
+}
+
+#[derive(Clone, Copy)]
+struct DirectProjection((f32, f32));
+
+impl Projection for DirectProjection {
+    const TRANSFORMED: bool = false;
+
+    fn point(self, point: [f32; 2]) -> Option<[f32; 2]> {
+        project(point, self.0)
+    }
+
+    fn precise_point(self, point: [f64; 2]) -> Option<[f32; 2]> {
+        project_precise(point, self.0)
+    }
+
+    fn screen_radius(self, radius: f64) -> f64 {
+        radius
+    }
+}
+
+#[derive(Clone, Copy)]
+struct TransformedProjection {
+    viewport: (f32, f32),
+    transform: Transform2d,
+    scale: f64,
+}
+
+impl Projection for TransformedProjection {
+    const TRANSFORMED: bool = true;
+
+    fn point(self, point: [f32; 2]) -> Option<[f32; 2]> {
+        self.precise_point(point.map(f64::from))
+    }
+
+    fn precise_point(self, point: [f64; 2]) -> Option<[f32; 2]> {
+        let [x, y] = self.transform.transform_point(point)?;
+        let (width, height) = self.viewport;
+        let projected = [
+            (x / f64::from(width) * 2.0 - 1.0) as f32,
+            (1.0 - y / f64::from(height) * 2.0) as f32,
+        ];
+        projected
+            .into_iter()
+            .all(f32::is_finite)
+            .then_some(projected)
+    }
+
+    fn screen_radius(self, radius: f64) -> f64 {
+        radius * self.scale
     }
 }
 
@@ -235,7 +345,139 @@ pub(super) fn logical_to_ndc([x, y]: [f32; 2], (width, height): (f32, f32)) -> [
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Camera2d;
     use crate::drawing::{Color, Draw2d};
+
+    #[test]
+    fn transformed_rectangle_outline_triangle_and_line_use_every_local_vertex() {
+        fn submit(draw: &mut Draw2d) {
+            let black = Color::BLACK;
+            draw.fill_rectangle(1.0, 2.0, 8.0, 3.0, black);
+            draw.stroke_rectangle(6.0, 8.0, 12.0, 17.0, 2.0, black);
+            draw.fill_triangle([1.0, 2.0], [5.0, 3.0], [3.0, 11.0], black);
+            draw.draw_line([2.0, 6.0], [12.0, 7.0], 4.0, black);
+        }
+
+        let transform = Transform2d::new([40.0, 28.0], PI / 3.0, 1.6).unwrap();
+        let mut draw = Draw2d::default();
+        submit(&mut draw);
+        let mut direct = Vec::new();
+        draw.generate_vertices(VIEWPORT, &mut direct);
+
+        draw.begin_frame(VIEWPORT);
+        draw.set_transform(transform);
+        submit(&mut draw);
+        let mut transformed = Vec::new();
+        draw.generate_vertices(VIEWPORT, &mut transformed);
+
+        assert_eq!(transformed.len(), 6 + 24 + 3 + 6);
+        for (local, actual) in direct.iter().zip(&transformed) {
+            let expected = transform
+                .transform_point(logical_point(local, VIEWPORT).map(f64::from))
+                .unwrap();
+            assert_point(logical_point(actual, VIEWPORT), expected.map(|v| v as f32));
+        }
+    }
+
+    #[test]
+    fn transformed_circles_select_segments_for_screen_radius_and_close_both_rims() {
+        let camera = Camera2d::new([0.0; 2], -0.4, 2.0).unwrap();
+        let object = Transform2d::new([5.0, 6.0], PI / 3.0, 1.5).unwrap();
+        let center = camera.world_to_screen([5.0, 6.0], VIEWPORT).unwrap();
+        let segments = circle_segment_count(60.0);
+        assert!(segments > circle_segment_count(20.0));
+        let mut draw = Draw2d::default();
+        draw.set_camera(camera);
+        draw.set_transform(object);
+        draw.fill_circle(0.0, 0.0, 20.0, Color::BLACK);
+        draw.stroke_circle(0.0, 0.0, 20.0, 4.0, Color::BLACK);
+        let mut vertices = Vec::new();
+        draw.generate_vertices(VIEWPORT, &mut vertices);
+
+        assert_eq!(vertices.len(), 9 * segments);
+        let (fill, ring) = vertices.split_at(3 * segments);
+        assert_eq!(fill[1].position, fill.last().unwrap().position);
+        assert_eq!(ring[0].position, ring[ring.len() - 3].position);
+        assert_eq!(ring[1].position, ring.last().unwrap().position);
+        let radius = |vertex: &Vertex| {
+            let [x, y] = logical_point(vertex, VIEWPORT).map(f64::from);
+            (x - center[0]).hypot(y - center[1]) as f32
+        };
+        for (fan, rim) in fill.as_chunks::<3>().0.iter().zip(ring.as_chunks::<6>().0) {
+            assert_eq!(fan[1].position, rim[0].position);
+            assert_close(radius(&rim[0]), 60.0);
+            assert_close(radius(&rim[1]), 48.0);
+        }
+    }
+
+    #[test]
+    fn retained_commands_capture_world_and_screen_spaces_and_reproject_on_resize() {
+        let mut draw = Draw2d::default();
+        let camera = Camera2d::new([10.0, 20.0], 0.0, 1.0).unwrap();
+        let red = Color::rgba(1.0, 0.0, 0.0, 0.4);
+        let blue = Color::rgba(0.0, 0.0, 1.0, 0.6);
+        let green = Color::rgba(0.0, 1.0, 0.0, 0.7);
+        draw.fill_rectangle(3.0, 4.0, 5.0, 6.0, red);
+        draw.set_camera(camera);
+        draw.set_transform(Transform2d::new([10.0, 20.0], 0.0, 2.0).unwrap());
+        draw.fill_rectangle(0.0, 0.0, 5.0, 6.0, blue);
+        draw.set_camera(Camera2d::new([0.0; 2], 0.0, 2.0).unwrap());
+        draw.fill_rectangle(0.0, 0.0, 5.0, 6.0, green);
+        draw.clear_camera();
+        draw.reset_transform();
+        draw.fill_rectangle(13.0, 14.0, 1.0, 2.0, Color::BLACK);
+        // A state change after the final command is harmless.
+        draw.set_camera(camera);
+        draw.set_transform(Transform2d::new([25.0, 30.0], 0.0, 1.0).unwrap());
+
+        let mut vertices = Vec::new();
+        for viewport in [VIEWPORT, (179.0, 69.0)] {
+            draw.generate_vertices(viewport, &mut vertices);
+            assert_eq!(vertices.len(), 24);
+            let center = [viewport.0 / 2.0, viewport.1 / 2.0];
+            for (shape, (position, color)) in vertices.as_chunks::<6>().0.iter().zip([
+                ([3.0, 4.0], red),
+                (center, blue),
+                ([center[0] + 20.0, center[1] + 40.0], green),
+                ([13.0, 14.0], Color::BLACK),
+            ]) {
+                assert_point(logical_point(&shape[0], viewport), position);
+                assert!(
+                    shape
+                        .iter()
+                        .all(|vertex| vertex.color == color.components())
+                );
+            }
+        }
+
+        draw.begin_frame(VIEWPORT);
+        draw.fill_rectangle(3.0, 4.0, 5.0, 6.0, red);
+        draw.generate_vertices(VIEWPORT, &mut vertices);
+        let mut fresh = Draw2d::default();
+        fresh.fill_rectangle(3.0, 4.0, 5.0, 6.0, red);
+        let mut expected = Vec::new();
+        fresh.generate_vertices(VIEWPORT, &mut expected);
+        assert_eq!(vertices, expected);
+    }
+
+    #[test]
+    fn transformed_projection_failure_rolls_back_the_whole_shape() {
+        let mut draw = Draw2d::default();
+        let viewport = (4.0, 0.5);
+        draw.fill_rectangle(0.0, 0.0, 1.0, 0.25, Color::BLACK);
+        draw.set_transform(Transform2d::new([0.0; 2], 0.0, 1e38).unwrap());
+        draw.fill_circle(0.0, 0.0, 2.0, Color::rgba(1.0, 0.0, 0.0, 0.5));
+        draw.reset_transform();
+        draw.draw_line([0.0, 0.25], [3.0, 0.25], 0.125, Color::BLACK);
+        let mut vertices = Vec::new();
+        draw.generate_vertices(viewport, &mut vertices);
+        assert_eq!(vertices.len(), 12);
+        assert!(
+            vertices
+                .iter()
+                .all(|v| v.color == Color::BLACK.components())
+        );
+    }
 
     #[test]
     fn cached_directions_match_the_original_angles_for_every_segment_count() {

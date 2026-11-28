@@ -109,7 +109,7 @@ line, and the rectangle's movement. It normalizes the input direction before
 multiplying its speed by elapsed time, so diagonal movement covers the same
 distance as movement along one axis.
 
-The geometry uses the same logical pixels as cursor input, with the origin at
+The default geometry uses the same logical pixels as cursor input, with the origin at
 the client area's top left, positive X to the right, and positive Y downward.
 At redraw time, CPU geometry generation expands the commands into triangles
 and maps their vertex positions into normalized device coordinates using the
@@ -118,6 +118,50 @@ current logical width and height. The top-left corner maps to
 physical client dimensions. Keeping the latest geometry in logical coordinates
 lets a resize redraw at the new viewport size while preserving logical shape
 dimensions, even before another update runs.
+
+### 2D coordinate spaces
+
+| Space | Meaning |
+| --- | --- |
+| Local | Coordinates, dimensions, and strokes relative to an object's origin. |
+| World | Shared coordinates after the object transform. Resizing has no effect on world positions. |
+| Logical screen | Client coordinates after the camera or direct screen transform. The origin is the top left. Cursor positions use this space. |
+| Physical surface | Actual drawable pixels. Window scale and logical dimensions determine this size. |
+| Normalized device coordinates | GPU coordinates after projection. X spans −1 to 1 and the logical Y axis is inverted. |
+
+Positive X points right and positive Y points down in local, world, and
+logical screen space. Positive rotations are clockwise. `Transform2d`
+represents its linear part as two `f64` coefficients equivalent to
+multiplication by a complex number. A point is scaled and rotated before
+translation. A displacement uses only the linear part.
+`parent.compose(child)` applies the child first.
+
+`Camera2d` subtracts its world position, applies its inverse rotation,
+multiplies by zoom, and adds half the logical viewport size. The inverse
+conversion subtracts that viewport center, divides by zoom, rotates and
+adds back the world position. At zoom 1, a world unit has the length of
+one logical pixel. Camera state holds no window dimensions.
+
+Draws capture object and camera values in consecutive command ranges.
+Adjacent commands using the same state share the range. The state
+vector retains capacity across updates and untouched screen-space draws
+use only the original command stream. At update start, the active
+transform is identity and the camera is absent. At redraw, each range
+combines object and camera coefficients using the current viewport. Any
+screen overlay can be submitted after clearing the camera and resetting
+the object transform. All shapes still go into one ordered vertex stream.
+
+Construction and conversions reject non-finite inputs, nonpositive scales,
+zoom and viewports, and unrepresentable results. Coefficients and
+intermediate positions use `f64`, while primitive inputs and GPU positions
+use `f32`. Extreme coordinate magnitudes and zoom factors can exceed
+available precision or range. An invalid projected point discards the
+entire shape and a nonrepresentable range transform skips its commands.
+
+Applications can compose transforms for their own parent-child relationships.
+Future scene systems can supply those transforms and camera values through
+the same drawing boundary. A future projection implementation can be
+evaluated against the current CPU and batch measurements.
 
 A completed update requests a redraw while the window is drawable. The engine
 also requests redraws after startup, resize, a display scale change, or the end
@@ -138,7 +182,8 @@ connect the corresponding inner and outer points. Both radii use the same
 angles and the final segment reuses the first points to close each loop.
 Thickness at least equal to the radius uses the filled-circle geometry.
 
-The circle segment count targets a maximum deviation of 0.25 logical pixels
+The circle segment count uses the logical screen radius after object scaling
+and camera zoom. It targets a maximum deviation of 0.25 logical pixels
 between an arc and its chord. For radius `r` and `n` equal segments, the
 deviation is `2r × sin²(π / (2n))`. Inverting this in `f64` gives a half-angle
 of `2 × asin(sqrt(min(1, 0.25 / (2r))))`. The sine form stays accurate when the

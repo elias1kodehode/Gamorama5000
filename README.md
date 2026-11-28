@@ -17,9 +17,19 @@ cargo build --workspace
 cargo run -p gamorama5000-sandbox
 ```
 
-The sandbox opens a resizable window titled `Gamorama5000 Sandbox` and requests an initial client area of 1280 × 720 logical pixels. Its scene shows filled circles, circle and rectangle outlines, lines at several angles, and overlapping translucent shapes. Use WASD to move the player rectangle at 260 logical pixels per second. Its center connects to the mouse cursor while a valid client-area position is available. Native graphics startup requires a compatible GPU adapter and driver.
+The sandbox requests a resizable 1280 × 720 logical-pixel client area. The default scene is a world grid with rotated and scaled objects, a moveable player, a window-centered crosshair and a pink world marker around the mouse cursor. Native graphics startup requires a compatible GPU adapter and driver.
 
-The terminal identifies the graphics adapter at startup. It reports input transitions, and about once per second it reports the measured update rate, average update delta, held demo controls, and cursor position when available. The renderer reports successful presentations per second separately.
+| Controls | Action |
+| --- | --- |
+| W, A, S, D | Move the player along the world axes. |
+| Arrow keys | Pan the camera along the world axes. |
+| Q, E | Rotate the camera counterclockwise or clockwise. The scene turns in the opposite direction. |
+| Z, X | Zoom in or out around the camera's world position. |
+| R | Reset camera position, angle, and zoom. |
+
+Run `cargo run -p gamorama5000-sandbox -- --primitives` for the original screen-space demonstrations. WASD moves the player and the pale line follows the cursor.
+
+The terminal identifies the graphics adapter at startup. The primitives demo reports input transitions, update rate, average delta, held controls and cursor position. The renderer reports successful presentations per second separately.
 
 ## Application updates
 
@@ -45,7 +55,7 @@ run(config, |_, _, draw| {
 })?;
 ```
 
-The `viewport_size()` method returns the client width and height in logical pixels. Drawing matches the cursor coordinate system. The origin is at the top left, X increases rightward, and Y increases downward. Positions, sizes, and stroke thickness all use logical pixels.
+The `viewport_size()` method returns the client width and height in logical pixels. By default drawing matches the cursor coordinate system, with the origin at the top left, positive X to the right and positive Y down.
 
 | Method | Geometry |
 | --- | --- |
@@ -59,6 +69,42 @@ The `viewport_size()` method returns the client width and height in logical pixe
 Dimensions, radii, and thickness must be positive. The engine ignores non-finite geometry, zero-length lines, and shapes whose derived coordinates cannot be represented safely.
 
 `Color::rgba` takes normalized linear-light RGB and straight alpha. It clamps each channel to the range from 0 to 1 and treats NaN as zero. Later shapes blend over earlier shapes using source-over blending.
+
+### Drawing transformed world objects
+
+`Transform2d` scales local coordinates uniformly, rotates them in radians
+with positive angles clockwise, and translates them. `parent.compose(child)`
+applies the child first. A camera centers a world point in the current
+logical viewport. The camera's inverse rotation orients the view and its
+positive zoom scales the image about the center.
+
+```rust
+use gamorama5000_engine::{Camera2d, Color, Transform2d, run};
+
+let camera = Camera2d::new([200.0, 100.0], 0.15, 1.25).expect("valid camera");
+let object = Transform2d::new([250.0, 110.0], 0.5, 1.5).expect("valid transform");
+let ink = Color::rgba(0.1, 0.6, 0.9, 1.0);
+
+run(config, move |_, input, draw| {
+    draw.set_camera(camera);
+    draw.set_transform(object);
+    draw.fill_rectangle(-20.0, -10.0, 40.0, 20.0, ink);
+    draw.reset_transform();
+    if let Some((x, y)) = input.cursor_position()
+        && let Some([wx, wy]) = camera.screen_to_world([x, y], draw.viewport_size())
+    {
+        draw.stroke_circle(wx as f32, wy as f32, 10.0, 2.0, ink);
+    }
+    draw.clear_camera();
+    draw.fill_rectangle(12.0, 12.0, 40.0, 6.0, ink); // Fixed screen overlay.
+})?;
+```
+
+Each draw captures the current state. Each update starts with identity and
+direct screen drawing. Transform constructors and coordinate conversions
+return `Option`. Invalid arguments or results return `None`, including
+non-finite inputs and nonpositive scale, zoom, or viewport dimensions.
+[Coordinate spaces and precision](docs/ARCHITECTURE.md#2d-coordinate-spaces)
 
 ## Development checks
 
@@ -90,7 +136,16 @@ seed, motion, warm-up, and duration options. [Benchmark methodology](docs/BENCHM
 
 ## Manual Windows smoke check
 
-Run the sandbox from PowerShell in an interactive Windows desktop session, on a display with room for the requested client area and the window frame. These steps verify presentation and native window behavior at runtime.
+Run the default sandbox in an interactive Windows desktop session. Pan right
+and watch the grid move left. Use Q/E and Z/X to rotate and zoom around the
+crosshair. Move the mouse and keep it still while changing the camera. The
+pink marker should stay around the cursor, and the crosshair should stay at
+the client center. Use WASD and R to check independent player movement and
+camera reset. Resize, minimize, restore and close.
+
+Run `cargo run -p gamorama5000-sandbox -- --primitives` for the following
+checks of the original scene. Use a display with room for the client area
+and the window frame.
 
 1. Check that the title bar reads `Gamorama5000 Sandbox`.
 2. Check the initial client area before resizing. At 100% Windows display scaling, 1280 × 720 logical pixels correspond to 1280 × 720 physical pixels inside the frame and below the title bar.

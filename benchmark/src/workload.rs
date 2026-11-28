@@ -1,4 +1,4 @@
-use gamorama5000_engine::{Color, Draw2d};
+use gamorama5000_engine::{Camera2d, Color, Draw2d, Transform2d};
 
 use crate::config::{Config, Motion, Radius, Workload};
 
@@ -19,6 +19,7 @@ pub(crate) struct Scene {
     motion: Motion,
     workload: Workload,
     radius: Radius,
+    transformed: bool,
 }
 
 impl Scene {
@@ -38,10 +39,27 @@ impl Scene {
             motion: config.motion,
             workload: config.workload,
             radius: config.radius,
+            transformed: config.transformed,
         }
     }
 
     pub(crate) fn submit(&self, draw: &mut Draw2d, step: u64) {
+        if self.transformed {
+            draw.set_camera(Camera2d::new([640.0, 360.0], 0.06, 1.2).unwrap());
+            let transforms = [
+                Transform2d::new([12.0, 8.0], 0.12, 1.1).unwrap(),
+                Transform2d::new([-8.0, 4.0], -0.09, 0.95).unwrap(),
+            ];
+            for (shape, transform) in self.shapes.iter().zip(transforms.into_iter().cycle()) {
+                draw.set_transform(transform);
+                shape.submit(draw, self.motion, step);
+            }
+            // Draw a fixed screen-space mark in the same batch for native measurements.
+            draw.clear_camera();
+            draw.reset_transform();
+            draw.stroke_rectangle(20.0, 20.0, 22.0, 22.0, 2.0, Color::rgba(1.0, 1.0, 1.0, 1.0));
+            return;
+        }
         for shape in &self.shapes {
             shape.submit(draw, self.motion, step);
         }

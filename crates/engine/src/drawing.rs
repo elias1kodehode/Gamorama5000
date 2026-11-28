@@ -1,5 +1,7 @@
 mod geometry;
 
+use crate::{Camera2d, Transform2d};
+
 /// An RGBA color with linear-light RGB components and straight alpha.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Color([f32; 4]);
@@ -28,12 +30,14 @@ impl Color {
 
 /// Drawing commands for the current application update.
 ///
-/// Positions and dimensions are logical pixels, with the origin at the top-left
-/// of the window's client area. X increases to the right and Y increases down.
+/// Positions and dimensions are local to the active transform. By default
+/// they are logical pixels measured from the top-left of the client area.
+/// X increases to the right and Y increases down.
 /// The engine draws shapes in submission order using source-over blending.
 /// Submit all desired shapes and the background color on each update.
 pub struct Draw2d {
     commands: Vec<DrawCommand>,
+    spaces: Vec<DrawSpan>,
     viewport: (f32, f32),
     clear_color: Color,
     circle_directions: geometry::CircleDirections,
@@ -43,6 +47,7 @@ impl Default for Draw2d {
     fn default() -> Self {
         Self {
             commands: Vec::new(),
+            spaces: Vec::new(),
             viewport: (0.0, 0.0),
             clear_color: Color::BLACK,
             circle_directions: geometry::CircleDirections::default(),
@@ -62,6 +67,35 @@ impl Draw2d {
     /// Returns this update's logical viewport size as `(width, height)`.
     pub fn viewport_size(&self) -> (f32, f32) {
         self.viewport
+    }
+
+    /// Uses this local-to-world or local-to-screen transform for later commands.
+    pub fn set_transform(&mut self, transform: Transform2d) {
+        self.set_space(DrawSpace {
+            transform,
+            ..self.active_space()
+        });
+    }
+
+    /// Restores the identity object transform for later commands.
+    pub fn reset_transform(&mut self) {
+        self.set_transform(Transform2d::IDENTITY);
+    }
+
+    /// Views later commands through this camera. A command retains a copy of it.
+    pub fn set_camera(&mut self, camera: Camera2d) {
+        self.set_space(DrawSpace {
+            camera: Some(camera),
+            ..self.active_space()
+        });
+    }
+
+    /// Draws later commands in logical screen space using the active transform.
+    pub fn clear_camera(&mut self) {
+        self.set_space(DrawSpace {
+            camera: None,
+            ..self.active_space()
+        });
     }
 
     /// Fills a rectangle whose top-left corner is `(x, y)`.
@@ -88,7 +122,7 @@ impl Draw2d {
 
     /// Fills a circle centered at `(x, y)` with the given `radius`.
     ///
-    /// The center and radius are in logical pixels. A nonpositive radius or
+    /// The center and radius are in local units. A nonpositive radius or
     /// non-finite or unrepresentable geometry is ignored.
     pub fn fill_circle(&mut self, x: f32, y: f32, radius: f32, color: Color) {
         self.submit_circle([x, y], radius, None, color);
@@ -97,7 +131,7 @@ impl Draw2d {
     /// Draws an outline inside the circle centered at `(x, y)`.
     ///
     /// `radius` gives the outer radius, and `thickness` extends inward. Both
-    /// are in logical pixels. A thickness at least as large as the radius
+    /// are in local units. A thickness at least as large as the radius
     /// fills the circle. Nonpositive lengths or non-finite or unrepresentable
     /// geometry are ignored.
     pub fn stroke_circle(&mut self, x: f32, y: f32, radius: f32, thickness: f32, color: Color) {
@@ -194,6 +228,7 @@ impl Draw2d {
 
     pub(crate) fn begin_frame(&mut self, viewport: (f32, f32)) {
         self.commands.clear();
+        self.spaces.clear();
         self.viewport = viewport;
         self.clear_color = Color::BLACK;
     }
@@ -214,10 +249,66 @@ impl Draw2d {
             return;
         }
 
-        for command in &self.commands {
+        let first = self
+            .spaces
+            .first()
+            .map_or(self.commands.len(), |span| span.start);
+        for command in &self.commands[..first] {
             geometry::append_command(command, viewport, vertices, &mut self.circle_directions);
         }
+
+        for (index, span) in self.spaces.iter().enumerate() {
+            let end = self
+                .spaces
+                .get(index + 1)
+                .map_or(self.commands.len(), |next| next.start);
+            let commands = &self.commands[span.start..end];
+            if commands.is_empty() {
+                continue;
+            }
+            let transform = match span.space.camera {
+                Some(camera) => camera.local_to_screen(span.space.transform, viewport),
+                None => Some(span.space.transform),
+            };
+            if let Some(transform) = transform {
+                geometry::append_transformed(
+                    commands,
+                    viewport,
+                    transform,
+                    vertices,
+                    &mut self.circle_directions,
+                );
+            }
+        }
     }
+
+    fn active_space(&self) -> DrawSpace {
+        self.spaces
+            .last()
+            .map_or_else(DrawSpace::default, |span| span.space)
+    }
+
+    fn set_space(&mut self, space: DrawSpace) {
+        let start = self.commands.len();
+        if self.spaces.last().is_some_and(|span| span.start == start) {
+            self.spaces.pop();
+        }
+        if self.active_space() != space {
+            self.spaces.push(DrawSpan { start, space });
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+struct DrawSpace {
+    transform: Transform2d,
+    camera: Option<Camera2d>,
+}
+
+// All commands from start up to the next span capture the same drawing state.
+struct DrawSpan {
+    start: usize,
+    space: DrawSpace,
 }
 
 struct DrawCommand {

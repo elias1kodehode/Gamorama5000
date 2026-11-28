@@ -181,6 +181,19 @@ for controlled comparisons. Native comparisons require measured updates and
 presentations and an uninterrupted run. The 60 Hz target is a performance
 reference. Slow runs still contribute data.
 
+## 2D object transforms and camera
+
+Assignment 006D uses similarity transforms with `f64` coefficients and
+positive uniform scale. Composition applies the child first. The representation
+supports inversion and displacement transforms while keeping circles round.
+Store each distinct consecutive drawing state alongside the retained command
+stream. Redraw resolves the camera against the current logical viewport.
+Shared CPU tessellation projects four rectangle corners when transformed and
+chooses circle quality from the effective screen radius. A static projection
+path keeps the ordinary two-corner rectangle and legacy pixel calculations.
+Input remains in logical client coordinates so applications choose how to
+interpret a cursor through a camera.
+
 ## Future proposals
 
 Future library selections, simulation timing policies, engine subsystem
