@@ -322,6 +322,12 @@ independently. [Benchmark methodology](BENCHMARKING.md)
 
 ## Planned systems
 
+Archetype storage is the approved starting direction for the production ECS.
+Assignment 007B.0 proposes the registry, borrowing and ownership design and
+validates its core mechanisms in standalone Rust. The detailed design and
+production implementation still require approval.
+[Production ECS architecture proposal](ECS_ARCHITECTURE.md)
+
 The project plans to build its own rendering engine, entity component system,
 physics engine, scene management, asset management, and editor. Low-level
 libraries for window management, GPU communication, mathematics, audio, or

@@ -220,7 +220,20 @@ The Windows runner records process affinity before releasing a child
 to run and keeps raw observations for review.
 [ECS comparison protocol 2](../experiments/ecs/PROTOCOL_V2.md)
 
+## Production ECS storage direction
+
+The owner approved archetype storage as the starting direction after the
+controlled 007A.3B comparison. Dense aligned queries and their measured
+simulation advantage support this choice. The results also identify costs
+in structural edits, point access, and storage after contraction.
+[Controlled evaluation](../experiments/ecs/EVALUATION_RESULTS.md)
+
 ## Future proposals
+
+The 007B.0 production design proposes dynamic typed columns, checked
+registration, ownership-preserving migration and a serial typed query
+boundary. Those details and the implementation sequence await approval.
+[Production ECS architecture proposal](ECS_ARCHITECTURE.md)
 
 Future library selections, simulation timing policies, engine subsystem
 designs, and editor integration remain open. [Provisional roadmap](ROADMAP.md)
