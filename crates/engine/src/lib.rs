@@ -2,6 +2,7 @@
 
 mod application;
 mod drawing;
+pub mod ecs;
 mod input;
 #[cfg(feature = "profiling")]
 pub mod profiling;

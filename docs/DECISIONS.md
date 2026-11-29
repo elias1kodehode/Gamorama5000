@@ -228,12 +228,27 @@ simulation advantage support this choice. The results also identify costs
 in structural edits, point access, and storage after contraction.
 [Controlled evaluation](../experiments/ecs/EVALUATION_RESULTS.md)
 
-## Future proposals
+## Production ECS architecture and foundation
 
-The 007B.0 production design proposes dynamic typed columns, checked
-registration, ownership-preserving migration and a serial typed query
-boundary. Those details and the implementation sequence await approval.
-[Production ECS architecture proposal](ECS_ARCHITECTURE.md)
+The owner approved the 007B.0 architecture for staged implementation.
+Archetypes will use sorted runtime component IDs, hash-based lookup and
+erased owners of typed vectors. Use closure-based queries and an explicit
+FIFO structural command boundary. Keep table allocations initially.
+Detach values before destruction, with whole-world correctness tests
+required when storage is implemented.
+
+007B.1 establishes a checked token per world and a generational slot
+allocator that retires exhausted slots. The public entity carries the
+token for foreign-world rejection. Dense table identities can remain
+compact. Use a blanket `Component: Any + Send + Sync` bound and private,
+world-local registration IDs. Fallible collection reservations precede
+logical mutation. An exclusive prepared operation commits the private
+allocator change. These guarantees cover supported reservation errors.
+The public world creates identity and registers types. Attach each
+descriptor's typed column factory in 007B.2 with the real storage interface.
+[Production ECS architecture](ECS_ARCHITECTURE.md)
+
+## Future proposals
 
 Future library selections, simulation timing policies, engine subsystem
 designs, and editor integration remain open. [Provisional roadmap](ROADMAP.md)

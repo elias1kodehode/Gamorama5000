@@ -1,9 +1,9 @@
-# Production ECS architecture proposal
+# Production ECS architecture
 
-Assignment 007B.0 specifies a production direction and tests the core Rust
-mechanisms in an isolated executable. The owner has approved archetype storage
-as the starting direction. The component requirements, public API and
-implementation sequence below are proposals for approval.
+The owner approved the architecture from Assignment 007B.0 for staged
+development. Assignment 007B.1 implements entity identity, private allocation
+and component registration. Storage, migration, queries and commands in
+later sections describe the approved direction for future assignments.
 
 ## What carries over from the prototype
 
@@ -18,9 +18,9 @@ prototype's advantages once those costs are present.
 [Controlled comparison](../experiments/ecs/EVALUATION_RESULTS.md) ·
 [Prototype design](../experiments/ecs/ARCHETYPE.md)
 
-## Registry and storage
+## Public API and registry
 
-Propose `Component: Any + Send + Sync` with a blanket implementation. A game
+A `Component` implements `Any + Send + Sync` through a blanket implementation. A game
 developer can declare an ordinary Rust struct and register it using
 `world.register::<MyType>()`. It may own a `String`, file, or another suitable
 resource. It needs no engine source changes, macro, `Copy`, `Clone`, or
@@ -30,18 +30,47 @@ allow safely moving components and sharing references when scheduling is added.
 Thread-affine objects stay in their owning application or subsystem, with an
 ordinary handle stored as a component. An `Any`-only registry would allow
 `Rc` and similar local data, at the cost of separate storage or a more
-restrictive future scheduler boundary. Start with one bound for one kind of
-world. The need for thread-local components is an owner decision.
+restrictive future scheduler boundary. The implemented API uses one bound
+for all worlds.
 [Rust Any](https://doc.rust-lang.org/std/any/trait.Any.html)
 
 The world owns a `HashMap<TypeId, ComponentId>` and a descriptor vector.
 `ComponentId` is a private, checked `u32` allocated in registration order.
-Registration is idempotent for a type. A descriptor stores its `TypeId`, a
-typed column factory, and diagnostic type name and layout. IDs and type names
-serve the running world. Future persistence needs explicit versioned keys and
-schema migrations supplied by the scene layer. Type IDs, their ordering and
-runtime component numbers cannot serve as file-format identity.
+The same type gets the same ID in one world. Each descriptor stores
+`TypeId`, a diagnostic type name, size and alignment. The ID indexes that
+type's descriptor. Registering reserves space in both collections before
+committing the new entry. The registry's logical contents survive a limit
+or reserve error, though a successful earlier reservation can grow capacity.
+007B.2 will add a typed factory when it introduces the erased-column
+interface. IDs and names describe the running world. Future persistence
+needs explicit versioned keys and schema migrations supplied by the scene
+layer.
 [Rust TypeId](https://doc.rust-lang.org/std/any/struct.TypeId.html)
+
+Game code can create a world and register types today. This example is
+tested as a Rust documentation example.
+
+```rust
+use gamorama5000_engine::ecs::World;
+
+struct QuestLog {
+    _entries: Vec<String>,
+}
+
+let mut world = World::try_new()?;
+world.register::<QuestLog>()?;
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+`World::try_new` returns `WorldCreationError::TokenExhausted` at token
+exhaustion. `World::register` returns `Result<(), RegistrationError>` with
+`CapacityExhausted` or `ReservationFailed`. The latter exposes the standard
+collection error through `Error::source`. Public registration reports
+success without exposing a runtime ID. `Entity` is an opaque handle type.
+Entity allocation and location errors are internal until valid storage rows
+can be created.
+
+## Planned archetype storage
 
 | Signature representation | Implication |
 | --- | --- |
@@ -84,30 +113,58 @@ flowchart LR
 
 ## Entity allocator and API guarantees
 
-Propose an opaque `Entity` with a world token, `u32` index and `u32`
-generation. Use a process-local monotonically allocated nonzero `u64`
-world token. Allocate it once per world with a checked counter. Report
-exhaustion before reuse. The token rejects a foreign handle even when two
-worlds issue matching local bits. Internal dense identities can keep only
-the local pair. Add the token when an API hands out an entity. The wider
-public handle and token check deserve later measurement alongside point
-access. A smaller handle with a caller-enforced world invariant is a
-viable alternative if strong foreign-world rejection is reconsidered.
+An opaque `Entity` contains a nonzero `u64` world token and a local pair
+of `u32` index and generation. The token is issued once when the world
+is created. Moving or dropping a world preserves the counter's history.
+A checked increment followed by an atomic compare-and-exchange publishes
+only the next token number. Relaxed ordering makes the counter update
+atomic and is sufficient for uniqueness because the counter publishes no
+world data. Even the highest nonzero token can be issued once. Any later
+creation fails. A matching local pair from another world still fails the
+foreign-handle check. Future dense rows can carry the eight-byte local
+identity and recover the public handle using the world's token.
+[Rust atomic ordering](https://doc.rust-lang.org/std/sync/atomic/enum.Ordering.html)
 
 Each slot stores generation and a live location `{ table, row }` or an
 explicit vacant/retired state. Reuse slots from a free list. Advance the
-generation on despawn and permanently retire a slot whose generation
+generation on release and permanently retire a slot whose generation
 cannot advance. All handle lookups validate the world, bounds, live
-state and generation. Migration preserves the handle and changes only
-its location. Empty live entities occupy an empty-signature table.
+state and generation. Changing a validated location preserves the handle.
+In the later storage stage, an empty live entity will occupy an
+empty-signature table.
 Issue at most `u32::MAX` entries per ID domain or table row domain,
 with valid indices below that value. Return limit errors before
 mutation, also respecting platform and vector allocation bounds.
 Runtime handles can be copied and compared across frames within their
-world. Persistence and inter-world transfers need separate identities
-and explicit remapping.
+world. These runtime identities have no serialization format. Persistence
+and inter-world transfers need separate identities and explicit remapping.
 
-## Mutation and ownership
+The allocator prepares allocation or release under an exclusive borrow.
+An allocation preflight selects a reusable slot or reserves a new one.
+A release preflight validates the location and reserves free-list space
+if the slot will be reusable. Canceling a preparation changes at most
+capacity. Consuming one commits without further allocation or a
+recoverable error. A private error distinguishes foreign tokens, invalid
+indices, stale or non-live slots, ID exhaustion and reservation failure.
+The allocator does not validate a location against a table yet.
+
+| Implemented type | Size in bytes | Alignment in bytes |
+| --- | ---: | ---: |
+| `Entity` | 16 | 8 |
+| `LocalEntity` | 8 | 4 |
+| Allocator slot | 16 | 4 |
+| `Location` | 8 | 4 |
+| `ComponentId` | 4 | 4 |
+| Component descriptor | 48 | 8 |
+
+These are observations on Windows x86-64 with Rust 1.100.1. The public
+handle adds a world token to the experimental two-integer identity while
+preserving the compact local pair. The production location uses a
+32-bit table ID and row. Slot state is an explicit enum rather than a
+reserved table number. The descriptor size covers registration metadata,
+with the factory still pending. No layout is a public ABI.
+
+## Planned mutation and ownership
 
 Spawning validates registered bundle types, rejects duplicates, resolves the
 final signature and reserves space. Append each typed value once to its final
@@ -163,7 +220,7 @@ typed ownership on rejected operations, and unwind behavior across multiple
 columns and both allocator locations.
 [Rust Box allocation APIs](https://doc.rust-lang.org/std/boxed/struct.Box.html#method.try_new)
 
-## Typed access and query boundaries
+## Planned typed access and query boundaries
 
 Validate point lookups through the allocator first. Lookup of a registered
 component on a live row returns `Ok(Some(&T))` or `Ok(None)`. Missing
@@ -198,8 +255,8 @@ table preparation. Filters must share the same access-conflict rules.
 
 ### Illustrative application API
 
-These examples show the intended call shape. They are proposals using
-types local to the game and a future `ecs` module.
+These examples show the intended call shape for later assignments.
+World creation and registration are already available, as shown above.
 
 ```rust
 struct Position(f32);
@@ -276,9 +333,11 @@ allocator metadata and process working set are separate quantities.
 
 ## Proposed module boundaries
 
-All paths below describe future implementation under `crates/engine/src/ecs/`.
-Game code should import the public module while storage type names and IDs stay
-internal.
+Game code imports `gamorama5000_engine::ecs`. The module's internal type names
+and IDs stay private. World creation and registration are implemented in
+`mod.rs`, `world.rs`, and `component.rs`. `entity.rs` owns handles and the
+token source. `entity/allocator.rs` and its test module contain the staged
+allocator. Remaining paths describe later work.
 
 | Area | Proposed responsibility |
 | --- | --- |
@@ -292,8 +351,7 @@ internal.
 
 World, entity and query concepts should remain independent of the window,
 renderer, physics, scenes and editor. Provide future scene metadata through
-explicit component keys and adapters. This assignment creates no production
-modules.
+explicit component keys and adapters.
 
 ## Verified feasibility and open issues
 
@@ -318,11 +376,10 @@ panic recovery remain performance or engineering questions.
 
 ## Proposed implementation assignments
 
-### 007B.1 — Entity allocator and registration
+### 007B.1 — Entity allocator and registration, implemented
 
-- **Scope and dependencies** require approval of this architecture, the public
-  handle layout and component bounds. Implement runtime component registration
-  and generational identity; use only the minimal internal location contract.
+- **Scope** covers runtime component registration and generational identity
+  with the minimal internal location contract.
 - **Deliverables and correctness** include allocator, opaque entities, runtime
   world tokens, descriptors and error contracts. Registration is idempotent.
   Invalid, stale, retired and foreign handles are rejected consistently.
@@ -385,9 +442,8 @@ panic recovery remain performance or engineering questions.
   before adding optimizations. Parallel execution, full scene formats,
   editor integration and specialized storage remain separate decisions.
 
-Before 007B.1, approve the world-token guarantee, component bounds,
-allocation error scope and phase boundaries. Before the relevant later
-assignments, ratify the detached-drop policy, public query arities and
-command flush semantics. Evaluate type-erasure cost, signature growth and
-structural churn using real application use before committing to a cache or
-capacity reclamation policy.
+Before 007B.2, review how the typed factory, whole-row reservation and
+detached-drop invariants integrate with the prepared allocator operations.
+Later assignments still need concrete query arities and command result
+shapes. Evaluate type-erasure cost, signature growth and structural churn
+before committing to a cache or capacity reclamation policy.

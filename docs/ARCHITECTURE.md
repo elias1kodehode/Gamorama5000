@@ -9,7 +9,7 @@ compatibility wherever practical.
 
 | Package | Directory | Responsibility |
 | --- | --- | --- |
-| `gamorama5000-engine` | `crates/engine/` | Reusable library that owns the native window, event loop, timing, input state, and 2D renderer. |
+| `gamorama5000-engine` | `crates/engine/` | Reusable library that owns the native window, event loop, timing, input state, 2D renderer and production ECS identity and registration. |
 | `gamorama5000-sandbox` | `sandbox/` | Executable that demonstrates drawing primitives, drives a movable rectangle and cursor line, and reports update timing and input. |
 | `gamorama5000-benchmark` | `benchmark/` | Executable that measures the existing 2D drawing and rendering paths with reproducible workloads. |
 | `gamorama5000-ecs-experiment` | `experiments/ecs/` | Independent entity contract, reference model and comparison harness for the ECS architecture study. |
@@ -322,11 +322,12 @@ independently. [Benchmark methodology](BENCHMARKING.md)
 
 ## Planned systems
 
-Archetype storage is the approved starting direction for the production ECS.
-Assignment 007B.0 proposes the registry, borrowing and ownership design and
-validates its core mechanisms in standalone Rust. The detailed design and
-production implementation still require approval.
-[Production ECS architecture proposal](ECS_ARCHITECTURE.md)
+The production ECS uses the approved archetype architecture. Assignment
+007B.1 adds opaque world-specific identities, a private generational
+allocator and typed component registration. The ECS remains independent
+of the window, input, timing and renderer. Archetype tables and migration
+belong to 007B.2.
+[Production ECS architecture](ECS_ARCHITECTURE.md)
 
 The project plans to build its own rendering engine, entity component system,
 physics engine, scene management, asset management, and editor. Low-level
