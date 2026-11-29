@@ -269,6 +269,12 @@ Execution reuses World operations to preserve validation, preflight and
 destructor guarantees. Flush reserves ordered outcomes up front and
 removes each command before execution so unwinding preserves the
 unexecuted suffix. Reports classify effects and discard displaced values.
+
+007B.5 keeps simulation and component definitions in the sandbox and
+connects them to the existing update and drawing APIs. Its headless
+measurements exercise the same simulation function as the native mode.
+World diagnostics derive a storage snapshot on demand, so observation
+adds no work to ordinary query or mutation paths.
 [Production ECS architecture](ECS_ARCHITECTURE.md)
 
 ## Future proposals

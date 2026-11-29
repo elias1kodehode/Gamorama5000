@@ -7,6 +7,7 @@ use super::archetype::{Archetype, Archetypes};
 use super::bundle::{self, Bundle};
 use super::component::{Component, ComponentId, ComponentRegistry, RegistrationError};
 use super::detached::Detached;
+use super::diagnostics::WorldDiagnostics;
 use super::entity::{
     Entity,
     allocator::{EntityAllocator, Location},
@@ -42,6 +43,19 @@ pub struct World {
 }
 
 impl World {
+    /// Inspect entity counts, retained tables and estimated backing storage.
+    ///
+    /// Visits retained tables, signatures and column metadata and scratch
+    /// slots. No entity rows or component values are traversed.
+    pub fn diagnostics(&self) -> WorldDiagnostics {
+        let mut result = WorldDiagnostics::default();
+        self.entities.diagnose(&mut result);
+        self.components.diagnose(&mut result);
+        self.archetypes.diagnose(&mut result);
+        self.detached.diagnose(&mut result);
+        result
+    }
+
     /// Create an empty world with a unique process-local identity.
     pub fn try_new() -> Result<Self, WorldCreationError> {
         let token = next_world_token().ok_or(WorldCreationError::TokenExhausted)?;

@@ -5,6 +5,7 @@ use gamorama5000_engine::{
     ApplicationError, Color, Draw2d, ENGINE_NAME, Key, MouseButton, WindowConfig, run,
 };
 
+mod ecs_demo;
 mod sprites;
 mod world;
 
@@ -17,10 +18,10 @@ const PLAYER_SPEED: f32 = 260.0;
 fn main() -> ExitCode {
     let mode = std::env::args().nth(1);
     match mode.as_deref() {
-        None | Some("--primitives" | "--sprites") => {}
+        None | Some("--primitives" | "--sprites" | "--ecs") => {}
         Some("-h" | "--help") => {
             println!(
-                "Run the world camera demo, --sprites for textured drawing, or --primitives for the original scene."
+                "Run the world camera demo, --sprites for textured drawing, --primitives for the original scene, or --ecs for particles."
             );
             return ExitCode::SUCCESS;
         }
@@ -35,6 +36,7 @@ fn main() -> ExitCode {
         height: 720,
     };
     match mode.as_deref() {
+        Some("--ecs") => return ecs_demo::run(config),
         Some("--sprites") => return exit_with(sprites::run(config)),
         None => return exit_with(world::run(config)),
         _ => {}

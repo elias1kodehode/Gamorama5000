@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use super::EntityError;
 use super::column::ErasedColumn;
 use super::component::{ComponentId, ComponentRegistry};
+use super::diagnostics::{WorldDiagnostics, add, capacity_bytes, payload_bytes};
 use super::entity::LocalEntity;
 
 const INDEX_LIMIT: usize = u32::MAX as usize;
@@ -20,6 +21,37 @@ pub(super) struct Archetype {
 }
 
 impl Archetypes {
+    pub(super) fn diagnose(&self, result: &mut WorldDiagnostics) {
+        result.encountered_archetypes = self.tables.len();
+        let bytes = &mut result.reserved;
+        bytes.tables_and_signatures = capacity_bytes(&self.tables);
+        for signature in self.by_signature.keys() {
+            add(&mut bytes.tables_and_signatures, capacity_bytes(signature));
+        }
+        for table in &self.tables {
+            result.populated_archetypes += usize::from(!table.rows.is_empty());
+            add(&mut result.dense_rows, table.rows.len());
+            add(
+                &mut bytes.tables_and_signatures,
+                capacity_bytes(&table.signature),
+            );
+            add(&mut bytes.dense_identities, capacity_bytes(&table.rows));
+            add(&mut bytes.column_owners, capacity_bytes(&table.columns));
+            for column in &table.columns {
+                add(&mut bytes.column_owners, size_of_val(column.as_any()));
+                add(
+                    &mut bytes.inline_payload,
+                    payload_bytes(column.as_ref(), column.capacity()),
+                );
+                add(
+                    &mut result.live_payload_bytes,
+                    payload_bytes(column.as_ref(), column.len()),
+                );
+            }
+        }
+        result.empty_archetypes = result.encountered_archetypes - result.populated_archetypes;
+    }
+
     pub(super) fn tables(&self) -> &[Archetype] {
         &self.tables
     }

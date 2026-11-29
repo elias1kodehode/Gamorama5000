@@ -6,6 +6,7 @@ use std::mem::{align_of, size_of};
 
 use super::EntityError;
 use super::column::{ErasedColumn, make_column};
+use super::diagnostics::{WorldDiagnostics, capacity_bytes};
 
 /// A game or subsystem type eligible for storage in a world.
 ///
@@ -64,6 +65,11 @@ pub(super) struct ComponentRegistry {
 }
 
 impl ComponentRegistry {
+    pub(super) fn diagnose(&self, result: &mut WorldDiagnostics) {
+        result.registered_components = self.descriptors.len();
+        result.reserved.registry_descriptors = capacity_bytes(&self.descriptors);
+    }
+
     pub(super) fn register<T: Component>(&mut self) -> Result<(), RegistrationError> {
         self.register_with::<T>(u32::MAX as usize, 1).map(|_| ())
     }

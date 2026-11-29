@@ -2,6 +2,7 @@ use super::EntityError;
 use super::archetype::Archetype;
 use super::column::ErasedColumn;
 use super::component::{ComponentId, ComponentRegistry};
+use super::diagnostics::{WorldDiagnostics, add, capacity_bytes, payload_bytes};
 
 /// Reusable owners for at most one detached row. Pending IDs describe the
 /// values that still need destruction after a commit or destructor panic.
@@ -12,6 +13,21 @@ pub(super) struct Detached {
 }
 
 impl Detached {
+    pub(super) fn diagnose(&self, result: &mut WorldDiagnostics) {
+        result.pending_detached_values = self.pending.len();
+        let bytes = &mut result.reserved;
+        bytes.scratch_metadata = capacity_bytes(&self.columns);
+        add(&mut bytes.scratch_metadata, capacity_bytes(&self.pending));
+        for column in self.columns.iter().flatten() {
+            result.scratch_columns += 1;
+            add(&mut bytes.scratch_metadata, size_of_val(column.as_any()));
+            add(
+                &mut bytes.scratch_payload,
+                payload_bytes(column.as_ref(), column.capacity()),
+            );
+        }
+    }
+
     pub(super) fn prepare(
         &mut self,
         signature: &[ComponentId],

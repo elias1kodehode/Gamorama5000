@@ -459,13 +459,25 @@ fits better outside a hot row. A point lookup pays slot validation,
 signature lookup and one typed binding. Measure this path before adding
 column-index or transition caches.
 
-Diagnostics should report live, vacant and retired slots, populated and
-empty tables, total encountered signatures, rows per table, logical live
-payload, reserved/unused column and identity bytes, slot/free-list bytes,
-registry/signature/index metadata, and scratch and future cache estimates.
-Add bounded migration counts, moved inline bytes, and table creation
-counts when implementing profiling. Heap allocations owned by components,
-allocator metadata and process working set are separate quantities.
+`World::diagnostics()` returns a read-only `WorldDiagnostics` snapshot.
+It reports live entities, allocated, vacant and retired slots, slot and
+free-list capacity, registered types, total and populated archetypes,
+retained empty archetypes, dense rows and detached scratch. Slot state
+counts come from the allocator metadata. Collection scans retained
+tables and signatures, their column metadata and scratch owner slots.
+It does not iterate live rows, call component user code or allocate.
+
+`StorageBytes` estimates capacity by element size. It distinguishes slot,
+free-list, dense identity and inline payload bytes, table and signature
+backing buffers, column owner arrays and boxed vector headers, registry
+descriptors and scratch backing buffers. Signature index key buffers
+are counted. Hash buckets, allocator bookkeeping, World and other
+embedded headers, component-owned heap allocations, graphics and
+application resources are outside the estimate. Boxed vector headers
+are included as their own allocation. A zero-sized component contributes
+rows but zero inline bytes. Aggregate arithmetic saturates at
+`usize::MAX`. Live inline payload is reported separately and excludes
+detached values. [Storage retention measurements](ECS_BASELINE.md#retention)
 
 ## Module boundaries
 
@@ -701,7 +713,7 @@ rank the production ECS against the experimental candidates.
   representative costs. Parallel merging and referencing not-yet-spawned
   entities within the same buffer are excluded.
 
-### 007B.5 — Integration and performance validation
+### 007B.5 — Integration and performance validation, implemented
 
 - **Scope and dependencies** require the tested production ECS APIs and an
   approved narrow engine integration. Demonstrate them in the sandbox.
@@ -714,6 +726,7 @@ rank the production ECS against the experimental candidates.
   before adding optimizations. Parallel execution, full scene formats,
   editor integration and specialized storage remain separate decisions.
 
-Before 007B.5, review integration boundaries and choose representative
-application workloads. Evaluate type-erasure cost, signature growth and
-structural churn before adopting a cache or capacity reclamation policy.
+The implementation, headless checks and native rendering smoke are
+recorded in the baseline. Owner confirmation of foreground controls
+and acceptance of the integration precede the next milestone.
+[Production baseline](ECS_BASELINE.md)

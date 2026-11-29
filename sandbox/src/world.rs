@@ -43,7 +43,12 @@ impl Scene {
         for (position, axis) in self.player.iter_mut().zip(player) {
             *position = (*position + (axis * dt * 260.0) as f32).clamp(-WORLD_EDGE, WORLD_EDGE);
         }
-        if input.is_key_pressed(Key::R) {
+        self.update_camera(delta, input, Key::R);
+    }
+
+    pub(super) fn update_camera(&mut self, delta: Duration, input: &InputState, reset: Key) {
+        let dt = delta.as_secs_f64();
+        if input.is_key_pressed(reset) {
             self.camera_position = [0.0; 2];
             self.rotation = 0.0;
             self.log_zoom = 0.0;

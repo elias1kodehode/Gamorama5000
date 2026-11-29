@@ -39,8 +39,11 @@ up-front validation and typed column binding.
 [Controlled evaluation results](../experiments/ecs/EVALUATION_RESULTS.md)
 
 Assignment 007B.4 adds application-owned deferred structural commands
-and ordered flush outcomes. Integration and performance validation
-follow after owner review.
+and ordered flush outcomes. Assignment 007B.5 integrates the ECS in
+the particle sandbox and records production diagnostics, CPU baselines
+and native rendering verification. Milestone 7 awaits owner acceptance,
+including keyboard and camera controls on the foreground desktop.
+[007B.5 baseline and native checks](ECS_BASELINE.md)
 [007B.1–007B.5 acceptance criteria](ECS_ARCHITECTURE.md#proposed-implementation-assignments)
 
 Milestones 8 through 13 describe planned work.

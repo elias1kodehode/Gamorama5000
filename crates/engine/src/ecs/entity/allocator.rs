@@ -3,6 +3,7 @@ use std::error::Error;
 use std::fmt;
 
 use super::{Entity, LocalEntity, WorldToken};
+use crate::ecs::diagnostics::{WorldDiagnostics, capacity_bytes};
 
 const SLOT_LIMIT: usize = u32::MAX as usize;
 
@@ -86,6 +87,17 @@ pub(in crate::ecs) struct EntityAllocator {
 }
 
 impl EntityAllocator {
+    pub(in crate::ecs) fn diagnose(&self, result: &mut WorldDiagnostics) {
+        result.live_entities = self.live;
+        result.allocated_slots = self.slots.len();
+        result.vacant_slots = self.free.len();
+        result.retired_slots = self.slots.len() - self.live - self.free.len();
+        result.slot_capacity = self.slots.capacity();
+        result.free_list_capacity = self.free.capacity();
+        result.reserved.slots = capacity_bytes(&self.slots);
+        result.reserved.free_list = capacity_bytes(&self.free);
+    }
+
     pub(in crate::ecs) fn world_token(&self) -> WorldToken {
         self.world
     }

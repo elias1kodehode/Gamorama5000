@@ -330,6 +330,30 @@ archetype. The subsystem is independent of the window, input, timing and
 renderer. The application owns command buffers and chooses when to apply them.
 [Production ECS architecture](ECS_ARCHITECTURE.md)
 
+### Particle sandbox frame flow
+
+The sandbox owns a World and defines Position, Velocity, Appearance, Age
+and a half-life marker. Its movement and lifetime functions can also run
+in a headless test. The window and event loop provide input and elapsed
+time. The sandbox decides how to move components, defer structural edits
+and draw the resulting entities.
+
+```mermaid
+flowchart TD
+    A["Engine callback: input and delta time"] --> B["Sandbox controls and camera"]
+    B --> C["Sandbox movement and lifetime queries"]
+    C --> D["Queue spawns, despawns and marker insertions"]
+    D --> E["Explicit flush, inspect each outcome"]
+    E --> F["Read renderable rows, submit draw commands"]
+    F --> G["On redraw, engine expands, batches and uploads geometry"]
+    G --> H["Submit graphics work and present"]
+```
+
+The renderer consumes draw commands through its existing API. Physics,
+scheduling and scene management remain separate future systems. The demo
+reports simulation, flush and drawing submission as CPU phases, alongside
+the engine's optional CPU redraw measurements. [Production baseline](ECS_BASELINE.md)
+
 ## Planned systems
 
 The project plans to build its own rendering engine, entity component system,

@@ -37,6 +37,41 @@ camera. The comparison panel stays fixed while the world sprites move.
 
 The terminal identifies the graphics adapter at startup. The primitives demo reports input transitions, update rate, average delta, held controls and cursor position. The renderer reports successful presentations per second separately.
 
+### ECS particle sandbox
+
+```powershell
+cargo run --offline --locked --release -p gamorama5000-sandbox -- --ecs
+cargo run --offline --locked --release -p gamorama5000-sandbox --features profiling -- --ecs
+```
+
+Blue squares move within the world rectangle and become gold triangles
+at half-life. Expired particles are replaced from a deterministic
+sequence. The demo starts at 1,000 particles and reports spawns,
+despawns, migrations, CPU timings and ECS storage in the terminal.
+The profiling build also reports CPU redraw time and renderer counters.
+
+| Keys | Action |
+| --- | --- |
+| Space | Pause or resume motion and aging. Two gold bars indicate pause. |
+| N / M | Increase or decrease population by 250. The limits are 0 and 50,000. |
+| 1 / 2 / 3 | Set the population to 1,000, 10,000 or 50,000. |
+| R | Rebuild particles for the current target and original seed, preserving pause. |
+| Arrows, Q / E, Z / X | Pan, rotate or zoom the camera. |
+| C | Reset the camera. |
+
+Population controls also work during pause. After an unexpected ECS
+error the terminal reports the failure and the demo stops updating
+particles. Press R to rebuild a clean simulation.
+
+For a manual Windows smoke check, start at 1,000. Verify visible motion
+and increasing lifecycle counts, pause and check that particle positions
+freeze, then use N and M and check the live count. Reset twice while
+paused and check that the seeded layout matches. Pan, rotate, zoom and
+reset the camera while the particles remain paused. Resume, try presets
+2 and 3, resize, minimize and restore, then close normally. Launch the
+default camera, `--primitives` and `--sprites` modes if checking unrelated
+sandbox controls. [Measured baseline and native evidence](docs/ECS_BASELINE.md)
+
 ## Application updates
 
 Call `run(config, |dt, input, draw| { /* update state and submit drawing */ })` from the main thread. The callback receives a `std::time::Duration` capped at 100 ms, a shared `&InputState`, and a mutable `&mut Draw2d`. Existing two-argument callbacks can add `_` as the third argument if they only use timing and input.
