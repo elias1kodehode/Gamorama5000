@@ -1,0 +1,487 @@
+# Scene architecture proposal
+
+Assignment 008A.0 design for owner approval. The APIs and JSON shown
+here are proposals. Production scene support begins only in later
+assignments.
+
+## Requirements and terms
+
+An authored scene describes the persistent entities and component data
+needed to build a playable starting state. Applications can define their
+own persistent component schemas and choose when to instantiate and
+activate a scene. The ECS continues to own storage, registration and
+runtime identity.
+
+| Concept | Responsibility and lifetime |
+| --- | --- |
+| Scene document | Authored entity IDs, component records and schema versions. A document can be edited, saved and instantiated repeatedly. |
+| Scene instance | One runtime world and the bindings from authored IDs to its live entities. An instance can be staged, activated, reset or dropped. |
+| ECS World | Owns runtime entities and typed storage. A game can use it without a scene or a file format. |
+| Application resources | Cameras, window state, resource catalogs, renderer handles and services. The application controls their lifetime. |
+| Runtime-only state | Generated entities, temporary timers, caches and other state created during play. Ordinary ECS components can hold this data. |
+| Editor metadata | Display names, folders, selection, undo history and play-mode controls. A future editor owns these concerns. |
+| Saved game | A gameplay checkpoint or snapshot with its own schema and policies for transient state, progress and resources. A separate feature. |
+
+Persist the player start, enemy archetype and patrol data, static
+environment transforms and visual asset keys. Persist an authored
+enemy-to-player reference if the scenario needs it. A designer can
+persist an initial cooldown setting while leaving its running countdown
+transient. A camera target can be authored by the application, while
+the active viewport follows runtime input and window dimensions.
+Particles and render caches ordinarily stay in the running world.
+
+Milestone 8 covers reconstruction, authored document I/O and a narrow
+sandbox demonstration. General hierarchies, cross-scene imports and
+merges, prefab composition, runtime save games, asset loading,
+physics, scheduling and editor features have separate scopes.
+
+## Module boundaries
+
+| Proposed area | Responsibility |
+| --- | --- |
+| `scene::document` | Standard-library envelope, scene-local entity IDs, component keys and structural validation. An opaque payload parameter lets the first assignments test typed fixtures before choosing a file library. |
+| `scene::codec` | App-controlled registry of primary component keys, versions and typed reconstruction adapters. Codec errors carry entity and component context. |
+| `scene::instance` | Staging, scoped entity resolution, final validation and the instance returned to the application. |
+| `scene::json` | JSON adapter, bounded input, deterministic output and file replacement after approval. |
+| Application | Registers game codecs, selects the document, resolves resources, swaps the active instance and drives simulation and drawing. |
+
+A first implementation can keep these responsibilities together in a
+small module with private submodules. Expose a public type or extension
+point when it has a caller. The loader uses the public ECS API. The ECS
+continues to compile independently of file format support.
+
+```mermaid
+flowchart LR
+    Disk["Authored scene file"] --> Doc["Parsed and validated scene document"]
+    Doc --> Stage["Staged scene instance"]
+    Codecs["Application component codecs"] --> Stage
+    Stage --> World["World with reconstructed components"]
+    Stage --> Map["Scene-local ID bindings"]
+    World --> App["Application activates the instance"]
+    Map --> App
+```
+
+## Persistent identity and references
+
+Use a nonzero `u32` scene-local ID. IDs are unique within one
+document, and the same document can be instantiated into multiple
+worlds. Preserve the ID when editing an entity. A persisted
+`last_entity_id` high-water mark separates generation from live
+membership, so deletion does not let an allocator reuse an ID within
+the same document lineage. Zero is the empty initial counter.
+The counter is at least the greatest entity ID. Generation uses a
+checked increment and reports exhaustion. Gaps are valid. Duplicate
+an entity by issuing a new ID and rewriting references within the
+copied selection to their corresponding new IDs. A reference from that
+selection to an existing entity in the same document remains unchanged.
+Copying across documents needs a future explicit remapping operation.
+
+| Option | Trade-off |
+| --- | --- |
+| Scene-local integer | Four bytes of numeric data before file encoding, short in JSON, deterministic and easy to inspect. Composition needs an explicit scene or instance scope and remapping. |
+| UUID-style entity ID | Typically 16 bytes in memory and longer in text. Good for independently authored merges and globally scoped references. Generation, collision policy and deterministic fixture setup carry extra work. |
+| User-selected string or path | Readable by default and easy to hand-author. Name changes, namespace collisions and copy semantics make names awkward as durable identity. Keep human labels separate. |
+
+Store the forward mapping in the scene instance. The IDs belong to the
+document and its instantiation rather than every ECS entity. A mandatory
+ID component would make IDs queryable but would affect archetype
+membership, duplicate identity rules between scenes and runtime-only
+spawn APIs. A sidecar mapping keeps those concerns at the scene boundary.
+Initial bindings come from staged authored rows. Lookups check
+`World::is_alive`. If the application despawns a bound entity or
+replaces its world outside the scene boundary, the old binding cannot
+resolve to a reused slot or to an entity in a new world. Runtime spawns
+remain unbound. A reverse map for a future export can be built from
+live bindings at that export boundary.
+
+```mermaid
+flowchart LR
+    Id["Scene A entity ID 17"] --> M1["Instance A bindings"]
+    Id --> M2["Instance B bindings"]
+    M1 --> E1["World A Entity handle"]
+    M2 --> E2["World B Entity handle"]
+    E1 --> S1["World A token, slot and generation"]
+    E2 --> S2["World B token, slot and generation"]
+```
+
+A reference field contains a positive integer ID in its owning scene.
+The codec interprets it in context, for example `{"target":17}`.
+A mandatory reference accepts a present, in-range ID bound to a
+staged entity. A nullable optional reference represents no relationship
+with explicit `null`. A missing field is valid only when a schema
+defines a default. A malformed number, zero, negative number, string,
+fractional token, out-of-range ID or missing target is an error.
+Unresolved references fail even in optional fields when a non-null
+target was supplied. Duplicate IDs fail before any ECS row is created.
+Runtime slots, generations and tokens have no document representation.
+
+All identities are bound before decoding starts. Forward and cyclic
+ordinary references need one lookup each and no recursion. Loading a
+plain target relationship does not require the target's components to
+have been decoded. Validate any cross-component constraints after
+construction. Hierarchy is a separate schema with a different rule.
+If a later codec adds parent links, validate missing parents,
+self-parenting and cycles using a bounded iterative traversal before
+any transform propagation. Ordinary links can remain cyclic.
+
+## Codecs and schema evolution
+
+Recommend explicit typed opt-in registration in a scene-specific
+registry. A registration chooses a key, supported schema version,
+typed decode and validation, and optionally typed encode when needed.
+`register::<T>` can create the ECS registration thunk and a thunk
+that decodes and inserts a `T`. A thunk is a small callable that
+remembers which concrete type to use behind the common registry API.
+For future runtime export an encoder thunk can call `get::<T>` and
+return no payload when the component is absent. Codecs receive
+read-only reference resolution. They can construct owned data,
+including strings and other non-Copy, non-Clone values, and move
+the decoded value into the world. A marker can have a unit payload
+represented as `null`. A codec for resource-backed data should
+decode a stable description or key and let the application bind its
+resource separately.
+
+```mermaid
+flowchart LR
+    Code["Application registers Target codec"] --> Registry["Stable key plus version to typed adapter"]
+    Record["Component record and payload"] --> Registry
+    Registry --> Decode["Validate payload and build Target"]
+    Ids["Read-only authored ID resolver"] --> Decode
+    Decode --> Insert["World insert with the concrete type"]
+```
+
+Attaching persistence metadata to ECS registration would make
+format and schema policy concerns of the storage layer. A Rust trait
+can offer convenient defaults later, but a plain trait implementation
+does not create the application registry or select a wire key. Explicit
+functions let an application adapt a third-party type, map entity or
+asset references and choose which fields are authored. A derive
+can reduce boilerplate for an approved data-transfer struct later.
+The existing `Component` bound remains sufficient and independent
+of `Serialize`, `Deserialize`, `Copy` and `Clone`.
+
+Use explicit namespaced keys such as `demo.enemy_target`, composed of
+lowercase ASCII segments containing letters, digits or underscores
+and separated by dots. Reserve a dedicated engine namespace for any
+future engine-provided schemas. Keep the wire key stable when Rust
+types or modules are renamed. In v1 each registered Rust type has
+one primary key. Reject duplicate keys and duplicate primary
+registrations for one type. A private `TypeId` check can enforce
+this rule inside a registry. File identity and ordering use keys,
+never `TypeId`, diagnostic Rust names, registration order, ECS
+component IDs, table IDs or memory layout.
+
+The envelope has a `format_version`. Each component record has a
+separate `version`. Initially require document version 1 and the
+exact version declared by each registered codec. V1 strictly rejects
+unknown keys, duplicate records, unknown or missing fields whose
+schema has no applicable policy, and unsupported versions. Future
+compatibility can add explicit readers for selected old payload
+versions that normalize into the current type. Those readers can map
+a renamed field, supply a default for a new field, discard a known
+removed field or translate a replaced representation. A Rust type
+rename needs no wire change. A wire-key rename needs an explicit
+format upgrade or legacy-key adapter that rejects both old and new
+keys occurring together. Future editor round-tripping of unknown
+records can retain opaque data in a separate document workflow with
+clear review and validation before play. The initial runtime loader
+fails on unknown or future data so it cannot silently change gameplay.
+
+The public ECS APIs already provide registration, empty spawn,
+typed insert and typed get. Repeated inserts avoid the eight-value
+bundle limit and reconstruct the complete signature. Codec and ECS
+registration order need no persistent relationship. For a possible
+export, checking the registered codecs with typed get discovers
+their present components in predictable key order at a cost
+proportional to selected entities times registered codecs. No private
+columns, storage pointers or dynamic ECS insertion API are needed.
+
+## Authored format and dependencies
+
+| Format | Authoring and interchange | Schema and execution trade-offs |
+| --- | --- | --- |
+| JSON | Readable, widely supported outside Rust and diffable with fixed pretty printing. Standard JSON has no comments. | Explicit keyed records and an open payload tree work well for independent application codecs. Text parsing and numbers cost more bytes and work than compact representations in some workloads. |
+| RON | Comments and syntax close to Rust types. Human-diffable. Outside-Rust tooling is less common. | Serde integration is useful with typed payloads. RON documents restrictions for self-describing traversal and round-trips through `ron::Value`, which complicate generic component payloads. |
+| Postcard binary | Compact wire representation with a documented stable v1 encoding. Editing, debugging and Git diffs need separate tooling. | Uses Serde and depends on a shared schema for decoding. A stable wire encoding leaves component versioning and unknown-data framing to the application. Consider a binary build artifact only if measured startup or size warrants it. |
+
+Recommend strict UTF-8 JSON with an explicit schema v1. It provides
+a practical fixture format for Git, manual debugging and future tools
+in Rust or JavaScript. No timed format comparison was needed to
+make this recommendation. Unknown or duplicated JSON object names
+have interoperability consequences. Represent entities and component
+records as arrays so duplicates are visible before indexing. Reject
+duplicate property names at the wire boundary, including inside
+payloads, before materializing them as maps. Test that guarantee
+instead of treating a parsed `Value` as proof that keys were unique.
+[JSON specification](https://www.rfc-editor.org/rfc/rfc8259) ·
+[RON project and limitations](https://github.com/ron-rs/ron#limitations) ·
+[Postcard v1 wire format](https://postcard.jamesmunns.com/wire-format)
+
+Propose Serde for mapping typed wire records and application payload
+data to a common data model, and `serde_json` for UTF-8 JSON parsing,
+structured values and output. Both publish MIT OR Apache-2.0 licensing.
+Neither is in the current workspace lockfile. RON and Postcard remain
+alternatives, with permissive MIT or Apache-2.0 licensing. Keep the JSON
+adapter and its optional dependency feature in the scene layer.
+Review versions, features, transitive dependencies and licensing at
+008B.4 before adding anything to Cargo. Derive support is optional and
+belongs on wire types, never on the base ECS `Component` trait.
+[Serde data model](https://serde.rs/data-model.html) ·
+[Serde manifest](https://github.com/serde-rs/serde/blob/master/serde/Cargo.toml) ·
+[serde_json manifest](https://github.com/serde-rs/json/blob/master/Cargo.toml) ·
+[serde_json Value](https://docs.rs/serde_json/latest/serde_json/value/enum.Value.html) ·
+[RON manifest](https://github.com/ron-rs/ron/blob/master/Cargo.toml) ·
+[Postcard license](https://github.com/jamesmunns/postcard#license)
+
+### Example JSON, proposed
+
+```json
+{
+  "format_version": 1,
+  "last_entity_id": 3,
+  "entities": [
+    {
+      "id": 1,
+      "components": [
+        {"key": "demo.player", "version": 1, "data": null},
+        {"key": "demo.sprite", "version": 1, "data": {"asset": "demo.hero"}},
+        {"key": "demo.transform2d", "version": 1, "data": {"x": 32, "y": 48}}
+      ]
+    },
+    {
+      "id": 3,
+      "components": [
+        {"key": "demo.enemy_target", "version": 1, "data": {"target": 1}},
+        {"key": "demo.health", "version": 1, "data": {"initial": 20}}
+      ]
+    }
+  ]
+}
+```
+
+ID 2 was issued earlier and is absent here. All `demo.*` keys
+belong to the application. The shape of a 2D transform is one schema.
+A 3D game could choose its own struct and coordinate conventions.
+
+## Loading, ownership and activation
+
+Start with one scene instance per world. Applications may own several
+independent instances, including an editor's authored preview and a
+play-mode world. Two instances can use the same document without
+sharing runtime handles. Merging several documents into one world
+would need instance namespaces, remapping, unloading rules and
+stronger error recovery around an already-live world.
+
+1. Read within limits and parse the envelope. Validate document
+   version, IDs, high-water mark, known codec keys, supported component
+   versions, collection budgets and duplicates.
+2. Allocate a fresh staging `World`, register codec types, and create
+   empty entities. Build the ID-to-handle map.
+3. Decode each entry and use typed insert on the staged world. Decode
+   references against the complete map. Errors drop the staging instance.
+4. Validate the complete staged world and resolve any required
+   application resource keys against the application's available resources.
+5. Return the completed instance. At a safe boundary after queries and
+   pending app commands, the application replaces the active instance.
+
+```mermaid
+flowchart TD
+    Active["Current active scene"]
+    Request["Load or reset request"] --> Parse["Parse and validate document"]
+    Parse --> Stage["Construct and validate a staging world"]
+    Parse -->|Recoverable error| Report["Report context and leave active instance in place"]
+    Stage -->|Recoverable error| Report
+    Stage -->|Ok| Swap["Swap active instance at app boundary"]
+    Active -. stays available .-> Swap
+    Swap --> Drop["Drop old instance and invalidate old handles"]
+```
+
+Staging favors simple construction and complete reference resolution.
+An entity with several components migrates through intermediate
+archetypes, which can add CPU work and leave retained empty tables
+in the published world. Direct final-archetype construction could
+reduce that cost but would need entity reservation or another approach
+to late binding and a new typed or erased initialization boundary.
+Measure representative load and storage after implementing the simple
+path. Retain the current ECS lifecycle guarantees.
+
+On a recoverable parse, validation, codec, allocation or resource
+binding error, leave the active instance unchanged. Codec reconstruction
+should avoid mutating global application state. External side effects
+and destructor panics are outside this staging guarantee. After a
+successful swap, teardown of the old world may call user destructors.
+A panic during teardown cannot undo publication. Errors from allocations
+that the standard library exposes as fallible should be contextualized.
+Ordinary infallible allocations, parser allocations and destructor
+panics can terminate the operation or process.
+
+Replacing or resetting a scene creates a new world and fresh runtime
+handles. A handle from the old world fails validation against the
+new one. Clear or rebind cached entity handles and queued commands
+as part of the system boundary. Reset instantiates the retained
+authored document. Unload drops the instance after the application
+finishes its borrows and clears instance-specific state. Retain or
+drop application resources according to their own ownership. In
+particular the existing renderer owns textures. A texture handle
+belongs to its renderer instance and cannot be saved as authored data.
+
+### Public API sketch, unimplemented
+
+```rust
+// Payload is the document adapter's wire value. v1 JSON is a future adapter.
+let mut codecs = SceneCodecs::<Payload>::new();
+codecs.register::<Target>("demo.enemy_target", 1, |payload, ids| {
+    let authored = parse_target_field(payload)?;
+    Ok(Target(ids.require(authored)?))
+})?;
+
+let document: SceneDocument<Payload> = read_json(path, limits)?;
+let staged: SceneInstance = instantiate(&document, &codecs, limits)?;
+validate_game_resources(&staged, &app.resources)?;
+let old = std::mem::replace(&mut app.active_scene, staged);
+drop(old);
+
+write_json(save_path, &document, limits)?;
+```
+
+The sketch omits error declarations and app-specific code. Keep
+`World` and scene bindings behind the instance boundary. Provide
+read access and a narrow mutable World borrow or an explicit
+`into_parts` handoff when the sandbox needs it. Mutable application
+activity goes through normal World APIs. An instance resolves IDs
+against its present world, checking liveness before returning a handle.
+
+## Saving and error policy
+
+Save the authored document first. The file writer validates envelope
+shape and configured limits before replacing the destination. Typed
+component validity and gameplay constraints are checked with codecs
+when loading or explicitly validating a document for play. The save
+operation preserves authored IDs and values. It takes no live world,
+so simulation changes, runtime-only entities and transient components
+stay outside the file.
+
+Runtime export is a separate future operation. An application would
+select bound live entities and opt-in codecs. Reverse-map runtime
+handles back to authored IDs, with explicit errors for a destroyed,
+foreign, unbound or excluded mandatory target. An optional authored
+field represents no target only when the value is genuinely absent.
+Avoid silently rewriting a dangling runtime handle to `null`.
+An editor should save its authored copy while play mode uses a
+separate instance. For a deliberate runtime export, the application
+decides which changed values may become authored data.
+
+Write UTF-8 with consistent indentation and a trailing newline.
+Emit entities in ascending numeric ID order, entries by component
+key and JSON object keys in a fixed order. Keep array order for
+schema-defined lists such as patrol points. This is deterministic
+under the supported writer, with no dependency on ECS query order.
+Avoid making that output a cryptographic canonical format.
+
+Validate and encode into a uniquely created temporary file adjacent
+to the destination. Flush the writer, sync the temporary file, close
+it and attempt same-directory replacement. Keep the destination
+intact until the replacement call. On an error before that call,
+clean up the temporary file where possible. Never delete the old
+file as a fallback if replacement is refused. Report replacement
+errors separately, including paths and the underlying OS error.
+Local Windows sharing modes, network filesystems and power-loss
+durability have platform-specific behavior. Verify supported local
+filesystems and a blocked destination in 008B.4. Directory metadata
+durability and concurrent writers would need separate guarantees.
+[Rust rename semantics](https://doc.rust-lang.org/std/fs/fn.rename.html) ·
+[Rust file sync semantics](https://doc.rust-lang.org/std/fs/struct.File.html#method.sync_all)
+
+| Failure | Policy and context |
+| --- | --- |
+| I/O or malformed JSON | Reject, preserving underlying error, path, phase and parser location where available. Reject extra input and duplicate properties. |
+| Shape, duplicate ID/key or unsupported schema | Reject before row construction. Attach format version or entity ID, component key and version. |
+| Invalid payload value | A codec reports field context and expected range or shape. Check finite floats and application domain, such as positive scales, after conversion. JSON cannot represent NaN or infinity. |
+| Broken reference | Reject the invalid representation or missing target, reporting source entity, component, field and target ID. |
+| Excessive input | Bound reading and collections, keep parser recursion protection and reject over-budget values without publishing a world. |
+| Partial reconstruction failure | Drop the staged instance and return the phase and typed ECS or codec error. Preserve the active instance. |
+
+Candidate initial limits for 008B.4 are 8 MiB input, 16,384 entities,
+64 component records per entity, 131,072 records per document and
+32 levels of JSON nesting. Make them configurable within representable
+limits. Use checked accumulation and capped reading before building
+collections. Apply component field limits such as bounded strings and
+arrays in the relevant codec, and test the overall allocation impact
+of many tiny payloads. The defaults are provisional, do not limit
+the ECS, and can be adjusted using representative authored scenes.
+Keep any later relationship validation bounded and iterative.
+
+## Future integration
+
+Stable asset keys are application-defined strings resolved through
+a catalog, even if the first catalog is just a sandbox lookup table.
+Project-relative paths can be an application policy later. Resolving
+paths, traversal outside project directories, image decoding and
+GPU upload should belong to the resource layer, not raw parsing.
+Transforms, sprites, camera targets and gameplay values are codecs
+appropriate to a particular game. Mesh and texture keys can follow
+the same convention when those systems exist.
+
+An editor can edit and duplicate authored records, add display names,
+track undo or redo and instantiate a separate play-mode world. Both
+editor labels and prefab overrides will need approved schemas rather
+than implicit ECS behavior. Future scene instances and prefabs can
+introduce an explicit outer namespace or document identity if
+cross-document references prove useful. The initial integer IDs
+are scoped to the document and leave that choice open.
+
+## Feasibility evidence
+
+The isolated test program uses the standard library and the existing
+engine library. Its four in-memory payload shapes are test fixtures,
+not a production parser or data format. The registry erases callables
+that use concrete types and interacts with the real World only via
+public APIs. Six tests passed. They verified numeric, owning string,
+marker and reference encode/decode; a forward reference and a cyclic
+pair; independent world handles with equivalent relationships; duplicate
+and unsupported records; active-world preservation after late staged
+failure; ten persistent components on one entity; and omission of
+unregistered runtime-only codecs. The encode probe rejected a runtime-only
+target and a destroyed target. It does not establish a runtime-export
+API, allocation limits, file operations or a metadata schema.
+
+Run from the workspace root in Windows PowerShell:
+
+```powershell
+$out = 'target/008a0'
+New-Item -ItemType Directory -Force $out | Out-Null
+cargo test --offline --locked -p gamorama5000-engine --doc -vv 2>&1 |
+    ForEach-Object { $_.ToString() } | Set-Content "$out/engine-link.txt"
+$line = Get-Content "$out/engine-link.txt" |
+    Where-Object { $_ -match 'rustdoc\.exe .*--test .*--extern gamorama5000_engine=' } |
+    Select-Object -Last 1
+$engine = [regex]::Match($line, '--extern gamorama5000_engine=(\S+\.rlib)').Groups[1].Value
+$search = foreach ($match in [regex]::Matches($line, '-L ((?:dependency|native)=\S+)')) {
+    '-L'
+    $match.Groups[1].Value
+}
+rustc --edition 2024 --test -D warnings --extern "gamorama5000_engine=$engine" @search investigations/scene-feasibility/main.rs -o "$out/scene-proof.exe"
+& "$out/scene-proof.exe" | Tee-Object "$out/feasibility-test.txt"
+```
+
+## Proposed implementation sequence
+
+| Assignment | Scope and dependencies | Acceptance and exclusions |
+| --- | --- | --- |
+| 008B.1 Document model and identity | After owner approval. Add the format-independent model, public ID and key types, structural validation and explicit in-memory ID issuance. Keep wire payload opaque. | Tests cover duplicate and zero IDs, high-water mark validation and exhaustion, repeated component keys, deterministic canonical ordering and cap boundaries. No codecs, files or ECS changes. |
+| 008B.2 Typed codec registration | Depends on the model. Define a small public registration surface and internal typed register/decode/insert dispatch. Use test payloads and a resolver interface. | Reject duplicate primary keys and Rust types, unknown keys and versions. Verify numeric, ownership, ZST, invalid data and generic typed insertion. No file library, migrations framework, runtime export or full loader. |
+| 008B.3 Staged instantiation | Depends on codecs. Add a public staged instance result and ID resolution. Bind all entities, reconstruct, and validate the result with the application boundary. | Cover forward and cyclic links, optional and invalid references, >8 components, same document into distinct worlds, late failure and active scene isolation. No merge, hierarchy, assets or native sandbox changes. |
+| 008B.4 JSON and document saving | Depends on staging and separate approval of Serde and serde_json. Add the optional JSON adapter, bounded parser and same-directory save path. | Golden sample and deterministic write/read; malformed, duplicate, deep and oversized input; unsupported version; existing file preserved for invalid input and blocked replacement on supported Windows filesystem. No runtime saves, binary format or migrations framework. |
+| 008B.5 Sandbox integration | Depends on JSON and staging. Add a selectable demo with a small authored scene, application-owned resource mapping and reload/reset controls. | Verify headless replacement and failure; native smoke confirms rendering, controls, reload/reset, resource reuse and unchanged existing modes. No editor, general assets or scene merge. |
+
+## Owner approvals
+
+- Confirm scene-local numeric IDs with a persisted high-water mark,
+  one world per instance and staged replacement.
+- Confirm explicit codec opt-in and strict version-1 loading.
+- Approve authored-document saving as the initial saving scope.
+- Confirm JSON v1 as the proposed authored format and the proposed
+  scene-layer dependency boundary. Approve actual library releases
+  and features separately before 008B.4 introduces them.
+- Review the provisional limits before fixing example workloads and
+  the exact sandbox scenario for 008B.5.

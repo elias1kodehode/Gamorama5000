@@ -279,5 +279,9 @@ adds no work to ordinary query or mutation paths.
 
 ## Future proposals
 
+008A.0 proposes authored scene documents, typed scene codecs and staged
+world replacement. These proposals await owner approval.
+[Scene architecture proposal](SCENE_ARCHITECTURE.md)
+
 Future library selections, simulation timing policies, engine subsystem
 designs, and editor integration remain open. [Provisional roadmap](ROADMAP.md)

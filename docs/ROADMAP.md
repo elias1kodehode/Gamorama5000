@@ -49,7 +49,12 @@ retaining the existing ECS architecture.
 [007B.6 code-generation investigation](ECS_CODEGEN.md)
 [007B.1–007B.5 acceptance criteria](ECS_ARCHITECTURE.md#proposed-implementation-assignments)
 
-Milestones 8 through 13 describe planned work.
+Assignment 008A.0 investigates scene architecture, identity and codec
+feasibility. Production scene support is planned and the proposed
+008B sequence awaits owner approval.
+[Scene architecture proposal](SCENE_ARCHITECTURE.md)
+
+Milestones 9 through 13 describe planned work.
 [Windows smoke check](../README.md#manual-windows-smoke-check)
 
 1. Project foundation
