@@ -6,7 +6,7 @@ and its proposed final evaluation. It is an independent workspace
 member with no dependencies.
 
 [Historical protocol 1](PROTOCOL.md) · [Comparison protocol 2](PROTOCOL_V2.md) ·
-[Proposed final evaluation plan](EVALUATION_PLAN.md)
+[Evaluation plan](EVALUATION_PLAN.md) · [Controlled evaluation results](EVALUATION_RESULTS.md)
 
 The CLI selects `reference`, `sparse-set` or `archetype` with
 `--implementation`. The default is `reference`.

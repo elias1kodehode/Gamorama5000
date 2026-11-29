@@ -25,12 +25,13 @@ Assignment 007A.1 adds the independent sparse-set candidate and its
 preliminary verification. Assignment 007A.2 adds the independent archetype
 candidate and matching smoke coverage. Assignment 007A.3A adds protocol 2,
 expanded workloads and a controlled Windows runner. Assignment 007A.3B
-will conduct the comparison after the owner approves the proposed evaluation
-plan. The experiment has yet to select a production architecture.
+completed the controlled comparison and recommends archetype storage.
+The production architecture and implementation scope await the owner’s decision.
 [Sparse-set experiment](../experiments/ecs/SPARSE_SET.md) ·
 [Archetype experiment](../experiments/ecs/ARCHETYPE.md) ·
 [Protocol 2](../experiments/ecs/PROTOCOL_V2.md) ·
-[Proposed evaluation plan](../experiments/ecs/EVALUATION_PLAN.md)
+[Evaluation plan](../experiments/ecs/EVALUATION_PLAN.md) ·
+[Controlled evaluation results](../experiments/ecs/EVALUATION_RESULTS.md)
 
 Milestones 8 through 13 describe planned work.
 [Windows smoke check](../README.md#manual-windows-smoke-check)
