@@ -1,5 +1,6 @@
 use super::*;
 
+mod commands;
 mod queries;
 
 fn assert_world_invariants(world: &World) -> usize {

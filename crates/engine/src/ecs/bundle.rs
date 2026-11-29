@@ -44,7 +44,7 @@ pub(super) fn append<B: Bundle>(bundle: B, table: &mut Archetype, ids: &[Compone
 mod sealed {
     use super::*;
 
-    pub trait Sealed {
+    pub trait Sealed: 'static {
         fn types(output: &mut [RequestedType; MAX_BUNDLE_LEN]) -> usize;
         fn append(self, row: &mut Row<'_>);
     }

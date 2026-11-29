@@ -38,8 +38,9 @@ up-front validation and typed column binding.
 [Evaluation plan](../experiments/ecs/EVALUATION_PLAN.md) ·
 [Controlled evaluation results](../experiments/ecs/EVALUATION_RESULTS.md)
 
-The production sequence continues with deferred commands, then integration
-with performance validation after owner review.
+Assignment 007B.4 adds application-owned deferred structural commands
+and ordered flush outcomes. Integration and performance validation
+follow after owner review.
 [007B.1–007B.5 acceptance criteria](ECS_ARCHITECTURE.md#proposed-implementation-assignments)
 
 Milestones 8 through 13 describe planned work.

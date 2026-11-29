@@ -261,7 +261,14 @@ world borrow. Reject repeated types before traversing any table. Fixed-size
 metadata and checked disjoint column borrowing let the engine bind
 multiple writes in safe Rust. Bind component types before the row loop
 and use typed slice iteration so the per-row path can be monomorphized.
-Deferred commands, caching, filters and scheduling are follow-up designs.
+Caching, filters and scheduling are follow-up designs.
+
+007B.4 uses an application-owned FIFO queue and explicit flush. The queue
+owns inputs, enabling enqueue from either shared or exclusive callbacks.
+Execution reuses World operations to preserve validation, preflight and
+destructor guarantees. Flush reserves ordered outcomes up front and
+removes each command before execution so unwinding preserves the
+unexecuted suffix. Reports classify effects and discard displaced values.
 [Production ECS architecture](ECS_ARCHITECTURE.md)
 
 ## Future proposals

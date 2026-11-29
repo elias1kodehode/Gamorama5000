@@ -1,9 +1,9 @@
 # Production ECS architecture
 
 The owner approved the architecture from Assignment 007B.0 for staged
-development. Assignments 007B.1 through 007B.3 implement entity identity,
+development. Assignments 007B.1 through 007B.4 implement entity identity,
 registration, dynamic archetype storage, the entity lifecycle, typed point
-access and typed callback queries. Deferred commands are a future assignment.
+access, typed callback queries and deferred structural commands.
 
 ## What carries over from the prototype
 
@@ -291,7 +291,7 @@ after a caught destructor panic.
 Optional access, filters, persistent plans, and iterators are potential
 later extensions. A mutable iterator would need a disjoint borrowing
 plan that remains valid across archetypes for every reference retained
-by the caller. Deferred commands will let a callback queue owned values
+by the caller. Deferred commands let a callback queue owned values
 for later structural changes to the world.
 
 ### Application example
@@ -327,24 +327,118 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Deferred structural commands
 
-Growing, relocating, or swap-removing rows can invalidate borrowed column
-references. While a query borrows a world, record owned commands in a
-separate application-owned buffer. The initial proposal uses a single FIFO
-list for spawn, despawn, insertion and removal. Apply it after the query
-returns and the application chooses a structural boundary. Changes become
-visible to subsequent queries. Revalidate an existing entity's generation
-when applying each command. Earlier commands remain committed on a later
-failure. Report per-command outcomes, including stale targets after an
-earlier despawn. A panic follows the world mutation policy.
+`CommandBuffer::new()` and `Default` create an application-owned
+queue. `len()` and `is_empty()` inspect pending commands. Use
+`spawn(bundle)`, `despawn(entity)`, `insert(entity, value)` or
+`remove::<T>(entity)` to append a command. A buffer owns its inputs,
+so it can be borrowed inside a query callback. The application chooses
+when to call `flush(&mut world)` after the query releases the world.
 
-Type-erased commands can own arbitrary typed input in a boxed command or
-payload. This allocation is per queued command and distinct from moving
-existing columns. Spawn can return the real handle in the flush report,
-matched by enqueue order or a buffer-local ticket. The first API should
-target only existing handles. Same-buffer dependencies on newly queued
-entities can be considered separately. The serial query and command
-boundary leaves room for a future scheduler to use declared access sets
-and defined merge order.
+`flush` uses the same World operations as direct calls, in FIFO order.
+The target world, entity generation, component registration and
+bundle validity are checked at execution time. The zero-based index in
+`FlushReport::outcomes` corresponds to position in the queue at the
+start of that flush. A `CommandOutcome` identifies its kind, existing
+target where applicable, and a typed result. Spawn returns its live
+handle. Despawn returns unit on success. Insertion distinguishes
+`Inserted` and `Replaced`. Removal distinguishes `Removed` and
+`Absent`. An ordinary `EntityError` is recorded and subsequent
+commands continue. An empty flush returns an empty report.
+
+The queue is a `VecDeque` of private commands. Spawn and insert own
+their payloads in engine-created boxed operations. Despawn needs a handle
+and removal stores a handle and a typed function pointer. Box allocation
+for queued payloads is distinct from moving components between columns.
+Enqueue and flush return `TryReserveError` for queue growth and report
+reservation, respectively. On an enqueue reservation failure the rejected
+input is dropped and earlier commands stay queued. Report space is reserved
+before any command is consumed. Box allocation can terminate the process
+on allocation failure. Unflushed owned values drop with the buffer.
+
+Direct replacement and removal return owned values. Deferred operations
+drop those values after the successful World operation. A destructor panic
+propagates. The current command has been popped and will not replay.
+Earlier operations remain committed. Remaining commands keep their order
+and can be flushed later if the caller catches the panic. The interrupted
+flush returns no report, even for earlier commands. A command may already
+have changed the world when its destructor panics. A panic during pending
+World cleanup can instead interrupt the operation before it changes
+the current target. The World owns any remaining detached values under
+its existing despawn contract. Recovery from abort or a second panic
+during unwinding is outside this guarantee.
+
+The compiling doctest on `CommandBuffer` demonstrates the same boundary
+from a shared query.
+
+```rust
+use gamorama5000_engine::ecs::{CommandBuffer, CommandOutcome, Read, World};
+
+struct Health(u32);
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut world = World::try_new()?;
+    world.register::<Health>()?;
+    let expired = world.spawn((Health(0),))?;
+    let mut commands = CommandBuffer::new();
+    world.for_each_read::<(Read<Health>,), _>(|entity, (health,)| {
+        if health.0 == 0 {
+            commands.despawn(entity).unwrap();
+        }
+    })?;
+    assert!(world.is_alive(expired));
+    let report = commands.flush(&mut world)?;
+    assert!(matches!(
+        report.outcomes.as_slice(),
+        [CommandOutcome::Despawn { entity, result: Ok(()) }] if *entity == expired
+    ));
+    assert!(!world.is_alive(expired));
+    Ok(())
+}
+```
+
+Parallel buffering and merge order are future scheduler decisions.
+The current command targets are existing, copied entity handles.
+
+### Bounded Release command observations
+
+Reproduce from the workspace root.
+
+```powershell
+cargo test --offline --locked --release -p gamorama5000-engine ecs::command::observations::command_observations -- --ignored --nocapture
+```
+
+Windows x86-64 build 26300, i9-12900KF, Rust 1.100.1 and inherited
+scheduling. A warm-up pair preceded five measured pairs for each
+configuration, alternating the path that ran first. Each path used
+a fresh world with the same setup. Spawn adds rows with one `u64`.
+Edit inserts a `u32` into each existing `u64` row and then removes it,
+so half the operation count is the number of rows. Despawn removes
+one `u64` per operation. Setup, final state comparisons, report checks
+and teardown are outside the measured intervals. Direct edit checks the
+values returned by insertion and removal inside its loop. Enqueue
+includes queue growth and applicable payload allocations. Flush includes
+report reservation, construction and retaining outcomes until the timing
+boundary. Report destruction occurs afterward. There are no separate
+allocation counts.
+
+Values are median [minimum–maximum] nanoseconds per operation.
+Combined times are measured per trial and summarized independently.
+
+| Workload | Operations | Direct | Enqueue | Flush | Combined |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Spawn | 1,000 | 46.2 [44.8–50.0] | 37.1 [34.9–38.0] | 59.7 [58.9–93.9] | 97.0 [96.0–128.8] |
+| Spawn | 10,000 | 50.7 [47.9–59.8] | 30.1 [28.0–43.5] | 63.1 [61.7–65.4] | 95.2 [92.1–105.3] |
+| Edit | 1,000 | 73.8 [73.0–75.7] | 28.3 [21.9–32.4] | 96.3 [95.4–109.2] | 124.7 [117.3–138.8] |
+| Edit | 10,000 | 80.4 [76.6–90.1] | 27.7 [26.1–35.0] | 94.9 [92.9–103.7] | 126.1 [120.8–131.4] |
+| Despawn | 1,000 | 20.0 [19.6–31.6] | 15.3 [9.0–18.5] | 29.7 [29.4–31.3] | 45.0 [38.9–49.8] |
+| Despawn | 10,000 | 20.9 [19.5–22.9] | 14.6 [14.5–16.9] | 27.0 [26.0–27.2] | 41.6 [40.8–43.9] |
+
+Final component state matched exactly across both paths. The timings
+include queue and reporting overhead and do not isolate dynamic dispatch
+or individual allocation costs. Small primitive payloads, fresh worlds
+and one host limit generalization. This was not a comparison with the
+experimental ECS candidates. Raw timings and environment are in
+`target/007b4/release-observations.txt` and `target/007b4/environment.txt`.
 
 ## Capacity, diagnostics and extension
 
@@ -388,7 +482,7 @@ registry, allocator and table modules.
 | `bundle.rs` | Sealed tuple descriptions and typed value appends |
 | `detached.rs` | Scratch ownership and post-commit destruction |
 | `query.rs` | Sealed tuple declarations, alias validation, table matching and typed iteration |
-| Planned command module | Explicit structural flush |
+| `command.rs` | Owned FIFO commands, explicit flush and typed outcomes |
 
 World, entity and query concepts should remain independent of the window,
 renderer, physics, scenes and editor. Provide future scene metadata through
@@ -594,7 +688,7 @@ rank the production ECS against the experimental candidates.
   Borrow checks, workspace checks and ordinary tests must pass. Scheduling,
   opaque mutable iterators and unapproved filters are excluded.
 
-### 007B.4 — Deferred commands
+### 007B.4 — Deferred commands, implemented
 
 - **Scope and dependencies** build on queries and committed structural
   operations. Add a serial command buffer and explicit flush.
@@ -620,9 +714,6 @@ rank the production ECS against the experimental candidates.
   before adding optimizations. Parallel execution, full scene formats,
   editor integration and specialized storage remain separate decisions.
 
-Before 007B.4, review the callback borrow boundary and existing structural
-mutation guarantees. A buffer can stay outside the world borrow, own the
-queued values and apply them through the existing lifecycle API after the
-query returns. Command result shapes and panic behavior require their own
-tests. Evaluate type-erasure cost, signature growth and structural churn
-before adopting a cache or capacity reclamation policy.
+Before 007B.5, review integration boundaries and choose representative
+application workloads. Evaluate type-erasure cost, signature growth and
+structural churn before adopting a cache or capacity reclamation policy.

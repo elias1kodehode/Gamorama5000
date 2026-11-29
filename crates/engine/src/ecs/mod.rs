@@ -145,6 +145,7 @@
 mod archetype;
 mod bundle;
 mod column;
+mod command;
 mod component;
 mod detached;
 mod entity;
@@ -152,6 +153,7 @@ mod query;
 mod world;
 
 pub use bundle::Bundle;
+pub use command::{CommandBuffer, CommandOutcome, FlushReport, InsertEffect, RemoveEffect};
 pub use component::{Component, RegistrationError};
 pub use entity::Entity;
 pub use entity::allocator::EntityError;

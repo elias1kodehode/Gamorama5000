@@ -324,10 +324,10 @@ independently. [Benchmark methodology](BENCHMARKING.md)
 
 The production ECS stores entities in archetypes with contiguous typed
 columns. It supports tuple spawning, point access, structural migration,
-despawn and shared or exclusive typed callback queries. Query preparation
+despawn, typed callback queries and explicitly flushed deferred commands. Query preparation
 resolves runtime component IDs once and binds typed columns per matching
 archetype. The subsystem is independent of the window, input, timing and
-renderer. Deferred structural commands are planned for the next assignment.
+renderer. The application owns command buffers and chooses when to apply them.
 [Production ECS architecture](ECS_ARCHITECTURE.md)
 
 ## Planned systems
