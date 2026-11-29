@@ -49,10 +49,12 @@ retaining the existing ECS architecture.
 [007B.6 code-generation investigation](ECS_CODEGEN.md)
 [007B.1–007B.5 acceptance criteria](ECS_ARCHITECTURE.md#proposed-implementation-assignments)
 
-Assignment 008A.0 investigates scene architecture, identity and codec
-feasibility. Production scene support is planned and the proposed
-008B sequence awaits owner approval.
-[Scene architecture proposal](SCENE_ARCHITECTURE.md)
+Assignment 008A.0 established the scene architecture and tested codec
+feasibility. The owner approved the direction for 008B.1, which implements
+the format-independent document model, persistent IDs and structural editing.
+Typed codec registration follows after review. Scene instantiation and file
+serialization remain planned.
+[Scene architecture](SCENE_ARCHITECTURE.md)
 
 Milestones 9 through 13 describe planned work.
 [Windows smoke check](../README.md#manual-windows-smoke-check)

@@ -354,6 +354,15 @@ scheduling and scene management remain separate future systems. The demo
 reports simulation, flush and drawing submission as CPU phases, alongside
 the engine's optional CPU redraw measurements. [Production baseline](ECS_BASELINE.md)
 
+## Authored scene documents
+
+The `scene` module manages authored records without a live ECS world.
+It enforces scene-local IDs, a persistent last-issued ID, stable keys,
+nonzero schema versions and collection limits. Checked documents keep
+records in canonical order. The application owns opaque payloads through
+the document. Codec registration, instantiation and file I/O are later
+assignments. [Scene architecture](SCENE_ARCHITECTURE.md)
+
 ## Planned systems
 
 The project plans to build its own rendering engine, entity component system,

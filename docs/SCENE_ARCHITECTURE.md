@@ -1,8 +1,10 @@
-# Scene architecture proposal
+# Scene architecture
 
-Assignment 008A.0 design for owner approval. The APIs and JSON shown
-here are proposals. Production scene support begins only in later
-assignments.
+The owner approved the overall scene architecture for 008B.1.
+The format-independent document model and structural editing are now
+implemented. The instantiation and file APIs and the JSON example
+remain planned work. JSON library releases and features require
+separate approval in 008B.4.
 
 ## Requirements and terms
 
@@ -50,6 +52,45 @@ small module with private submodules. Expose a public type or extension
 point when it has a caller. The loader uses the public ECS API. The ECS
 continues to compile independently of file format support.
 
+### Implemented document model
+
+The public `gamorama5000_engine::scene` module exposes
+`SceneDocument<P>`, `SceneEntityId`, `ComponentKey`, `SceneLimits`,
+`SceneEntity<P>` and `ComponentRecord<P>`. Use `new` for default
+limits, `with_limits` for custom limits or `from_records` to validate
+and take ownership of existing records and a supplied last-issued ID.
+The input records have public fields. Access to them through a checked
+document is shared. `payload_mut` permits editing an existing opaque
+payload without changing the record's key or version.
+
+The document supports format version 1. Component schema versions
+must be nonzero. The model checks structural validity, including the
+counter, uniqueness and collection limits. Codecs and reconstruction
+will check payload meanings, reference targets and supported schema
+versions. Deleting an entity can therefore leave an opaque reference
+that will fail instantiation.
+
+The document owns sorted vectors. Import sorts in place without
+cloning payloads. IDs and key order are maintained through edits.
+Lookups use binary search, issuance appends, and middle insertions or
+removals move the following records. That keeps ordering predictable
+without a second index. The document tracks the total component count
+with checked additions and fixes the collection limits at construction.
+Defaults are 16,384 entities, 64 components per entity and 131,072
+components in total. A validated key is limited to 128 bytes.
+`gamorama5000` is reserved as a namespace. Future codec registration
+will enforce ownership.
+
+Missing entities return `None` for entity lookup or removal. Component
+operations report a missing entity as an error. On a present entity an
+absent component returns `Ok(None)` for lookup, mutable payload access,
+or removal. Adding a duplicate is an error. Removals return ownership,
+failed adds drop the supplied record, and failed imports drop the
+supplied records. Fallible reservation errors leave logical state
+unchanged and preserve the last-issued ID. User-defined payload
+destructors can panic. General syntax, file sizes and data-specific
+limits belong to the later I/O and codec layers.
+
 ```mermaid
 flowchart LR
     Disk["Authored scene file"] --> Doc["Parsed and validated scene document"]
@@ -63,7 +104,7 @@ flowchart LR
 
 ## Persistent identity and references
 
-Use a nonzero `u32` scene-local ID. IDs are unique within one
+`SceneEntityId` wraps a nonzero `u32`. IDs are unique within one
 document, and the same document can be instantiated into multiple
 worlds. Preserve the ID when editing an entity. A persisted
 `last_entity_id` high-water mark separates generation from live
@@ -401,10 +442,10 @@ durability and concurrent writers would need separate guarantees.
 | Excessive input | Bound reading and collections, keep parser recursion protection and reject over-budget values without publishing a world. |
 | Partial reconstruction failure | Drop the staged instance and return the phase and typed ECS or codec error. Preserve the active instance. |
 
-Candidate initial limits for 008B.4 are 8 MiB input, 16,384 entities,
-64 component records per entity, 131,072 records per document and
-32 levels of JSON nesting. Make them configurable within representable
-limits. Use checked accumulation and capped reading before building
+The document implements configurable limits of 16,384 entities,
+64 component records per entity and 131,072 records per document by
+default. Candidate additional limits for 008B.4 are 8 MiB of input
+and 32 levels of JSON nesting. Use checked accumulation and capped reading before building
 collections. Apply component field limits such as bounded strings and
 arrays in the relevant codec, and test the overall allocation impact
 of many tiny payloads. The defaults are provisional, do not limit
@@ -468,20 +509,14 @@ rustc --edition 2024 --test -D warnings --extern "gamorama5000_engine=$engine" @
 
 | Assignment | Scope and dependencies | Acceptance and exclusions |
 | --- | --- | --- |
-| 008B.1 Document model and identity | After owner approval. Add the format-independent model, public ID and key types, structural validation and explicit in-memory ID issuance. Keep wire payload opaque. | Tests cover duplicate and zero IDs, high-water mark validation and exhaustion, repeated component keys, deterministic canonical ordering and cap boundaries. No codecs, files or ECS changes. |
+| 008B.1 Document model and identity, implemented | Format-independent model, public ID and key types, structural validation and explicit in-memory ID issuance. Payloads remain opaque. | Tests cover duplicate and zero IDs, high-water mark validation and exhaustion, repeated component keys, deterministic canonical ordering and cap boundaries. No codecs, files or ECS changes. |
 | 008B.2 Typed codec registration | Depends on the model. Define a small public registration surface and internal typed register/decode/insert dispatch. Use test payloads and a resolver interface. | Reject duplicate primary keys and Rust types, unknown keys and versions. Verify numeric, ownership, ZST, invalid data and generic typed insertion. No file library, migrations framework, runtime export or full loader. |
 | 008B.3 Staged instantiation | Depends on codecs. Add a public staged instance result and ID resolution. Bind all entities, reconstruct, and validate the result with the application boundary. | Cover forward and cyclic links, optional and invalid references, >8 components, same document into distinct worlds, late failure and active scene isolation. No merge, hierarchy, assets or native sandbox changes. |
 | 008B.4 JSON and document saving | Depends on staging and separate approval of Serde and serde_json. Add the optional JSON adapter, bounded parser and same-directory save path. | Golden sample and deterministic write/read; malformed, duplicate, deep and oversized input; unsupported version; existing file preserved for invalid input and blocked replacement on supported Windows filesystem. No runtime saves, binary format or migrations framework. |
 | 008B.5 Sandbox integration | Depends on JSON and staging. Add a selectable demo with a small authored scene, application-owned resource mapping and reload/reset controls. | Verify headless replacement and failure; native smoke confirms rendering, controls, reload/reset, resource reuse and unchanged existing modes. No editor, general assets or scene merge. |
 
-## Owner approvals
+## Remaining owner approvals
 
-- Confirm scene-local numeric IDs with a persisted high-water mark,
-  one world per instance and staged replacement.
-- Confirm explicit codec opt-in and strict version-1 loading.
-- Approve authored-document saving as the initial saving scope.
-- Confirm JSON v1 as the proposed authored format and the proposed
-  scene-layer dependency boundary. Approve actual library releases
-  and features separately before 008B.4 introduces them.
-- Review the provisional limits before fixing example workloads and
-  the exact sandbox scenario for 008B.5.
+- Review and accept 008B.1 before beginning codec registration.
+- Approve library releases and features before 008B.4 adds the JSON adapter.
+- Review file-level limits and the exact sandbox scenario for 008B.5.

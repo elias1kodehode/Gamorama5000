@@ -7,6 +7,7 @@ mod input;
 #[cfg(feature = "profiling")]
 pub mod profiling;
 mod rendering;
+pub mod scene;
 mod texture;
 mod timing;
 mod transform;

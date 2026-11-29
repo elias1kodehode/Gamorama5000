@@ -277,11 +277,24 @@ World diagnostics derive a storage snapshot on demand, so observation
 adds no work to ordinary query or mutation paths.
 [Production ECS architecture](ECS_ARCHITECTURE.md)
 
-## Future proposals
+## Authored scenes
 
-008A.0 proposes authored scene documents, typed scene codecs and staged
-world replacement. These proposals await owner approval.
-[Scene architecture proposal](SCENE_ARCHITECTURE.md)
+The owner approved scene-local nonzero 32-bit IDs, a persisted
+high-water mark, one world per instance, staged reconstruction and
+explicit activation. Components opt into stable namespaced codecs
+with schema versions separate from the document format version.
+The initial runtime loading policy is strict version 1. Saving
+focuses on the authored document. JSON is the planned authored format
+and serialization dependencies stay separate from the ECS. Library
+releases and features require approval before 008B.4.
+
+008B.1 implements the document model with ordered vectors and fixed
+per-document limits. That enables deterministic edits and export
+ordering without a duplicate index. Codec ownership of the reserved
+`gamorama5000` key namespace will be enforced at registration.
+[Scene architecture](SCENE_ARCHITECTURE.md)
+
+## Future proposals
 
 Future library selections, simulation timing policies, engine subsystem
 designs, and editor integration remain open. [Provisional roadmap](ROADMAP.md)
