@@ -244,8 +244,15 @@ compact. Use a blanket `Component: Any + Send + Sync` bound and private,
 world-local registration IDs. Fallible collection reservations precede
 logical mutation. An exclusive prepared operation commits the private
 allocator change. These guarantees cover supported reservation errors.
-The public world creates identity and registers types. Attach each
-descriptor's typed column factory in 007B.2 with the real storage interface.
+The public world creates identity and registers types.
+
+007B.2 attaches typed column factories and stores canonical sorted vectors
+of component IDs in the hash index. The world seals spawn bundles to tuples
+of arities zero through eight, preflights structural operations, and keeps
+table capacities after contraction. Despawn invalidates identity and
+repairs all live rows before invoking destructors. Pending values remain
+owned by detached scratch if a destructor panics. Structural operations
+drain that scratch before preparing their own changes.
 [Production ECS architecture](ECS_ARCHITECTURE.md)
 
 ## Future proposals

@@ -1,14 +1,6 @@
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-// Identity reservation and release will first be called when tables own rows.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "private allocator operations are staged for 007B.2"
-    )
-)]
 pub(super) mod allocator;
 
 pub(super) type WorldToken = NonZeroU64;
@@ -29,10 +21,23 @@ pub struct Entity {
     local: LocalEntity,
 }
 
+impl Entity {
+    pub(super) fn local(self) -> LocalEntity {
+        self.local
+    }
+
+    pub(super) fn in_same_world(self, local: LocalEntity) -> Self {
+        Self {
+            world: self.world,
+            local,
+        }
+    }
+}
+
 /// Dense table identities can omit the token shared by the entire world.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct LocalEntity {
-    index: u32,
+pub(super) struct LocalEntity {
+    pub(super) index: u32,
     generation: u32,
 }
 

@@ -4,6 +4,9 @@ use std::error::Error;
 use std::fmt;
 use std::mem::{align_of, size_of};
 
+use super::EntityError;
+use super::column::{ErasedColumn, make_column};
+
 /// A game or subsystem type eligible for storage in a world.
 ///
 /// Compatible types implement this trait automatically. A component may own
@@ -43,17 +46,15 @@ impl Error for RegistrationError {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct ComponentId(u32);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) struct ComponentId(pub(super) u32);
 
-// 007B.2 will add a typed column factory to this descriptor and read its
-// metadata when binding columns. Registration currently writes the metadata.
-#[derive(Debug, PartialEq, Eq)]
-struct ComponentDescriptor {
-    type_id: TypeId,
-    name: &'static str,
-    size: usize,
-    alignment: usize,
+pub(super) struct ComponentDescriptor {
+    pub(super) type_id: TypeId,
+    pub(super) name: &'static str,
+    pub(super) size: usize,
+    pub(super) alignment: usize,
+    pub(super) factory: fn() -> Box<dyn ErasedColumn>,
 }
 
 #[derive(Default)]
@@ -67,9 +68,35 @@ impl ComponentRegistry {
         self.register_with::<T>(u32::MAX as usize, 1).map(|_| ())
     }
 
+    pub(super) fn descriptor(&self, id: ComponentId) -> &ComponentDescriptor {
+        &self.descriptors[id.0 as usize]
+    }
+
+    pub(super) fn id(
+        &self,
+        type_id: TypeId,
+        name: &'static str,
+    ) -> Result<ComponentId, EntityError> {
+        self.by_type
+            .get(&type_id)
+            .copied()
+            .ok_or(EntityError::UnregisteredComponent(name))
+    }
+
     #[cfg(test)]
     pub(super) fn registered_count(&self) -> usize {
         self.descriptors.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn assert_invariants(&self) {
+        assert_eq!(self.by_type.len(), self.descriptors.len());
+        for (index, descriptor) in self.descriptors.iter().enumerate() {
+            assert_eq!(
+                self.by_type.get(&descriptor.type_id),
+                Some(&ComponentId(index as u32))
+            );
+        }
     }
 
     // The parameters let tests exercise ID exhaustion and a real reserve error
@@ -100,6 +127,7 @@ impl ComponentRegistry {
             name: type_name::<T>(),
             size: size_of::<T>(),
             alignment: align_of::<T>(),
+            factory: make_column::<T>,
         });
         self.by_type.insert(type_id, id);
         Ok(id)
@@ -159,24 +187,18 @@ mod tests {
         let mut registry = ComponentRegistry::default();
         registry.register::<Owned>().unwrap();
         registry.register::<AlignedZst>().unwrap();
+        let owned = registry.descriptor(ComponentId(0));
+        assert_eq!(owned.type_id, TypeId::of::<Owned>());
+        assert_eq!(owned.name, type_name::<Owned>());
         assert_eq!(
-            registry.descriptors[0],
-            ComponentDescriptor {
-                type_id: TypeId::of::<Owned>(),
-                name: type_name::<Owned>(),
-                size: size_of::<Owned>(),
-                alignment: align_of::<Owned>(),
-            }
+            (owned.size, owned.alignment),
+            (size_of::<Owned>(), align_of::<Owned>())
         );
-        assert_eq!(
-            registry.descriptors[1],
-            ComponentDescriptor {
-                type_id: TypeId::of::<AlignedZst>(),
-                name: type_name::<AlignedZst>(),
-                size: 0,
-                alignment: 32,
-            }
-        );
+        assert!((owned.factory)().as_any().is::<Vec<Owned>>());
+        let marker = registry.descriptor(ComponentId(1));
+        assert_eq!(marker.type_id, TypeId::of::<AlignedZst>());
+        assert_eq!((marker.size, marker.alignment), (0, 32));
+        assert!((marker.factory)().as_any().is::<Vec<AlignedZst>>());
     }
 
     #[test]

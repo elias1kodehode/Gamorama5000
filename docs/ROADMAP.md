@@ -28,17 +28,17 @@ expanded workloads and a controlled Windows runner. Assignment 007A.3B
 completed the controlled comparison. The owner approved archetype storage as
 the starting direction. Assignment 007B.0 defined the approved architecture
 and validated its core storage and borrowing mechanisms with standalone Rust.
-Assignment 007B.1 implements identity and registration. The next storage
-assignment, 007B.2, awaits review of that foundation.
+Assignment 007B.1 implements identity and registration. Assignment 007B.2
+connects dynamic typed columns and archetype migration to the public entity
+lifecycle. Typed queries in 007B.3 await review of that storage foundation.
 [Sparse-set experiment](../experiments/ecs/SPARSE_SET.md) ·
 [Archetype experiment](../experiments/ecs/ARCHETYPE.md) ·
 [Protocol 2](../experiments/ecs/PROTOCOL_V2.md) ·
 [Evaluation plan](../experiments/ecs/EVALUATION_PLAN.md) ·
 [Controlled evaluation results](../experiments/ecs/EVALUATION_RESULTS.md)
 
-The production sequence continues with dynamic columns and migrations,
-then typed queries, deferred commands, and integration with performance
-validation.
+The production sequence continues with typed queries, deferred commands,
+and integration with performance validation.
 [007B.1–007B.5 acceptance criteria](ECS_ARCHITECTURE.md#proposed-implementation-assignments)
 
 Milestones 8 through 13 describe planned work.

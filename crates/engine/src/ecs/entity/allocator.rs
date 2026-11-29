@@ -25,12 +25,27 @@ struct Slot {
     state: SlotState,
 }
 
+/// A failed entity or component operation.
 #[derive(Debug)]
-pub(in crate::ecs) enum EntityError {
+#[non_exhaustive]
+pub enum EntityError {
+    /// The handle came from a different world.
     ForeignWorld,
+    /// The slot index is outside the allocated slots.
     InvalidIndex,
+    /// The slot is vacant, retired or has a different generation.
     StaleOrNotLive,
+    /// The world has exhausted entity slot IDs.
     CapacityExhausted,
+    /// The world has exhausted archetype IDs.
+    ArchetypeCapacityExhausted,
+    /// The table has exhausted its row index range.
+    RowCapacityExhausted,
+    /// The component type must be registered in this world first.
+    UnregisteredComponent(&'static str),
+    /// A bundle includes the same component type more than once.
+    DuplicateComponent(&'static str),
+    /// A collection could not reserve capacity during preparation.
     ReservationFailed(TryReserveError),
 }
 
@@ -43,8 +58,12 @@ impl fmt::Display for EntityError {
                 f.write_str("entity generation is stale or the slot is not live")
             }
             Self::CapacityExhausted => f.write_str("entity slot index capacity exhausted"),
+            Self::ArchetypeCapacityExhausted => f.write_str("archetype index capacity exhausted"),
+            Self::RowCapacityExhausted => f.write_str("archetype row capacity exhausted"),
+            Self::UnregisteredComponent(name) => write!(f, "component is not registered: {name}"),
+            Self::DuplicateComponent(name) => write!(f, "bundle repeats a component type: {name}"),
             Self::ReservationFailed(error) => {
-                write!(f, "could not reserve entity allocator space: {error}")
+                write!(f, "could not reserve ECS storage: {error}")
             }
         }
     }
@@ -161,6 +180,39 @@ impl EntityAllocator {
             _ => Err(EntityError::StaleOrNotLive),
         }
     }
+
+    #[cfg(test)]
+    pub(in crate::ecs) fn assert_live_rows(
+        &self,
+        rows: &std::collections::HashMap<LocalEntity, Location>,
+    ) {
+        let free: std::collections::HashSet<_> = self.free.iter().copied().collect();
+        assert_eq!(free.len(), self.free.len());
+        assert!(
+            free.iter()
+                .all(|&index| (index as usize) < self.slots.len())
+        );
+        assert_eq!(rows.len(), self.live);
+        let mut live = 0;
+        for (index, slot) in self.slots.iter().enumerate() {
+            let index = index as u32;
+            let local = LocalEntity {
+                index,
+                generation: slot.generation,
+            };
+            assert_eq!(free.contains(&index), slot.state == SlotState::Vacant);
+            if let SlotState::Live(location) = slot.state {
+                assert_eq!(rows.get(&local), Some(&location));
+                live += 1;
+            } else {
+                assert!(!rows.contains_key(&local));
+                if slot.state == SlotState::Retired {
+                    assert_eq!(slot.generation, u32::MAX);
+                }
+            }
+        }
+        assert_eq!(live, self.live);
+    }
 }
 
 /// Holds the exclusive allocator borrow from preflight through commit.
@@ -171,30 +223,38 @@ pub(in crate::ecs) struct PreparedAllocation<'a> {
 }
 
 impl PreparedAllocation<'_> {
-    pub(in crate::ecs) fn commit(self, location: Location) -> Entity {
-        let allocator = self.allocator;
+    pub(in crate::ecs) fn local(&self) -> LocalEntity {
         let generation = if self.reuse {
+            self.allocator.slots[self.index as usize].generation
+        } else {
+            0
+        };
+        LocalEntity {
+            index: self.index,
+            generation,
+        }
+    }
+
+    pub(in crate::ecs) fn commit(self, location: Location) -> Entity {
+        let local = self.local();
+        let allocator = self.allocator;
+        if self.reuse {
             let index = allocator.free.pop();
             debug_assert_eq!(index, Some(self.index));
             let slot = &mut allocator.slots[self.index as usize];
             debug_assert_eq!(slot.state, SlotState::Vacant);
             slot.state = SlotState::Live(location);
-            slot.generation
         } else {
             debug_assert!(allocator.slots.len() < allocator.slots.capacity());
             allocator.slots.push(Slot {
                 generation: 0,
                 state: SlotState::Live(location),
             });
-            0
-        };
+        }
         allocator.live += 1;
         Entity {
             world: allocator.world,
-            local: LocalEntity {
-                index: self.index,
-                generation,
-            },
+            local,
         }
     }
 }
@@ -210,6 +270,13 @@ pub(in crate::ecs) struct PreparedRelease<'a> {
 impl PreparedRelease<'_> {
     pub(in crate::ecs) fn location(&self) -> Location {
         self.location
+    }
+
+    pub(in crate::ecs) fn repair_displaced(&mut self, entity: Entity) {
+        debug_assert_ne!(entity.local.index, self.index);
+        self.allocator
+            .set_location(entity, self.location)
+            .expect("preflight validated displaced identity");
     }
 
     pub(in crate::ecs) fn commit(self) {

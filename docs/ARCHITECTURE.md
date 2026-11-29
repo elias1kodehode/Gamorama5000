@@ -322,11 +322,11 @@ independently. [Benchmark methodology](BENCHMARKING.md)
 
 ## Planned systems
 
-The production ECS uses the approved archetype architecture. Assignment
-007B.1 adds opaque world-specific identities, a private generational
-allocator and typed component registration. The ECS remains independent
-of the window, input, timing and renderer. Archetype tables and migration
-belong to 007B.2.
+The production ECS uses the approved archetype architecture. Identity and
+registration from 007B.1 now support sealed tuple spawning, typed point
+access, migration and detached destruction in 007B.2. The ECS remains
+independent of the window, input, timing and renderer. Typed queries belong
+to the next assignment.
 [Production ECS architecture](ECS_ARCHITECTURE.md)
 
 The project plans to build its own rendering engine, entity component system,
