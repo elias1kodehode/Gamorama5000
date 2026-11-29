@@ -208,6 +208,18 @@ binding. Source rectangles, transforms and colors only affect the vertex
 data. Keep the primitive-only path at one draw and measure texture uploads
 separately from per-frame vertex uploads.
 
+## ECS experiment protocol 2
+
+Assignment 007A.3A keeps the existing protocol as the default and adds
+an explicit protocol 2 for new measurements. Each timed sample remains
+one scenario step. The expanded workload recipes run through the shared
+contract and native kernels. Final-state replay and the retention
+diagnostic run outside timed sections. Explicit verification bounds
+control resource use while documenting the comparisons that ran.
+The Windows runner records process affinity before releasing a child
+to run and keeps raw observations for review.
+[ECS comparison protocol 2](../experiments/ecs/PROTOCOL_V2.md)
+
 ## Future proposals
 
 Future library selections, simulation timing policies, engine subsystem

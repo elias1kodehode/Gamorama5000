@@ -24,6 +24,50 @@ pub fn verify<W: World>(config: Config, steps: usize) -> Result<(), String> {
     Ok(())
 }
 
+/// Replays the actual completed step sequence and checks the measured world.
+/// The caller bounds replay before calling this function outside timed regions.
+pub(crate) fn verify_measured_state<W: World>(
+    candidate: &Scenario<W>,
+    warmup: usize,
+    checksums: &[u64],
+) -> Result<(), String> {
+    let config = candidate.config;
+    let mut reference = Scenario::<ReferenceWorld>::new(config)?;
+    for (step, &actual) in checksums.iter().enumerate() {
+        let expected = reference.step()?;
+        config.check_work(expected)?;
+        if expected.checksum != actual {
+            let (phase, index) = if step < warmup {
+                ("warm-up", step + 1)
+            } else {
+                ("measurement", step + 1 - warmup)
+            };
+            return Err(format!(
+                "{phase} step {index} checksum mismatch: expected {}, received {actual}",
+                expected.checksum,
+            ));
+        }
+    }
+    compare(&reference, candidate)?;
+    let invalid = Entity {
+        index: u32::MAX,
+        generation: 0,
+    };
+    for entity in std::iter::once(&invalid)
+        .chain(&candidate.stale)
+        .chain(&candidate.removed)
+    {
+        if candidate.world.is_alive(*entity)
+            || Kind::ALL
+                .into_iter()
+                .any(|kind| candidate.world.get(*entity, kind).is_some())
+        {
+            return Err("measured world accepted an invalid or stale handle".into());
+        }
+    }
+    Ok(())
+}
+
 /// Seeded, bounded spawn, edit, remove and despawn trace against the reference.
 /// This can also be used independently by candidate unit tests.
 pub fn verify_lifecycle<W: World>(seed: u64) -> Result<(), String> {

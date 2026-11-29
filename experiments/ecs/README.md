@@ -1,10 +1,12 @@
 # Gamorama5000 ECS experiment
 
 This package provides the shared contract, seeded workloads, reference
-model, verification, and measurements for assignments 007A.0 through
-007A.3. It is a workspace member with no dependencies. The production
-engine, sandbox, and renderer have no dependency on it.
-[Comparison protocol](PROTOCOL.md)
+model, verification and measurements for the ECS architecture experiment
+and its proposed final evaluation. It is an independent workspace
+member with no dependencies.
+
+[Historical protocol 1](PROTOCOL.md) · [Comparison protocol 2](PROTOCOL_V2.md) ·
+[Proposed final evaluation plan](EVALUATION_PLAN.md)
 
 The CLI selects `reference`, `sparse-set` or `archetype` with
 `--implementation`. The default is `reference`.
@@ -23,10 +25,42 @@ cargo run --release -p gamorama5000-ecs-experiment -- --family particles --entit
 Use a fresh CSV path per invocation. `--help` describes all arguments.
 The default is a quick 1,000-entity movement case. Use 1,000, 10,000,
 100,000 and 1,000,000 as the intended comparison sizes. Increase size
-gradually. A complete correctness check holds two worlds at once and the
-reference reserves space for its full optional component row in every
-slot. Use short iteration limits at larger sizes. The duration limit is
-checked at sample boundaries and the sample cap is 10,000 per repeat.
+gradually and use short iteration limits at larger sizes. A complete
+correctness check holds two worlds at once. The reference reserves space
+for its full optional component row in every slot. The commands above
+use protocol 1 and its 10,000-sample cap. Select `--protocol 2` for
+expanded workloads, bounded final-state verification, optional sample
+exports and up to 100,000 samples per repeat.
+
+Try the Windows runner or inspect its larger preset without launching it.
+
+```powershell
+.\experiments\ecs\run-benchmarks.ps1 -Preset Smoke -IncludeReference
+.\experiments\ecs\run-benchmarks.ps1 -Preset Evaluation -PlanOnly
+```
+
+Use the protocol 2 procedure to set up process affinity, resume a
+session, export raw samples, or provide your own JSON case list.
+[Windows runner](PROTOCOL_V2.md#windows-procedure)
+
+## Protocol 2 CLI examples
+
+The new workload families are `fragmentation`, `structural-batch`,
+`mixed-gameplay`, and the untimed `retention` diagnostic. The
+`random` workload can also rotate pregenerated access lanes. The
+following commands select small fragmentation and retention cases.
+
+```powershell
+$tag = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
+cargo run --release -p gamorama5000-ecs-experiment -- --protocol 2 --implementation sparse-set --family fragmentation --entities 1000 --signatures 32 --active-percent 5 --warmup 3 --iterations 100 --repeats 1 --csv "target/ecs-fragmentation-$tag.csv" --samples-csv "target/ecs-fragmentation-$tag-samples.csv"
+cargo run --release -p gamorama5000-ecs-experiment -- --protocol 2 --implementation archetype --family retention --entities 1000 --churn-percent 10 --csv "target/ecs-retention-$tag.csv"
+```
+
+For controlled comparisons, pair the exact options and executable with
+the other candidate through the runner. The summary records actual
+preflight and replay coverage for each timed repeat. A skipped check
+has a reason in the report.
+[Workload definitions and verification limits](PROTOCOL_V2.md)
 
 ## Entity and component contract
 
@@ -73,7 +107,7 @@ lookup to satisfy the contract. Iteration order is unspecified.
 Use `--component-layouts` on the target build. The setup bundle and
 tagged union have different storage sizes from the individual payloads.
 
-## Workloads
+## Protocol 1 workloads
 
 | CLI family | Sample behavior |
 | --- | --- |
@@ -114,8 +148,8 @@ map back to distinct live IDs. Floating-point components use
 Other values compare exactly. Checksums supplement direct state checks
 and expose read-only work.
 
-A seeded 256-operation lifecycle probe and three full workload steps
-must pass before any timed repeats. Fresh repeats build new worlds,
+Under protocol 1, a seeded 256-operation lifecycle probe and three full
+workload steps must pass before any timed repeats. Fresh repeats build new worlds,
 execute untimed warm-up samples, and then time sample bodies using
 `Instant`. Setup wall time includes recipe generation and initialization.
 The timed samples include only the operations described above, including
@@ -145,7 +179,7 @@ capacity. These values describe the reference's structure, excluding
 the harness tables, allocator rounding and process memory.
 [Memory accounting rules](PROTOCOL.md#memory-accounting)
 
-## Verified reference smoke results
+## Protocol 1 reference smoke results
 
 Release measurements on Windows x86-64 used seed 12345, Rust 1.100.1
 and an Intel Core i9-12900KF with 24 logical CPUs. Each invocation ran
@@ -179,3 +213,24 @@ The reference's capacity estimates apply to the reference's row layout.
 The 1,000,000-entity setting was checked in the parser and the full
 benchmark matrix is deferred to the later evaluation. CSVs and logs
 are in ignored `target/007a0/`.
+
+## Protocol 2 Windows smoke results
+
+Assignment 007A.3A verified 75 sequential launches across the runner
+preset, the two integration conditions and the expanded workloads.
+The 138 timed repeats passed measured-world replay, and 36 retention
+checkpoint rows passed their untimed comparisons. Matched cases
+agreed on logical work and live payload. The controlled series read
+back process mask `0x1` before the gate. Unrestricted children
+inherited `0xFFFFFF`. The logical processor's core type was unavailable.
+
+10k-entity integration still showed run-to-run and tail variation. The
+controlled disordered archetype medians were 6.2–6.4 µs, and one
+step took 8.54 ms. The controlled ordered sparse-set medians spanned
+17.0–26.3 µs. Keep these samples when reviewing the distribution.
+The controls do not identify the cause of variation.
+
+The raw sessions, per-step sample files and metadata are under ignored
+`target/007a3a/`. The proposed plan uses those runs to budget future
+case sizes and verification coverage.
+[Proposed final evaluation plan](EVALUATION_PLAN.md)

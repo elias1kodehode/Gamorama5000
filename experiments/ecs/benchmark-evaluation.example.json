@@ -1,0 +1,29 @@
+{
+  "passes": 2,
+  "cases": [
+    {
+      "name": "integration-ordered-10000",
+      "arguments": [
+        "--family", "integration", "--entities", "10000", "--seed", "12345",
+        "--layout", "ordered", "--warmup", "3", "--iterations", "1000",
+        "--repeats", "2", "--verify-steps", "128"
+      ]
+    },
+    {
+      "name": "integration-disordered-10000",
+      "arguments": [
+        "--family", "integration", "--entities", "10000", "--seed", "12345",
+        "--layout", "disordered", "--warmup", "3", "--iterations", "1000",
+        "--repeats", "2", "--verify-steps", "128"
+      ]
+    },
+    {
+      "name": "particles-ordered-100000",
+      "arguments": [
+        "--family", "particles", "--entities", "100000", "--seed", "54321",
+        "--layout", "ordered", "--churn-percent", "12", "--warmup", "3",
+        "--iterations", "50", "--repeats", "2", "--verify-steps", "16"
+      ]
+    }
+  ]
+}

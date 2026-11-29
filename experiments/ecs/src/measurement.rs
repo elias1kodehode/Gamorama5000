@@ -4,6 +4,10 @@ use std::time::{Duration, Instant};
 
 use crate::{Config, Kind, Memory, Scenario, Work, World, verify};
 
+mod v2;
+
+pub use v2::*;
+
 const MAX_SAMPLES: usize = 10_000;
 const VERIFICATION_STEPS: usize = 3;
 
@@ -32,12 +36,16 @@ impl Default for Settings {
 
 impl Settings {
     pub fn validate(self) -> Result<(), String> {
+        self.validate_with_sample_limit(MAX_SAMPLES)
+    }
+
+    fn validate_with_sample_limit(self, sample_limit: usize) -> Result<(), String> {
         if self.warmup > 1_000 || !(1..=20).contains(&self.repeats) {
             return Err("warm-up must be in 0..=1000 and repeats in 1..=20".into());
         }
         match self.limit {
-            Limit::Iterations(n) if !(1..=MAX_SAMPLES).contains(&n) => {
-                Err("iterations must be in 1..=10000".into())
+            Limit::Iterations(n) if !(1..=sample_limit).contains(&n) => {
+                Err(format!("iterations must be in 1..={sample_limit}"))
             }
             Limit::Duration(t)
                 if !(Duration::from_millis(25)..=Duration::from_secs(30)).contains(&t) =>
@@ -110,6 +118,9 @@ pub struct Report {
 /// measuring any timed repeat.
 pub fn benchmark<W: World>(config: Config, settings: Settings) -> Result<Report, String> {
     config.validate()?;
+    if config.variant() != "legacy" {
+        return Err("this workload variant requires benchmark_v2".into());
+    }
     settings.validate()?;
     verify::<W>(config, VERIFICATION_STEPS)?;
     let mut runs = Vec::with_capacity(settings.repeats);
@@ -266,10 +277,19 @@ impl Report {
         Ok(())
     }
 
-    pub fn write_csv(&self, mut out: impl Write) -> io::Result<()> {
+    pub fn write_csv(&self, out: impl Write) -> io::Result<()> {
+        self.write_csv_with(out, "", |_, _| ("passed", VERIFICATION_STEPS, Vec::new()))
+    }
+
+    fn write_csv_with(
+        &self,
+        mut out: impl Write,
+        extra_columns: &str,
+        mut extra_fields: impl FnMut(usize, &Run) -> (&'static str, usize, Vec<String>),
+    ) -> io::Result<()> {
         writeln!(
             out,
-            "implementation,workload,phase,seed,entities,distribution,layout,access,active_percent,churn_percent,large_payload,build,os,arch,cpu,logical_cpus,correctness,verified_steps,warmup_iterations,limit_kind,limit_value,repeat,repeats,samples,sample_cap_reached,setup_ms,measurement_wall_ms,active_sample_ms,mean_ms,median_ms,p95_ms,p99_ms,min_ms,max_ms,ops_per_second,visited,lookups,hits,writes,inserted,removed,spawned,despawned,checksum,live_entities,live_payload,entity_metadata,sparse_indices,dense_indices,archetype_metadata,component_capacity,free_list,auxiliary,reserved_unused,reserved_bytes,reserved_bytes_per_live_entity"
+            "implementation,workload,phase,seed,entities,distribution,layout,access,active_percent,churn_percent,large_payload,build,os,arch,cpu,logical_cpus,correctness,verified_steps,warmup_iterations,limit_kind,limit_value,repeat,repeats,samples,sample_cap_reached,setup_ms,measurement_wall_ms,active_sample_ms,mean_ms,median_ms,p95_ms,p99_ms,min_ms,max_ms,ops_per_second,visited,lookups,hits,writes,inserted,removed,spawned,despawned,checksum,live_entities,live_payload,entity_metadata,sparse_indices,dense_indices,archetype_metadata,component_capacity,free_list,auxiliary,reserved_unused,reserved_bytes,reserved_bytes_per_live_entity{extra_columns}"
         )?;
         let config = self.config;
         let (limit_kind, limit_value) = match self.settings.limit {
@@ -280,6 +300,7 @@ impl Report {
             let time = run.timing;
             let work = run.work_per_sample;
             let mem = run.memory;
+            let (correctness, verified_steps, extra) = extra_fields(i, run);
             let mut fields = vec![
                 self.implementation.into(),
                 config.family.name().into(),
@@ -297,8 +318,8 @@ impl Report {
                 std::env::consts::ARCH.into(),
                 self.cpu.clone(),
                 available(self.logical_cpus),
-                "passed".into(),
-                VERIFICATION_STEPS.to_string(),
+                correctness.into(),
+                verified_steps.to_string(),
                 self.settings.warmup.to_string(),
                 limit_kind.into(),
                 limit_value.clone(),
@@ -356,6 +377,7 @@ impl Report {
                 "{:.6}",
                 mem.reserved() as f64 / mem.live_entities as f64
             ));
+            fields.extend(extra);
             let row: Vec<_> = fields.iter().map(|field| csv_field(field)).collect();
             writeln!(out, "{}", row.join(","))?;
         }
@@ -453,5 +475,25 @@ mod tests {
         );
         assert!(output.contains(",passed,3,2,iterations,4,"));
         assert_eq!(csv_field("a,\"b\""), "\"a,\"\"b\"\"\"");
+    }
+
+    #[test]
+    fn legacy_benchmark_rejects_v2_workload_variants() {
+        for config in [
+            Config {
+                family: Family::Fragmentation,
+                ..Config::default()
+            },
+            Config {
+                family: Family::Random,
+                trace_lanes: 2,
+                ..Config::default()
+            },
+        ] {
+            assert_eq!(
+                benchmark::<ReferenceWorld>(config, Settings::default()).unwrap_err(),
+                "this workload variant requires benchmark_v2",
+            );
+        }
     }
 }

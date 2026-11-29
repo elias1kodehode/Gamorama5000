@@ -18,7 +18,8 @@ The root Cargo manifest groups these packages in a virtual workspace. The
 sandbox and rendering benchmark depend on the local engine crate. The engine
 owns the direct dependencies on winit, wgpu, and pollster. The ECS experiment
 has no dependencies and no runtime callers in the workspace.
-[ECS comparison protocol](../experiments/ecs/PROTOCOL.md)
+[Historical ECS comparison protocol](../experiments/ecs/PROTOCOL.md) ·
+[ECS comparison protocol 2](../experiments/ecs/PROTOCOL_V2.md)
 
 ## Window and application lifecycle
 
