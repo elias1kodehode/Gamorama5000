@@ -4,6 +4,7 @@
 mod components;
 mod measurement;
 mod reference;
+mod sparse_set;
 mod verify;
 mod workload;
 mod world;
@@ -11,6 +12,7 @@ mod world;
 pub use components::*;
 pub use measurement::*;
 pub use reference::ReferenceWorld;
+pub use sparse_set::SparseSetWorld;
 pub use verify::{verify, verify_lifecycle};
 pub use workload::*;
 pub use world::*;

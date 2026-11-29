@@ -20,6 +20,12 @@ and archetype prototypes, then controlled evaluation. Assignment 007B
 will implement the selected production architecture.
 [Experimental protocol](../experiments/ecs/PROTOCOL.md)
 
+Assignment 007A.0 established the common framework and reference oracle.
+Assignment 007A.1 adds the independent sparse-set candidate and its
+preliminary verification. The independent archetype prototype and
+comparative evaluation remain planned.
+[Sparse-set experiment](../experiments/ecs/SPARSE_SET.md)
+
 Milestones 8 through 13 describe planned work.
 [Windows smoke check](../README.md#manual-windows-smoke-check)
 

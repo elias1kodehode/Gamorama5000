@@ -8,13 +8,15 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use gamorama5000_ecs_experiment::{
-    Access, Config, Family, Layout, Limit, ReferenceWorld, Settings, benchmark,
+    Access, Config, Family, Layout, Limit, ReferenceWorld, Settings, SparseSetWorld, benchmark,
     write_component_layouts,
 };
 
 const HELP: &str = "Gamorama5000 ECS experiment
 
-Reference-only benchmark. Run in release for comparable timings.
+Run in release for comparable timings.
+  --implementation reference|sparse-set
+                          default reference
   --family movement|integration|gameplay|sparse|particles|structural|random|lifecycle|single
   --entities N            1 to 1000000, default 1000
   --seed N                unsigned 64-bit seed, default 12345
@@ -32,8 +34,16 @@ Reference-only benchmark. Run in release for comparable timings.
   -h, --help              print usage
 ";
 
+#[derive(Debug, Default, PartialEq, Eq)]
+enum Implementation {
+    #[default]
+    Reference,
+    SparseSet,
+}
+
 #[derive(Debug, Default)]
 struct Options {
+    implementation: Implementation,
     config: Config,
     settings: Settings,
     csv: Option<PathBuf>,
@@ -58,7 +68,10 @@ fn run() -> Result<(), String> {
         print!("{HELP}");
         return Ok(());
     };
-    let report = benchmark::<ReferenceWorld>(options.config, options.settings)?;
+    let report = match options.implementation {
+        Implementation::Reference => benchmark::<ReferenceWorld>(options.config, options.settings),
+        Implementation::SparseSet => benchmark::<SparseSetWorld>(options.config, options.settings),
+    }?;
     report
         .write_summary(io::stdout().lock())
         .map_err(|error| error.to_string())?;
@@ -95,6 +108,13 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Option<Options>, Stri
                 .map_err(|_| format!("{flag} requires a whole number"))
         };
         match flag.as_str() {
+            "--implementation" => {
+                options.implementation = match text.as_str() {
+                    "reference" => Implementation::Reference,
+                    "sparse-set" => Implementation::SparseSet,
+                    _ => return Err("--implementation requires reference or sparse-set".into()),
+                };
+            }
             "--family" => {
                 options.config.family = Family::ALL
                     .into_iter()
@@ -160,6 +180,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn defaults_to_reference_and_accepts_either_implementation() {
+        assert_eq!(
+            parse([]).unwrap().unwrap().implementation,
+            Implementation::Reference
+        );
+        for (argument, expected) in [
+            ("reference", Implementation::Reference),
+            ("sparse-set", Implementation::SparseSet),
+        ] {
+            let options = parse(["--implementation", argument].map(str::to_owned))
+                .unwrap()
+                .unwrap();
+            assert_eq!(options.implementation, expected);
+        }
+    }
+
+    #[test]
     fn parses_explicit_seed_family_layout_and_high_scale() {
         let options = parse(
             [
@@ -212,6 +249,14 @@ mod tests {
             &["--payload", "large"],
             &["--active-percent", "0"],
             &["--churn-percent", "101"],
+            &["--implementation", "archetype"],
+            &["--implementation"],
+            &[
+                "--implementation",
+                "reference",
+                "--implementation",
+                "sparse-set",
+            ],
         ] {
             assert!(
                 parse(args.iter().map(|arg| (*arg).to_owned())).is_err(),
