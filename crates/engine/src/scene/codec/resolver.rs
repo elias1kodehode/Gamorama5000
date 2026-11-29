@@ -23,10 +23,6 @@ pub struct EntityResolver<'a> {
 }
 
 impl<'a> EntityResolver<'a> {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "008B.3 supplies the staged lookup")
-    )]
     pub(in crate::scene) fn new(lookup: &'a dyn Fn(SceneEntityId) -> Option<Entity>) -> Self {
         Self { lookup }
     }

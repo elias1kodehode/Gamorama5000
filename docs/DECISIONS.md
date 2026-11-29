@@ -286,7 +286,7 @@ with schema versions separate from the document format version.
 The initial runtime loading policy is strict version 1. Saving
 focuses on the authored document. JSON is the planned authored format
 and serialization dependencies stay separate from the ECS. Library
-releases and features require approval before 008B.4.
+releases, features and licensing require approval before 008B.4.
 
 008B.1 implements the document model with ordered vectors and fixed
 per-document limits. That enables deterministic edits and export
@@ -298,6 +298,16 @@ The registry rejects the reserved `gamorama5000` namespace for
 application registrations, preflights exact schema versions and
 inserts through the public typed World API. Authored-document saving
 keeps runtime encoders outside this registry's initial scope.
+
+008B.3 implements staged instantiation into a fresh World. A sorted
+binding vector follows canonical document order, keeps storage
+proportional to authored entity count and supports binary-search
+reference resolution. All empty entities are spawned before the
+first decode, enabling cyclic references without recursive loading.
+The loader reuses typed insertion and phase-specific errors. Returned
+construction failures discard staging, and applications choose when to
+activate the completed instance. Typed insertion retains intermediate
+archetypes, as observed in the headless release fixtures.
 [Scene architecture](SCENE_ARCHITECTURE.md)
 
 ## Future proposals

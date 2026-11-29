@@ -53,8 +53,10 @@ Assignment 008A.0 established the scene architecture and tested codec
 feasibility. The owner approved the direction for 008B.1, which implements
 the format-independent document model, persistent IDs and structural editing.
 Assignment 008B.2 adds typed codec registration, schema validation and
-the reconstruction boundary. Staged scene instantiation follows after
-owner review. File serialization remains planned.
+the reconstruction boundary. Assignment 008B.3 implements format-independent
+staged instantiation and authored binding lookup. JSON and authored file
+I/O remain planned for 008B.4, pending review and dependency approval.
+Sandbox scene integration is planned for 008B.5.
 [Scene architecture](SCENE_ARCHITECTURE.md)
 
 Milestones 9 through 13 describe planned work.

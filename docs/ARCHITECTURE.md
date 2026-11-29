@@ -354,15 +354,23 @@ scheduling and scene management remain separate future systems. The demo
 reports simulation, flush and drawing submission as CPU phases, alongside
 the engine's optional CPU redraw measurements. [Production baseline](ECS_BASELINE.md)
 
-## Authored scene documents
+## Authored scenes and runtime instances
 
-The `scene` module manages authored records without a live ECS world.
-It enforces scene-local IDs, a persistent last-issued ID, stable keys,
+The `scene` module separates authored documents from runtime instances.
+Documents enforce scene-local IDs, a persistent last-issued ID, stable keys,
 nonzero schema versions and collection limits. Checked documents keep
 records in canonical order. The application owns opaque payloads through
 the document. Typed scene codecs validate supported schemas and provide
-the ECS reconstruction boundary. Staged instantiation and file I/O are
-later assignments. [Scene architecture](SCENE_ARCHITECTURE.md)
+the ECS reconstruction boundary.
+
+`instantiate` preflights every schema, creates a fresh World, reserves
+bindings and registers component types. It creates all runtime entities
+before decoding and inserting components, so references can resolve
+forward, backward, cyclically or to empty authored rows. The completed
+`SceneInstance` owns the World and a sorted forward mapping. Public
+lookup confirms that the original handle remains live. The application
+validates its resources and controls activation and reset. File I/O and
+sandbox scene integration remain planned. [Scene architecture](SCENE_ARCHITECTURE.md)
 
 ## Planned systems
 

@@ -30,6 +30,7 @@ mod codec;
 mod document;
 mod error;
 mod identity;
+mod instance;
 
 pub use codec::{
     CodecRegistrationError, DecodeError, EntityResolver, MissingEntityReference, SceneCodecError,
@@ -38,3 +39,4 @@ pub use codec::{
 pub use document::{ComponentRecord, SceneDocument, SceneEntity, SceneLimits};
 pub use error::{SceneError, SceneLimit};
 pub use identity::{ComponentKey, ComponentKeyError, InvalidSceneEntityId, SceneEntityId};
+pub use instance::{SceneInstance, SceneInstantiationError, instantiate};

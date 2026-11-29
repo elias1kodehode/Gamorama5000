@@ -1,10 +1,10 @@
 # Scene architecture
 
 The owner approved the overall scene architecture for 008B.1.
-The format-independent document model, structural editing and typed
-component codecs are implemented. Scene instantiation and file APIs
-remain planned. JSON library releases and features require separate
-approval in 008B.4.
+The format-independent document model, structural editing, typed
+component codecs and staged instantiation are implemented. File APIs
+remain planned. The JSON library releases, features and licensing
+require separate approval in 008B.4.
 
 ## Requirements and terms
 
@@ -16,8 +16,8 @@ runtime identity.
 
 | Concept | Responsibility and lifetime |
 | --- | --- |
-| Scene document | Authored entity IDs, component records and schema versions. A document can be edited, saved and instantiated repeatedly. |
-| Scene instance | One runtime world and the bindings from authored IDs to its live entities. An instance can be staged, activated, reset or dropped. |
+| Scene document | Authored entity IDs, component records and schema versions. A document can be edited and instantiated repeatedly. A future file adapter will save it. |
+| Scene instance | One runtime world and its original authored bindings. The application may activate it, rebuild it from the document or drop it. |
 | ECS World | Owns runtime entities and typed storage. A game can use it without a scene or a file format. |
 | Application resources | Cameras, window state, resource catalogs, renderer handles and services. The application controls their lifetime. |
 | Runtime-only state | Generated entities, temporary timers, caches and other state created during play. Ordinary ECS components can hold this data. |
@@ -39,18 +39,17 @@ physics, scheduling and editor features have separate scopes.
 
 ## Module boundaries
 
-| Proposed area | Responsibility |
+| Area | Responsibility |
 | --- | --- |
 | `scene::document` | Standard-library envelope, scene-local entity IDs, component keys and structural validation. An opaque payload parameter lets the first assignments test typed fixtures before choosing a file library. |
 | `scene::codec` | App-controlled registry of primary component keys, versions and typed reconstruction adapters. Codec errors carry entity and component context. |
-| `scene::instance` | Staging, scoped entity resolution, final validation and the instance returned to the application. |
-| `scene::json` | JSON adapter, bounded input, deterministic output and file replacement after approval. |
+| `scene::instance` | Staged reconstruction, scoped ID resolution and ownership of the reconstructed World and bindings. |
+| `scene::json` (planned) | JSON adapter, bounded input, deterministic output and file replacement after approval. |
 | Application | Registers game codecs, selects the document, resolves resources, swaps the active instance and drives simulation and drawing. |
 
-A first implementation can keep these responsibilities together in a
-small module with private submodules. Expose a public type or extension
-point when it has a caller. The loader uses the public ECS API. The ECS
-continues to compile independently of file format support.
+Private scene submodules implement these responsibilities. The loader
+uses the public ECS API, and application resource validation happens
+after instantiation. The ECS has no scene or file format dependency.
 
 ### Implemented document model
 
@@ -66,7 +65,7 @@ payload without changing the record's key or version.
 The document supports format version 1. Component schema versions
 must be nonzero. The model checks structural validity, including the
 counter, uniqueness and collection limits. Codecs and reconstruction
-will check payload meanings, reference targets and supported schema
+check payload meanings, reference targets and supported schema
 versions. Deleting an entity can therefore leave an opaque reference
 that will fail instantiation.
 
@@ -93,7 +92,7 @@ limits belong to the later I/O and codec layers.
 
 ```mermaid
 flowchart LR
-    Disk["Authored scene file"] --> Doc["Parsed and validated scene document"]
+    Disk["Future authored scene file"] -.-> Doc["Validated scene document"]
     Doc --> Stage["Staged scene instance"]
     Codecs["Application component codecs"] --> Stage
     Stage --> World["World with reconstructed components"]
@@ -123,17 +122,13 @@ Copying across documents needs a future explicit remapping operation.
 | UUID-style entity ID | Typically 16 bytes in memory and longer in text. Good for independently authored merges and globally scoped references. Generation, collision policy and deterministic fixture setup carry extra work. |
 | User-selected string or path | Readable by default and easy to hand-author. Name changes, namespace collisions and copy semantics make names awkward as durable identity. Keep human labels separate. |
 
-Store the forward mapping in the scene instance. The IDs belong to the
-document and its instantiation rather than every ECS entity. A mandatory
-ID component would make IDs queryable but would affect archetype
-membership, duplicate identity rules between scenes and runtime-only
-spawn APIs. A sidecar mapping keeps those concerns at the scene boundary.
-Initial bindings come from staged authored rows. Lookups check
-`World::is_alive`. If the application despawns a bound entity or
-replaces its world outside the scene boundary, the old binding cannot
-resolve to a reused slot or to an entity in a new world. Runtime spawns
-remain unbound. A reverse map for a future export can be built from
-live bindings at that export boundary.
+The scene instance stores a private sorted vector of
+`(SceneEntityId, Entity)` pairs outside the ECS. This keeps identity
+metadata out of archetype signatures and leaves runtime-only ECS
+operations independent of scenes. Initial bindings come from the
+staged authored rows. Public lookup checks `World::is_alive` before
+returning a handle. Any reverse index for export belongs to that
+future feature.
 
 ```mermaid
 flowchart LR
@@ -348,104 +343,115 @@ A 3D game could choose its own struct and coordinate conventions.
 
 ## Loading, ownership and activation
 
-The internal 008B.3 boundary is ready for a loader. Call
-`validate_document` before creating a fresh World, then
-`register_components` on that World. It registers the configured
-codec types in key order. A registration error can leave earlier
-types registered in staging, which the caller discards. Bind all
-authored IDs to spawned handles and construct the resolver before
-dispatching individual records with `reconstruct_component` in
-document order. A decoder receives the completed bindings through
-the resolver and its staged target must lack that component.
-Keep the active scene outside this work.
+`instantiate(&document, &codecs)` constructs a format-independent
+`SceneInstance`. The instance owns its reconstructed components
+through one runtime `World` and owns its forward bindings separately.
+The source document and registry are shared during construction and can
+be dropped afterward. The instance has no payload type parameter, and
+the payload may borrow local data. Decoders produce typed components
+that satisfy the existing ECS ownership bounds. Components do not need
+to implement `Clone`.
 
-Start with one scene instance per world. Applications may own several
-independent instances, including an editor's authored preview and a
-play-mode world. Two instances can use the same document without
-sharing runtime handles. Merging several documents into one world
-would need instance namespaces, remapping, unloading rules and
-stronger error recovery around an already-live world.
+1. Preflight the checked document's schemas using `validate_document`.
+   Unknown keys and unsupported versions fail before creating a World
+   or calling a decoder. Document construction and editing already
+   enforce structural invariants.
+2. Create a fresh `World` with `World::try_new`, fallibly reserve space
+   for every authored binding, and register codec types in key order.
+3. Spawn an empty runtime entity for every authored row in ascending
+   ID order, including rows with zero components. Append the binding
+   for each row.
+4. Decode and insert each component through the existing typed codec
+   boundary in canonical entity and key order. The resolver borrows the
+   completed bindings while the loader mutably borrows the separate World.
+   All handles are initially live and same-world. Insertion preserves
+   those handles, so construction-time lookup only searches the bindings.
+5. Return the instance once every component has been reconstructed. The
+   application decides whether and when to activate it.
 
-1. Read within limits and parse the envelope. Validate document
-   version, IDs, high-water mark, known codec keys, supported component
-   versions, collection budgets and duplicates.
-2. Allocate a fresh staging `World`, register codec types, and create
-   empty entities. Build the ID-to-handle map.
-3. Decode each entry and use typed insert on the staged world. Decode
-   references against the complete map. Errors drop the staging instance.
-4. Validate the complete staged world and resolve any required
-   application resource keys against the application's available resources.
-5. Return the completed instance. At a safe boundary after queries and
-   pending app commands, the application replaces the active instance.
+For `n` authored entities, binding construction takes `O(n)` time and
+`O(n)` storage independently of the highest issued ID. Binary search takes
+`O(log n)` per reference. With `c` records, `k` registered codecs and `r`
+resolver calls, the loader's document and registry traversals, key
+lookups and binding work take `O(n + k + c log(k + 1) + r log(n + 1))`
+excluding callback and ECS costs. The World owns its own allocation,
+registration and migration costs. Each application-defined decoder can
+do additional work.
 
-```mermaid
-flowchart TD
-    Active["Current active scene"]
-    Request["Load or reset request"] --> Parse["Parse and validate document"]
-    Parse --> Stage["Construct and validate a staging world"]
-    Parse -->|Recoverable error| Report["Report context and leave active instance in place"]
-    Stage -->|Recoverable error| Report
-    Stage -->|Ok| Swap["Swap active instance at app boundary"]
-    Active -. stays available .-> Swap
-    Swap --> Drop["Drop old instance and invalidate old handles"]
-```
+### API and activation
 
-Staging favors simple construction and complete reference resolution.
-An entity with several components migrates through intermediate
-archetypes, which can add CPU work and leave retained empty tables
-in the published world. Direct final-archetype construction could
-reduce that cost but would need entity reservation or another approach
-to late binding and a new typed or erased initialization boundary.
-Measure representative load and storage after implementing the simple
-path. Retain the current ECS lifecycle guarantees.
+`world()` and `world_mut()` borrow the World for ordinary ECS operations.
+`resolve(id)` returns the original runtime handle only while the World
+validates its token, slot and generation. Slot reuse and foreign World
+replacement leave the old binding invalid. `binding_count()` includes
+every authored binding created at instantiation, even after despawning
+its entity. Runtime-only spawns have no binding. An in-memory example
+with two components, a forward reference and a runtime mutation is
+compiled with the `instantiate` API documentation.
 
-On a recoverable parse, validation, codec, allocation or resource
-binding error, leave the active instance unchanged. Codec reconstruction
-should avoid mutating global application state. External side effects
-and destructor panics are outside this staging guarantee. After a
-successful swap, teardown of the old world may call user destructors.
-A panic during teardown cannot undo publication. Errors from allocations
-that the standard library exposes as fallible should be contextualized.
-Ordinary infallible allocations, parser allocations and destructor
-panics can terminate the operation or process.
-
-Replacing or resetting a scene creates a new world and fresh runtime
-handles. A handle from the old world fails validation against the
-new one. Clear or rebind cached entity handles and queued commands
-as part of the system boundary. Reset instantiates the retained
-authored document. Unload drops the instance after the application
-finishes its borrows and clears instance-specific state. Retain or
-drop application resources according to their own ownership. In
-particular the existing renderer owns textures. A texture handle
-belongs to its renderer instance and cannot be saved as authored data.
-
-### Scene instantiation sketch, unimplemented
+Use the same retained document to reset. The application constructs a
+candidate, checks game rules and resources, replaces the active instance
+at a safe boundary, drops the old instance, and clears or rebinds cached
+runtime handles and queued commands. The following application-side
+fragment assumes resource validation borrows `app.resources` and uses the
+application's error type.
 
 ```rust
-// Payload is the document adapter's wire value. v1 JSON is a future adapter.
-let mut codecs = SceneCodecs::<Payload>::new();
-codecs.register::<Target>(ComponentKey::new("demo.enemy_target")?, 1, |payload, ids| {
-    let authored = parse_target_field(payload)?;
-    Ok(Target(ids.require(authored)?))
-})?;
-
-let document: SceneDocument<Payload> = read_json(path, limits)?;
-let staged: SceneInstance = instantiate(&document, &codecs, limits)?;
-validate_game_resources(&staged, &app.resources)?;
-let old = std::mem::replace(&mut app.active_scene, staged);
+let candidate = instantiate(&document, &codecs)?;
+validate_game_resources(&candidate, &app.resources)?;
+let old = std::mem::replace(&mut app.active_scene, candidate);
 drop(old);
-
-write_json(save_path, &document, limits)?;
+// Clear or rebind cached runtime handles and queued commands here.
 ```
 
-The sketch omits error declarations and app-specific code. Keep
-`World` and scene bindings behind the instance boundary. Provide
-read access and a narrow mutable World borrow or an explicit
-`into_parts` handoff when the sandbox needs it. Mutable application
-activity goes through normal World APIs. An instance resolves IDs
-against its present world, checking liveness before returning a handle.
+Each instance has a distinct World and runtime handles, even when two
+instances use the same document. Use authored IDs for persistence and
+keep runtime handles within their owning World. Application resources
+retain their own lifetimes. For example, a texture handle belongs to its
+renderer and an authored scene can refer to a stable asset key instead.
 
-## Saving and error policy
+### Recoverable errors and isolation
+
+`SceneInstantiationError` distinguishes schema preflight, World creation,
+binding reservation, component type registration, empty entity spawning
+and component reconstruction. It retains the typed cause through
+`Error::source`. Spawn errors include the authored ID. Codec errors
+retain the key and version and include the authored ID for individual
+records. A missing-reference cause also contains the target ID.
+
+On a recoverable error, locally staged data drops and no instance is
+returned. The loader has no active World to mutate. This guarantee covers
+returned errors from the staging operations. It excludes decoder or
+destructor panics, infallible allocation failure, and external effects
+of application callbacks or payload interior mutability. A destructor
+panic while dropping the old World after activation cannot undo the swap.
+
+### Observed intermediate archetypes
+
+Incremental typed insertions move entities through intermediate archetypes.
+The 008B.3 headless release observation on Windows used a common signature
+of two `u32` components and a marker, and a mixed fixture with position
+on every entity, health on every second and the marker on every third.
+Setup, checks and drop were outside the timed span. Each row summarizes
+three constructions after warm-up. All authored records were checked in
+the resulting World.
+
+| Fixture | Entities | Components | Populated / empty | Live inline bytes | Reserved ECS bytes | Observed ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Common | 1,000 | 3,000 | 1 / 3 | 8,000 | 41,856 | 0.398–0.424 |
+| Mixed | 1,000 | 1,833 | 4 / 4 | 6,000 | 47,584 | 0.235–0.238 |
+| Common | 10,000 | 30,000 | 1 / 3 | 80,000 | 656,256 | 4.034–4.123 |
+| Mixed | 10,000 | 18,333 | 4 / 4 | 60,000 | 566,752 | 2.503–3.265 |
+
+Empty counts include the initial empty-world archetype. Reserved ECS
+bytes are capacity-derived estimates that exclude the scene binding
+vector, heap allocations owned by components and other costs listed in
+`WorldDiagnostics`. These are bounded observations. Raw output and the
+exact command are in `evidence/008b3/stage-C-release-observations.txt`.
+Direct final-archetype construction would need a new initialization and
+identity binding design and remains future work.
+
+## Planned saving and file error policy
 
 Save the authored document first. The file writer validates envelope
 shape and configured limits before replacing the destination. Typed
@@ -564,12 +570,12 @@ rustc --edition 2024 --test -D warnings --extern "gamorama5000_engine=$engine" @
 | --- | --- | --- |
 | 008B.1 Document model and identity, implemented | Format-independent model, public ID and key types, structural validation and explicit in-memory ID issuance. Payloads remain opaque. | Tests cover duplicate and zero IDs, high-water mark validation and exhaustion, repeated component keys, deterministic canonical ordering and cap boundaries. No codecs, files or ECS changes. |
 | 008B.2 Typed codec registration, implemented | Public registration and schema inspection, read-only resolver and internal typed registration/decoding/insertion. | Tests reject duplicate primary keys and Rust types, unknown keys and versions. They verify owning and marker components, absent or dangling references, typed insertion and conflict preservation. |
-| 008B.3 Staged instantiation | Depends on codecs. Add a public staged instance result and ID resolution. Bind all entities, reconstruct, and validate the result with the application boundary. | Cover forward and cyclic links, optional and invalid references, >8 components, same document into distinct worlds, late failure and active scene isolation. No merge, hierarchy, assets or native sandbox changes. |
+| 008B.3 Staged instantiation, implemented | Create a fresh instance after schema preflight. Bind all entities, reconstruct with typed codecs, then return the complete instance to the application. | Tests cover sparse IDs, forward and cyclic links, optional and invalid references, ten component types, independent worlds, stale bindings and failure isolation. |
 | 008B.4 JSON and document saving | Depends on staging and separate approval of Serde and serde_json. Add the optional JSON adapter, bounded parser and same-directory save path. | Golden sample and deterministic write/read; malformed, duplicate, deep and oversized input; unsupported version; existing file preserved for invalid input and blocked replacement on supported Windows filesystem. No runtime saves, binary format or migrations framework. |
 | 008B.5 Sandbox integration | Depends on JSON and staging. Add a selectable demo with a small authored scene, application-owned resource mapping and reload/reset controls. | Verify headless replacement and failure; native smoke confirms rendering, controls, reload/reset, resource reuse and unchanged existing modes. No editor, general assets or scene merge. |
 
 ## Remaining owner approvals
 
-- Review and accept 008B.2 before beginning staged instantiation.
-- Approve library releases and features before 008B.4 adds the JSON adapter.
+- Review and accept 008B.3 before beginning file integration.
+- Approve library releases, features and licensing before 008B.4 adds the JSON adapter.
 - Review file-level limits and the exact sandbox scenario for 008B.5.

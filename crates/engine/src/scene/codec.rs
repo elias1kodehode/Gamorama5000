@@ -193,10 +193,6 @@ impl<P> SceneCodecs<P> {
         Ok(())
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "008B.3 registers types into its staging World")
-    )]
     pub(super) fn register_components(&self, world: &mut World) -> Result<(), SceneCodecError> {
         for codec in &self.codecs {
             (codec.register)(world).map_err(|error| SceneCodecError {
@@ -212,10 +208,6 @@ impl<P> SceneCodecs<P> {
     /// Reconstruct one component on a newly staged entity. Its world must
     /// already have the codec types registered, and its target must lack
     /// the component. Decode, check the target, then move the value into it.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "008B.3 dispatches each staged record")
-    )]
     pub(super) fn reconstruct_component(
         &self,
         world: &mut World,
