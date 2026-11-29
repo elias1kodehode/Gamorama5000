@@ -83,7 +83,7 @@ marked `unavailable`. Use a distinct path for each run you want to compare.
 
 These are observed results on Windows 26H2 build 26300.9974, an Intel Core i9-12900KF with 24 logical processors reported to the process, and Rust 1.100.1. The native runs used an NVIDIA GeForce RTX 5070 through Vulkan and Fifo presentation. Both logical and physical viewport dimensions were 1280 × 720 at scale factor 1. The benchmark ran from the dirty working tree over engine version 0.1.0 and base revision `0a0a197f819318c84d5fe42c6531d66a97171362`. RAM capacity was not obtained from the restricted system query.
 
-All cases used seed 12345. The CPU cases were static with 0.15 s requested warm-up and 0.35 s requested measurement. The native cases used 0.6 s warm-up and 2 s measurement and were static except where marked moving. The suites ran sequentially. Local CSV summaries and console logs are under `target/benchmark-006c/`, which Git ignores.
+All cases used seed 12345. The CPU cases were static with 0.15 s requested warm-up and 0.35 s requested measurement. The native cases used 0.6 s warm-up and 2 s measurement and were static except where marked moving. The suites ran sequentially. Local CSV summaries and console logs are under `evidence/benchmark-006c/`, which Git ignores.
 
 ### Workload controls
 
@@ -183,7 +183,7 @@ End-to-end observed intervals in milliseconds. Each distribution skips its first
 
 The project owner independently measured this baseline on committed revision
 `64f6994ca5fbb79fab707c275d3529910752d3cb`. The working tree was clean. The
-original CSV is preserved locally at `target/baseline-rings-10000.csv`.
+original CSV is preserved locally at `evidence/legacy-target-root/baseline-rings-10000.csv`.
 
 ### Original command
 
@@ -278,8 +278,8 @@ the local `AGENTS.md` continuity update, and production source matched HEAD.
 All three repetitions used the reference workload, release build, and timing
 settings. Each iteration submitted 10,000 commands, generated 1,330,878
 vertices and 443,626 triangles, and serialized 31,941,072 bytes. The individual
-CSV files are `target/006c1/A-cpu-rings-medium-10000-rep1.csv` through
-`target/006c1/A-cpu-rings-medium-10000-rep3.csv`.
+CSV files are `evidence/006c1/A-cpu-rings-medium-10000-rep1.csv` through
+`evidence/006c1/A-cpu-rings-medium-10000-rep3.csv`.
 
 | Run | Samples | Actual measurement s | Iterations/s | Submit mean ms | Geometry mean ms | Serialize mean ms | Combined mean ms | Combined median ms | Combined p95 ms | Combined p99 ms | Combined max ms |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -310,7 +310,7 @@ Times below are milliseconds unless specified. Percentiles come from the
 benchmark's existing nearest-rank p95 and p99 method and median from the
 middle observation or the mean of the middle two. Each row of sample
 statistics represents one run. Summaries across repeated runs average their
-means with equal weights. Raw CSVs and console logs are under `target/006c1/`.
+means with equal weights. Raw CSVs and console logs are under `evidence/006c1/`.
 
 ### Serialization candidates
 
@@ -529,7 +529,7 @@ keys, resize, minimize, restore and close. The native comparison uses matching
 1280 × 720 and 1120 × 625 client sizes. All visible scene pixels matched after
 excluding the two 8 × 8 rounded desktop corners. The full captures differed
 by 33 corner pixels at each size. Local captures, pixel counts and executable
-logs are under `target/006c1/`.
+logs are under `evidence/006c1/`.
 
 ## Assignment 006D transformation measurements
 
@@ -542,7 +542,7 @@ i9-12900KF. Primary runs used 10,000 medium rings, seed 12345, static
 motion, a logical 1280 × 720 viewport, 2 s warm-up and 5 s measurement.
 The mixed, rectangle and medium-circle cases used the same count, seed and
 viewport with 1 s warm-up and 3 s measurement. Mixed used the small radius
-range. Raw CSVs, logs and saved binaries are under `target/006d/`.
+range. Raw CSVs, logs and saved binaries are under `evidence/006d/`.
 
 The project owner's earlier optimized medium-ring result was 4.877830 ms
 combined mean, 2.283020 ms geometry, 2.517919 ms serialization, 5.379800 ms
@@ -636,7 +636,7 @@ The viewport was 1280 × 720, motion static and seed 12345 for all cases.
 The primary workload used 10,000 medium rings with 2 s warm-up and 5 s
 measurement. Rectangles, mixed and medium circles used 10,000 primitives
 with 1 s warm-up and 3 s measurement. Mixed used the small radius range.
-The CSVs and tool output are under ignored `target/006e/`.
+The CSVs and tool output are under ignored `evidence/006e/`.
 
 Times are milliseconds. Combined covers command submission, geometry,
 and serialization. Work counts match for every untextured comparison.
@@ -716,7 +716,7 @@ presentations and recorded three interruptions and 31 nondrawable updates.
 It stopped as planned and was classified as invalid for a controlled timing
 comparison. It still reported exactly one immutable upload at startup and
 one cumulative at redraw. Those measurements are in
-`target/006e/native-interrupted-regions.csv`.
+`evidence/006e/native-interrupted-regions.csv`.
 
 Native CSV fields for total vertices, draw calls, and uploaded bytes retain
 their prior meaning. Vertex totals and bytes include both streams when

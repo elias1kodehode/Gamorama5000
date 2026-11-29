@@ -34,7 +34,7 @@ $rustArgs = @('--edition','2024','-C','opt-level=3','-D','warnings',
     '--extern',"gamorama5000_engine=$engine",
     '--extern',"gamorama5000_ecs_experiment=$prototype") + $search
 $original = 'sandbox/tools/ecs_comparison.rs'
-$local = 'target/007b5/adapter-pair-diagnostic.rs'
+$local = 'evidence/007b5/adapter-pair-diagnostic.rs'
 $harness = 'investigations/ecs-codegen/main.rs'
 
 rustc @rustArgs --crate-name ecs_comparison --emit "link=$out/paired-original.exe,asm=$out/paired-original.s" $original
@@ -136,7 +136,7 @@ memory sequence in the exact paired build.
 
 Assembly is in AT&T order, with source operands first. The excerpts
 come from the timed step bodies, reached from the warm-up and
-measurement loops. The full files retain labels, column binding
+measurement loops. The original full files are in `evidence/007b6/`. They retain labels, column binding
 and surrounding control flow.
 
 The slow paired original, `.LBB1_41` in `paired-original.s`, contains

@@ -22,6 +22,15 @@
 
 ## Assignment continuity and interruption recovery
 
+- Use `target/` for disposable builds and temporary execution artifacts.
+- Preserve durable assignment and research evidence under
+  `evidence/<assignment-id>/`, including raw measurements, assembly,
+  recovery records, validation logs and archived reviews.
+- Keep production code, investigation source, reproducible scripts and
+  important research conclusions version-controlled in their usual locations.
+  Raw archives are ignored and must not be force-added.
+  See [research evidence](docs/EVIDENCE.md).
+
 For substantial assignments, maintain an incremental progress record in `REVIEW.md` throughout implementation rather than creating it only at the end.
 
 Record:

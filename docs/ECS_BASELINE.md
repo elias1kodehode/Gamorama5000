@@ -115,7 +115,7 @@ payload drops on contraction while reserved row storage persists.
 | Churn | 10,000 | 10,000 | 1 / 1 | 280,000 | 917,504 | 112 | 1,508,828 |
 | Contraction | 1,000 | 10,000 | 1 / 1 | 28,000 | 917,504 | 112 | 1,508,828 |
 
-Raw production timings and snapshots are in `target/007b5/production.txt`.
+Raw production timings and snapshots are in `evidence/007b5/production.txt`.
 The ZST marker adds no inline bytes. Reserved totals exclude allocator
 bookkeeping, map buckets, component-owned heap allocations and graphics
 resources. [Diagnostics semantics](ECS_ARCHITECTURE.md#capacity-diagnostics-and-extension)
@@ -170,7 +170,7 @@ Movement retained similar traversal throughput for these cases.
 Integration had a repeatable slowdown in the paired build. Its
 generated loop stored both velocity coordinates separately, then issued
 a combined velocity load before updating position. A diagnostic-only
-callback in `target/007b5/adapter-pair-diagnostic.rs` kept both results
+callback in `evidence/007b5/adapter-pair-diagnostic.rs` kept both results
 in locals through the position update and then stored velocity. The
 same checked kernel took about 0.39 ns per row in that run with matching
 values. Separately, the sandbox observer's four-column case measured
@@ -181,7 +181,7 @@ the exact hardware cause remains unverified. A focused code-generation
 study with representative application callbacks would be more useful
 than a storage redesign based on this one result. The engine query and
 prototype remain as they were. Raw variants and assembly are preserved
-under `target/007b5/`.
+under `evidence/007b5/`.
 
 ## Windows native evidence
 

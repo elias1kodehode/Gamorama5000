@@ -23,7 +23,7 @@ rustc --edition=2024 -O -D warnings $src -o "$out/feasibility.exe"
 
 Use the corresponding executable path on another platform. The proof does
 not need a window or GPU. The original output and check logs are preserved
-locally under ignored `target/007b0/`.
+locally under ignored `evidence/007b0/`.
 
 ## Verified behavior
 
@@ -45,7 +45,7 @@ tests.
 
 These intentionally rejected snippets were compiled separately with
 `rustc --edition=2024 --crate-type=lib --emit=metadata`. The host recorded the
-diagnostics under `target/007b0/`. For reproduction, put each snippet in its
+diagnostics under `evidence/007b0/`. For reproduction, put each snippet in its
 own `.rs` file in that directory and pass an output path via `-o`.
 
 Two ordinary dynamic index expressions cannot establish disjoint mutable

@@ -134,7 +134,7 @@ with an Intel Core i9-12900KF, 24 reported logical CPUs, and the active
 High performance power plan. Seed 12345 applied to every case. Runs
 were sequential. The usual OS scheduling and power configuration were
 left in place. Toolchain and machine details, unfiltered CSVs and
-console logs are under ignored `target/007a2/`.
+console logs are under ignored `evidence/007a2/`.
 
 The shared lifecycle trace and three full logical verification steps
 passed before every run. Every timed sample passed the original

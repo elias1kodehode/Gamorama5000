@@ -61,7 +61,7 @@ preflight and final-state replay. Size selection uses the slowest candidate
 median across the two seeds and aims for 130 ms of active work on that
 candidate. The bounds are 20–80,000 measured steps and up to 200 warm-up
 steps, with at least the pilot warm-up. Any reported zero pilot median uses
-the active mean for sizing. The frozen source configs under `target/007a3b/`
+the active mean for sizing. The frozen source configs under `evidence/007a3b/`
 precede primary measurement and preserve a common length across both seeds.
 Actual active windows can fall below the target on the faster candidate.
 The published per-launch and paired outputs include those observations.
@@ -750,7 +750,7 @@ These are source-based ratings using the preregistered 0–5 scale.
 The correctness ratings use the recorded tests and
 per-configuration verification. The ratings reserve credit for actual
 prototype checks and treat the production designs above as plans.
-[Evaluation rubric](../../target/007a3b/evaluation-rubric.md)
+[Evaluation rubric](../../evidence/007a3b/evaluation-rubric.md)
 
 | Correctness and safety facet | Sparse-set | Archetype | Basis |
 | --- | ---: | ---: | --- |
@@ -808,8 +808,8 @@ out of 100, a **7.40-point** archetype margin. The simulation category
 accounts for most of that margin. Structural timing and the assessed
 production extension path favor sparse-set under the frozen rubric.
 All three alternate weighting profiles retain the same score ordering.
-[Frozen rubric](../../target/007a3b/evaluation-rubric.md) ·
-[Weighted scores](../../target/007a3b/scoring-primary/weighted-scores.csv)
+[Frozen rubric](../../evidence/007a3b/evaluation-rubric.md) ·
+[Weighted scores](../../evidence/007a3b/scoring-primary/weighted-scores.csv)
 
 ### Evidence included
 
@@ -820,9 +820,9 @@ retention checkpoint pairs, with zero findings. Companion checks
 supplement preflight and replay on primary cases and remain outside
 the weighted timing aggregate. The score uses only primary-priority
 and primary-scale timing on verified affinity mask 0x1.
-[Paired timing audit](../../target/007a3b/analysis-primary/pairs.csv) ·
-[Retention audit](../../target/007a3b/analysis-primary/retention-pairs.csv) ·
-[Scoring input hashes](../../target/007a3b/scoring-primary/scoring-inputs.json)
+[Paired timing audit](../../evidence/007a3b/analysis-primary/pairs.csv) ·
+[Retention audit](../../evidence/007a3b/analysis-primary/retention-pairs.csv) ·
+[Scoring input hashes](../../evidence/007a3b/scoring-primary/scoring-inputs.json)
 
 Every one of the 150 planned timed case/seed strata contains four
 matched process-launch pairs, with each implementation opening two.
@@ -842,7 +842,7 @@ Particles 2 and Lifecycle 4. Their paired observations remain in the
 audit, and their workload memory evidence remains eligible under the
 memory rubric. Each measured category uses clamp(75 + 15 × log₂(ratio), 0, 100) for archetype and the reciprocal transform for sparse-set. Equal evidence scores 75. The qualitative facets use 0–5 ratings, with each level contributing four points to its unweighted category. Timing outside the primary series supports
 interpretation separately.
-[Case and seed evidence with exclusions](../../target/007a3b/scoring-primary/case-seed-scores.csv)
+[Case and seed evidence with exclusions](../../evidence/007a3b/scoring-primary/case-seed-scores.csv)
 
 ### Group ratios and category scores
 
@@ -860,8 +860,8 @@ interpretation separately.
 | Memory | Fragmented steady state | 20 | 1.199152 |
 | Memory | Retention, contraction and final | 16 | 0.898815 |
 
-[Group ratios](../../target/007a3b/scoring-primary/group-ratios.csv) ·
-[Retention score inputs](../../target/007a3b/scoring-primary/retention-score-inputs.csv)
+[Group ratios](../../evidence/007a3b/scoring-primary/group-ratios.csv) ·
+[Retention score inputs](../../evidence/007a3b/scoring-primary/retention-score-inputs.csv)
 
 | Category | Weight | Geometric ratio | Sparse-set score | Archetype score | Sparse-set weighted | Archetype weighted |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -873,9 +873,9 @@ interpretation separately.
 | Extensibility | 10% | — | 48.00 | 44.00 | 4.80 | 4.40 |
 | **Total** | **100%** | — | | | **70.05** | **77.45** |
 
-[Category scores](../../target/007a3b/scoring-primary/category-scores.csv) ·
-[Qualitative facets](../../target/007a3b/scoring-primary/qualitative-facets.csv) ·
-[Source evidence](../../target/007a3b/qualitative-review.md)
+[Category scores](../../evidence/007a3b/scoring-primary/category-scores.csv) ·
+[Qualitative facets](../../evidence/007a3b/scoring-primary/qualitative-facets.csv) ·
+[Source evidence](../../evidence/007a3b/qualitative-review.md)
 
 The simulation score combines large aligned-kernel and selective-join
 advantages with a point-access group that favors sparse-set. The
@@ -903,14 +903,14 @@ At 100k and 50% sparse activity, seed 12345 gives 16.049 with range
 at seed 12345 crosses parity across launches despite a representative
 ratio of 0.638 and range 0.611–1.046. Each spread uses four
 independent pairs. Individual steps describe timing within a launch.
-[Case and seed spread](../../target/007a3b/scoring-primary/case-seed-scores.csv)
+[Case and seed spread](../../evidence/007a3b/scoring-primary/case-seed-scores.csv)
 
 The initial derived score export used the integer overload of the
 PowerShell clamp and was rejected. The scorer uses a double-precision
 clamp for the numbers above. The rerun reused the recorded paired-data
 hashes.
-[Rejected derived export](../../target/007a3b/scoring-primary-rounding-rejected/weighted-scores.csv) ·
-[Accepted provenance](../../target/007a3b/scoring-primary/scoring-inputs.json)
+[Rejected derived export](../../evidence/007a3b/scoring-primary-rounding-rejected/weighted-scores.csv) ·
+[Accepted provenance](../../evidence/007a3b/scoring-primary/scoring-inputs.json)
 
 ### Sensitivity
 
@@ -929,8 +929,8 @@ pushes the margin below zero. Every threshold exceeds the available
 moves of the relevant single facets. The original-weight margin narrows
 under the structural-heavy and memory/extension-heavy profiles and
 remains positive in every prescribed scenario.
-[Weighted profiles](../../target/007a3b/scoring-primary/weighted-scores.csv) ·
-[Facet perturbations and thresholds](../../target/007a3b/scoring-primary/qualitative-sensitivity.csv)
+[Weighted profiles](../../evidence/007a3b/scoring-primary/weighted-scores.csv) ·
+[Facet perturbations and thresholds](../../evidence/007a3b/scoring-primary/qualitative-sensitivity.csv)
 
 ### Mixed-gameplay crossover
 
@@ -956,8 +956,8 @@ full precision and underlying pair signs.
 | 100,000 | Disordered | 2% | 2.124420 | 2.124174 | Archetype |
 | 100,000 | Disordered | 30% | 1.439894 | 1.362525 | Archetype |
 
-[Crossover classifications](../../target/007a3b/scoring-primary/crossover-points.csv) ·
-[Paired ratios, medians and ranges](../../target/007a3b/scoring-primary/case-seed-scores.csv)
+[Crossover classifications](../../evidence/007a3b/scoring-primary/crossover-points.csv) ·
+[Paired ratios, medians and ranges](../../evidence/007a3b/scoring-primary/case-seed-scores.csv)
 
 The 10k disordered series brackets a change between the tested 1% and
 10% cases. The 30% case also favors sparse-set. At 10k ordered, both
@@ -969,7 +969,7 @@ both sampled rates, including the 30% rate that favors sparse-set at
 10k disordered. The primary disordered series brackets the change
 at 10k and leaves its location within that range unresolved. The
 pattern depends on size and layout.
-[Stable bracket](../../target/007a3b/scoring-primary/crossover-brackets.csv)
+[Stable bracket](../../evidence/007a3b/scoring-primary/crossover-brackets.csv)
 
 Churn increases point reads, temporary InverseMass operations and
 recycling while the native gameplay match count stays fixed. The
@@ -1038,7 +1038,7 @@ without direct evidence of a benefit in this project.
 
 ## Artifacts and reproduction
 
-All raw results and case definitions are in ignored `target/007a3b/`.
+All raw results and case definitions are in ignored `evidence/007a3b/`.
 Every session preserves its release binary, SHA-256, manifest, runner
 metadata, numbered attempts, child affinity and raw reports. The frozen
 rubric and both primary-plan hashes remain in the same directory. The
@@ -1048,7 +1048,7 @@ recomputed their counts and active-time sums. The zero step median
 in `long-sparse-5-12345` remains in the launch data and is identified
 as a timer-floor match, so a time ratio is unavailable.
 
-| Location under `target/007a3b/` | Contents |
+| Location under `evidence/007a3b/` | Contents |
 | --- | --- |
 | `pilot-priority/`, `pilot-scale/` | Completed full-state sizing and correctness companions |
 | `primary-priority/`, `primary-scale/`, `primary-sizing.csv` | Frozen primary matrix, per-recipe sizes and measured attempts |
@@ -1065,11 +1065,13 @@ Commands below assume saved artifacts and a fresh output name. The
 analysis and scoring steps do not launch benchmarks.
 
 ```powershell
-$root = 'target/007a3b'
-.\experiments\ecs\analyze-evaluation.ps1 -InputRoot $root -OutputDirectory "$root/analysis-reproduction" -Series @('pilot-priority','pilot-scale','primary-priority','primary-scale','retention')
-.\experiments\ecs\score-evaluation.ps1 -AnalysisDirectory "$root/analysis-reproduction" -Definitions "$root/case-definitions.json" -OutputDirectory "$root/scoring-reproduction" -CorrectnessGatePassed
-.\experiments\ecs\analyze-evaluation.ps1 -InputRoot $root -OutputDirectory "$root/secondary-reproduction" -Series @('long-correctness','secondary-pinned-a','secondary-inherited-a','secondary-inherited-b','secondary-pinned-b','million','million-memory') -VerifySampleRows
-.\experiments\ecs\analyze-evaluation.ps1 -InputRoot $root -OutputDirectory "$root/refinement-reproduction" -Series @('crossover-refinement')
+$root = 'evidence/007a3b'
+New-Item -ItemType Directory -Force 'target/007a3b-reproduction' | Out-Null
+$work = (New-Item -ItemType Directory -Path ('target/007a3b-reproduction/' + [guid]::NewGuid())).FullName
+.\experiments\ecs\analyze-evaluation.ps1 -InputRoot $root -OutputDirectory "$work/analysis" -Series @('pilot-priority','pilot-scale','primary-priority','primary-scale','retention')
+.\experiments\ecs\score-evaluation.ps1 -AnalysisDirectory "$work/analysis" -Definitions "$root/case-definitions.json" -OutputDirectory "$work/scoring" -CorrectnessGatePassed
+.\experiments\ecs\analyze-evaluation.ps1 -InputRoot $root -OutputDirectory "$work/secondary" -Series @('long-correctness','secondary-pinned-a','secondary-inherited-a','secondary-inherited-b','secondary-pinned-b','million','million-memory') -VerifySampleRows
+.\experiments\ecs\analyze-evaluation.ps1 -InputRoot $root -OutputDirectory "$work/refinement" -Series @('crossover-refinement')
 ```
 
 Use `-CorrectnessGatePassed` only after verifying case and safety
@@ -1077,13 +1079,15 @@ evidence. `size-evaluation.ps1` derives primary sizing from the matching
 frozen pilot inputs and writes new plan files. Use the local
 `format-evaluation-tables.ps1` artifact to format the audited primary and
 supplemental pair tables. To resume an interrupted measurement, use
-`-ResumeDirectory` with the original session. It verifies the archived
-executable and skips completed attempts. A fresh benchmark reproduction
+`-ResumeDirectory` with an editable copy of the session in `target/`.
+It verifies the saved executable and skips completed attempts. A fresh benchmark reproduction
 can use the saved configuration and a distinct output root.
 
 ```powershell
-.\experiments\ecs\run-benchmarks.ps1 -ResumeDirectory 'target/007a3b/<series>/<session>'
-.\experiments\ecs\run-benchmarks.ps1 -ConfigPath "$root/primary-priority.json" -AffinityMask 0x1 -OutputRoot "$root/reproduction-primary"
+$session = "$root/<series>/<session>"
+Copy-Item -LiteralPath $session -Destination "$work/resume-session" -Recurse
+.\experiments\ecs\run-benchmarks.ps1 -ResumeDirectory "$work/resume-session"
+.\experiments\ecs\run-benchmarks.ps1 -ConfigPath "$root/primary-priority.json" -AffinityMask 0x1 -OutputRoot "$work/primary"
 ```
 
 Windows PowerShell 5.1 used its default Restricted execution policy on

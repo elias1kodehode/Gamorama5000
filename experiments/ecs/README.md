@@ -212,7 +212,7 @@ samples and few repeats are sensitive to clock and scheduler variation.
 The reference's capacity estimates apply to the reference's row layout.
 The 1,000,000-entity setting was checked in the parser and the full
 benchmark matrix is deferred to the later evaluation. CSVs and logs
-are in ignored `target/007a0/`.
+are in ignored `evidence/007a0/`.
 
 ## Protocol 2 Windows smoke results
 
@@ -231,6 +231,6 @@ step took 8.54 ms. The controlled ordered sparse-set medians spanned
 The controls do not identify the cause of variation.
 
 The raw sessions, per-step sample files and metadata are under ignored
-`target/007a3a/`. The proposed plan uses those runs to budget future
+`evidence/007a3a/`. The proposed plan uses those runs to budget future
 case sizes and verification coverage.
 [Proposed final evaluation plan](EVALUATION_PLAN.md)

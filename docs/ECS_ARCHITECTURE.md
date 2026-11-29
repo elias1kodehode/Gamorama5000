@@ -438,7 +438,7 @@ include queue and reporting overhead and do not isolate dynamic dispatch
 or individual allocation costs. Small primitive payloads, fresh worlds
 and one host limit generalization. This was not a comparison with the
 experimental ECS candidates. Raw timings and environment are in
-`target/007b4/release-observations.txt` and `target/007b4/environment.txt`.
+`evidence/007b4/release-observations.txt` and `evidence/007b4/environment.txt`.
 
 ## Capacity, diagnostics and extension
 
@@ -578,7 +578,7 @@ The largest cost in this fixture was membership migration with the
 inline data, constructing signatures and validating rows. These short
 observations do not establish a performance comparison with the
 fixed-schema experimental archetype. Raw output is in
-`target/007b2/release-observations.txt`.
+`evidence/007b2/release-observations.txt`.
 
 ## Production query verification and observations
 
@@ -640,8 +640,8 @@ visiting rows. This includes harness overhead from the loop and
 at each entity count, including across different signatures at the same
 size. The mixed and prebound paths also matched their direct controls.
 Raw samples, counts, checksums and environment details are in
-`target/007b3/release-observations*.txt` and
-`target/007b3/environment.txt`.
+`evidence/007b3/release-observations*.txt` and
+`evidence/007b3/environment.txt`.
 
 The public path measures preparation, visits and count checking. The
 direct path starts from typed vectors and has no signature scan. The

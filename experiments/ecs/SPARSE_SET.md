@@ -132,7 +132,7 @@ Measurements used Rust 1.100.1 on Windows x86-64, an Intel Core i9-12900KF
 with 24 reported logical CPUs, and seed 12345. The harness verified its
 256-operation lifecycle trace and three full workload steps before each
 invocation. All timed samples passed work-count checks. Raw CSVs and logs
-are in ignored `target/007a1/` and include setup time, memory and every
+are in ignored `evidence/007a1/` and include setup time, memory and every
 repeat's distributions.
 
 ### Workload smoke tests
