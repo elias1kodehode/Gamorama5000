@@ -22,15 +22,16 @@ pub struct Entity {
 }
 
 impl Entity {
+    pub(super) fn from_local(world: WorldToken, local: LocalEntity) -> Self {
+        Self { world, local }
+    }
+
     pub(super) fn local(self) -> LocalEntity {
         self.local
     }
 
     pub(super) fn in_same_world(self, local: LocalEntity) -> Self {
-        Self {
-            world: self.world,
-            local,
-        }
+        Self::from_local(self.world, local)
     }
 }
 

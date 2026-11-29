@@ -253,6 +253,15 @@ table capacities after contraction. Despawn invalidates identity and
 repairs all live rows before invoking destructors. Pending values remain
 owned by detached scratch if a destructor panics. Structural operations
 drain that scratch before preparing their own changes.
+
+007B.3 adds sealed query tuples for one through eight shared or exclusive
+accesses. Use closure-based iteration so the compiler can constrain each
+row reference to its callback and keep structural mutation behind the
+world borrow. Reject repeated types before traversing any table. Fixed-size
+metadata and checked disjoint column borrowing let the engine bind
+multiple writes in safe Rust. Bind component types before the row loop
+and use typed slice iteration so the per-row path can be monomorphized.
+Deferred commands, caching, filters and scheduling are follow-up designs.
 [Production ECS architecture](ECS_ARCHITECTURE.md)
 
 ## Future proposals

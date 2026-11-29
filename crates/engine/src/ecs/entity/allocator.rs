@@ -86,6 +86,10 @@ pub(in crate::ecs) struct EntityAllocator {
 }
 
 impl EntityAllocator {
+    pub(in crate::ecs) fn world_token(&self) -> WorldToken {
+        self.world
+    }
+
     pub(in crate::ecs) fn new(world: WorldToken) -> Self {
         Self {
             world,
@@ -252,10 +256,7 @@ impl PreparedAllocation<'_> {
             });
         }
         allocator.live += 1;
-        Entity {
-            world: allocator.world,
-            local,
-        }
+        Entity::from_local(allocator.world, local)
     }
 }
 

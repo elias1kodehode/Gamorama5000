@@ -1,5 +1,7 @@
 use super::*;
 
+mod queries;
+
 fn assert_world_invariants(world: &World) -> usize {
     world.components.assert_invariants();
     let rows = world.archetypes.assert_invariants(&world.components);

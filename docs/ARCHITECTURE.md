@@ -9,7 +9,7 @@ compatibility wherever practical.
 
 | Package | Directory | Responsibility |
 | --- | --- | --- |
-| `gamorama5000-engine` | `crates/engine/` | Reusable library that owns the native window, event loop, timing, input state, 2D renderer and production ECS identity and registration. |
+| `gamorama5000-engine` | `crates/engine/` | Reusable library that owns the native window, event loop, timing, input state, 2D renderer and production ECS. |
 | `gamorama5000-sandbox` | `sandbox/` | Executable that demonstrates drawing primitives, drives a movable rectangle and cursor line, and reports update timing and input. |
 | `gamorama5000-benchmark` | `benchmark/` | Executable that measures the existing 2D drawing and rendering paths with reproducible workloads. |
 | `gamorama5000-ecs-experiment` | `experiments/ecs/` | Independent entity contract, reference model and comparison harness for the ECS architecture study. |
@@ -320,14 +320,17 @@ statistics, and report output. Native reports track planned termination,
 measured update and presentation samples, and controlled-comparison validity
 independently. [Benchmark methodology](BENCHMARKING.md)
 
-## Planned systems
+## Entity component system
 
-The production ECS uses the approved archetype architecture. Identity and
-registration from 007B.1 now support sealed tuple spawning, typed point
-access, migration and detached destruction in 007B.2. The ECS remains
-independent of the window, input, timing and renderer. Typed queries belong
-to the next assignment.
+The production ECS stores entities in archetypes with contiguous typed
+columns. It supports tuple spawning, point access, structural migration,
+despawn and shared or exclusive typed callback queries. Query preparation
+resolves runtime component IDs once and binds typed columns per matching
+archetype. The subsystem is independent of the window, input, timing and
+renderer. Deferred structural commands are planned for the next assignment.
 [Production ECS architecture](ECS_ARCHITECTURE.md)
+
+## Planned systems
 
 The project plans to build its own rendering engine, entity component system,
 physics engine, scene management, asset management, and editor. Low-level

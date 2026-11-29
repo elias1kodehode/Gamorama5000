@@ -77,10 +77,12 @@ impl ComponentRegistry {
         type_id: TypeId,
         name: &'static str,
     ) -> Result<ComponentId, EntityError> {
-        self.by_type
-            .get(&type_id)
-            .copied()
+        self.registered_id(type_id)
             .ok_or(EntityError::UnregisteredComponent(name))
+    }
+
+    pub(super) fn registered_id(&self, type_id: TypeId) -> Option<ComponentId> {
+        self.by_type.get(&type_id).copied()
     }
 
     #[cfg(test)]

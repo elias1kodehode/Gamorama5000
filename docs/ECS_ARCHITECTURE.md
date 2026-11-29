@@ -1,9 +1,9 @@
 # Production ECS architecture
 
 The owner approved the architecture from Assignment 007B.0 for staged
-development. Assignments 007B.1 and 007B.2 implement entity identity,
-registration, dynamic archetype storage, the entity lifecycle and typed
-point access. The query and command sections describe later assignments.
+development. Assignments 007B.1 through 007B.3 implement entity identity,
+registration, dynamic archetype storage, the entity lifecycle, typed point
+access and typed callback queries. Deferred commands are a future assignment.
 
 ## What carries over from the prototype
 
@@ -115,10 +115,9 @@ destructors. Its capacity sentinel does not count as reserved payload bytes.
 For a transition, construct the target signature and use the world lookup.
 A future measured need could
 justify a map keyed by (source table, component, add/remove). Resolve or
-create tables in creation order. Later query traversal can use that order
-with current dense row order. Swap-removal changes row order. No simulation
-contract relies on hash map iteration, and public APIs promise no stable
-entity iteration order.
+create tables in creation order. Queries currently traverse tables in
+creation order and rows in dense order. Swap-removal changes row order.
+The public API leaves iteration order unspecified.
 
 ```mermaid
 flowchart LR
@@ -226,7 +225,7 @@ Queued destruction follows descending runtime component ID while draining
 scratch. If the caller catches a destructor panic, the destroyed handle
 is already invalid and unfinished values remain owned by scratch.
 Spawn, insert, remove and despawn resume pending cleanup before changing
-live rows. Point access remains available after the unwind. Dropping the
+live rows. Point access and queries remain available after the unwind. Dropping the
 world directly also owns and releases live and pending columns. Repeated
 destructor panics can prevent progress. A double panic during unwinding
 or an aborting panic remains outside this guarantee.
@@ -240,66 +239,90 @@ The recoverable contract covers supported collection reservations.
 [Mutation tests and observations](#production-storage-verification)
 [Rust Box allocation APIs](https://doc.rust-lang.org/std/boxed/struct.Box.html#method.try_new)
 
-## Planned typed access and query boundaries
+## Typed query API
 
-Implemented point lookups validate through the allocator first. Lookup of a registered
-component on a live row returns `Ok(Some(&T))` or `Ok(None)`. Missing
-registration, stale handles and foreign worlds are explicit errors. Mutable
-point access requires an exclusive world borrow. The future typed queries
-will resolve columns once per matching archetype before entering its row loop.
+`World::for_each::<Q, _>(callback)` takes `&mut World` and supports
+mixed, all-write or all-read tuples. `World::for_each_read::<Q, _>(callback)`
+takes `&World` and accepts only reads. `Q` is a tuple of one through eight
+`Read<T>` or `Write<T>` declarations. Use a trailing comma for one
+component, as in `(Read<Position>,)`. The engine supplies all
+implementations of the public `Query` and `ReadQuery` bounds. The callback
+receives an `Entity` and an ordered tuple of component references. Each
+method returns `Result<usize, QueryError>` with the number of visited
+entities on success.
 
-Start with closure-based queries over a small set of supported tuple
-arities. Treat `Read<T>` and `Write<T>` as proposed access declarations.
-Resolve requested IDs once, reject repeated types in the first API, and
-bind column indices per matching table. This rejects read/write and
-write/write conflicts and gives a simple rule for duplicate reads. A
-read-only query takes shared column references. For a mixed or mutable
-query, safely borrow distinct entries with `get_disjoint_mut` using a
-fixed array and reborrow read entries as shared slices. Downcast each
-entry once. Zip slices and the entity column, with no per-row downcast,
-dispatch through a trait object, or type check. Validate column
-length invariants outside the loop. Use a callback bound over the
-borrow lifetime of each row. When it returns, iterate the next row or
-bind the next table.
+The engine validates tuples from left to right before invoking game code,
+including when the world is empty. For each declaration it checks
+registration and then checks whether that type appeared earlier in the
+tuple. The first error is returned. `QueryError` reports the type name
+and distinguishes `UnregisteredComponent`, `DuplicateRead`,
+`DuplicateWrite` and `ReadWriteConflict`. Separate internal read and
+write modes also leave an access declaration that a future scheduler
+could inspect.
+
+A query scans current archetypes and selects nonempty exact signatures
+and supersets. Each matching live row is visited once. Each invocation
+resolves runtime IDs before scanning tables. Each populated table
+uses its sorted signature to look up column indices in declaration
+order. In the shared path, each column is borrowed immutably. In the
+exclusive path, `get_disjoint_mut` checks the fixed index array and
+returns separate borrows. A read declaration reborrows its column
+immutably. Each typed binding downcasts once and checks that the slice
+length equals the dense identity column length.
 [Checked disjoint borrowing](https://doc.rust-lang.org/std/primitive.slice.html#method.get_disjoint_mut)
 
-An immutable iterator over archetypes is a reasonable later ergonomic
-addition. An iterator returning mutable references across table boundaries
-must own a valid disjoint borrowing plan for every reference that the
-caller can retain. Prototype that lifetime shape before exposing it.
-The standalone proof covers a selected mixed tuple and shows that a
-short-lived callback borrow cannot escape. It does not validate a
-generic query trait or public mutable iterator. Future filters can match
-signature presence (`With<T>`, `Without<T>`) or bind optional columns at
-table preparation. Filters must share the same access-conflict rules.
+Inside the row loop, ordinary typed slice iterators zip the components
+with each dense identity. The loop constructs the public handle using
+the world token and calls the generic callback. Registry hashing,
+signature searches, dynamic dispatch, downcasts and allocator lookups
+belong outside that loop. The engine uses fixed-size preparation arrays
+and query iteration allocates no heap memory.
 
-### Illustrative application API
+The `Query::Item<'row>` generic associated type expresses a tuple of
+references for a caller-independent lifetime. The higher-ranked bound
+`for<'row> FnMut(Entity, Q::Item<'row>)` prevents the callback from
+storing a component borrow in outer state. Entity handles and independently
+owned values can be stored. The outer borrow of the world prevents
+structural changes and conflicting borrows during a query. A callback panic
+propagates with completed writes intact and identities, locations and
+column lengths unchanged. Queries leave pending detached values alone
+after a caught destructor panic.
 
-The `for_each` calls illustrate intended APIs for later assignments.
+Optional access, filters, persistent plans, and iterators are potential
+later extensions. A mutable iterator would need a disjoint borrowing
+plan that remains valid across archetypes for every reference retained
+by the caller. Deferred commands will let a callback queue owned values
+for later structural changes to the world.
+
+### Application example
+
+The ECS module includes a compiling and tested version of this example.
 
 ```rust
+use gamorama5000_engine::ecs::{Read, World, Write};
+
 struct Position(f32);
 struct Velocity(f32);
-struct Health(u32);
-struct Player;
 
-world.register::<Position>()?;
-world.register::<Velocity>()?;
-world.register::<Health>()?;
-world.register::<Player>()?;
-let target = world.spawn((Position(0.0), Velocity(12.0), Health(100), Player))?;
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut world = World::try_new()?;
+    world.register::<Position>()?;
+    world.register::<Velocity>()?;
+    let player = world.spawn((Position(0.0), Velocity(12.0)))?;
+    world.for_each::<(Write<Position>,), _>(|_, (position,)| position.0 += 1.0)?;
+    world.for_each::<(Write<Position>, Read<Velocity>), _>(|_, (position, velocity)| {
+        position.0 += velocity.0 * 0.25;
+    })?;
 
-world.for_each::<(Write<Position>, Read<Velocity>), _>(|_, (p, v)| {
-    p.0 += v.0 * dt;
-})?;
-world.for_each::<(Write<Health>, Read<Player>), _>(|_, (health, _)| {
-    health.0 = health.0.saturating_sub(1);
-})?;
-
-let target_position = world.get::<Position>(target)?.map(|p| p.0);
-world.for_each_read::<(Read<Position>, Read<Health>), _>(|entity, (p, health)| {
-    inspect(entity, p.0, health.0);
-})?;
+    let shared = &world;
+    let mut seen = Vec::new();
+    let count = shared.for_each_read::<(Read<Position>,), _>(|entity, (position,)| {
+        seen.push((entity, position.0));
+    })?;
+    assert_eq!(count, 1);
+    assert_eq!(seen, [(player, 4.0)]);
+    Ok(())
+}
 ```
 
 ## Deferred structural commands
@@ -364,7 +387,8 @@ registry, allocator and table modules.
 | `column.rs`, `archetype.rs` | Private typed storage hooks, canonical signatures and table ownership |
 | `bundle.rs` | Sealed tuple descriptions and typed value appends |
 | `detached.rs` | Scratch ownership and post-commit destruction |
-| Planned query and command modules | Typed callback bindings and explicit structural flush |
+| `query.rs` | Sealed tuple declarations, alias validation, table matching and typed iteration |
+| Planned command module | Explicit structural flush |
 
 World, entity and query concepts should remain independent of the window,
 renderer, physics, scenes and editor. Provide future scene metadata through
@@ -450,6 +474,84 @@ observations do not establish a performance comparison with the
 fixed-schema experimental archetype. Raw output is in
 `target/007b2/release-observations.txt`.
 
+## Production query verification and observations
+
+The query suite checks empty and incomplete signatures, exact and superset
+matches, declaration order, read/write conflicts, traversal across tables,
+arities through eight, slot reuse and distinct worlds. It tests zero-sized
+components with custom destructors, over-aligned and owning values, and
+queries after callback and component destructor panics. An independent model
+runs 2,048 edits and queries for each of two deterministic seeds. It
+checks the exact visited sets and all live component values and invokes the
+whole-world invariant validator after each step. Compiler tests exercise
+escaping shared and mutable references, attempts to mutate or conflict with
+the world borrow, writes through the shared API and external implementations.
+
+Reproduce the bounded Release observation from the workspace root.
+
+```powershell
+cargo test --offline --locked --release -p gamorama5000-engine ecs::query::observations::typed_query_observations -- --ignored --nocapture
+```
+
+The i9-12900KF host ran Windows build 26300 and Rust 1.100.1
+(`x86_64-pc-windows-msvc`, LLVM 23.1.5) with inherited scheduler settings.
+Three processes each ran seven trials per path with direct and measured
+paths alternating which ran first. Trials batched 8,192, 819 or 81
+traversals at 1k, 10k and 100k rows respectively, after 1,024, 102 or 10
+warm-up traversals of each path. Time uses the monotonic `Instant` clock.
+The table shows the median and full range across 21 trials per path.
+
+Movement uses the same two `f32` position and velocity coordinates,
+deterministic inputs and step size of 0.125 in both paths. The control
+traverses typed vectors partitioned into the same group sizes as the ECS
+tables. Six distinct zero-sized marker types form up to 64 real signatures.
+Every public movement fixture adds eight populated nonmatching tables of
+one row each and eight empty retained tables. The mixed case updates
+position and velocity from separate force and gain columns, with one
+matching table, two retained empty tables and no populated nonmatches.
+The isolated prebound movement case has one matching table and no
+extras. It binds before timing and reuses the typed slices with the same
+row traversal helper. Every measured path verifies final positions
+element by element against the direct control. The mixed case also
+checks every velocity.
+
+| Workload | Rows | Matching tables | Direct µs/step, median [range] | Query µs/step, median [range] | Direct / query ns per row |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Movement, public | 1,000 | 1 | 0.11 [0.11–0.14] | 0.16 [0.15–0.19] | 0.11 / 0.16 |
+| Movement, public | 10,000 | 1 | 1.51 [1.47–1.80] | 1.63 [1.54–1.94] | 0.15 / 0.16 |
+| Movement, public | 100,000 | 1 | 23.53 [21.52–27.48] | 24.96 [22.18–28.53] | 0.24 / 0.25 |
+| Movement, public | 10,000 | 16 | 1.58 [1.52–1.77] | 1.86 [1.76–2.26] | 0.16 / 0.19 |
+| Movement, public | 10,000 | 64 | 1.71 [1.63–1.92] | 2.79 [2.60–2.93] | 0.17 / 0.28 |
+| Movement, public | 100,000 | 64 | 26.07 [22.21–28.76] | 27.40 [25.77–31.59] | 0.26 / 0.27 |
+| Mixed, public | 10,000 | 1 | 16.77 [16.37–17.34] | 16.79 [16.38–17.15] | 1.68 / 1.68 |
+| Movement, isolated prebound | 10,000 | 1 | 1.48 [1.43–1.78] | 1.50 [1.44–1.81] | 0.15 / 0.15 |
+
+An isolated batch measured registry resolution, matching and checked typed
+binding of one known table at 22.5 ns per bind [21.6–24.6]. Each process
+warmed 10,000 binds and timed seven batches of 100,000 binds without
+visiting rows. This includes harness overhead from the loop and
+`black_box`. The three public movement runs gave the same checksum
+at each entity count, including across different signatures at the same
+size. The mixed and prebound paths also matched their direct controls.
+Raw samples, counts, checksums and environment details are in
+`target/007b3/release-observations*.txt` and
+`target/007b3/environment.txt`.
+
+The public path measures preparation, visits and count checking. The
+direct path starts from typed vectors and has no signature scan. The
+prebound case excludes query preparation from traversal. Setup,
+post-trial verification and printing are outside the measured intervals.
+The callbacks ignore entity handles, so the compiler may eliminate
+their materialization. The measurements cover tiny arithmetic kernels
+with cache behavior specific to this host. Batched per-row times are
+throughput figures. Larger callback bodies, callbacks that consume
+handles, colder column layouts and more fragmented worlds warrant
+separate measurements. The overlap in the direct and prebound ranges
+does not resolve a precise difference. The consistent increase at
+10,000 rows across 64 tables is compatible with per-table matching and
+binding costs. These runs do not isolate each source of that increase or
+rank the production ECS against the experimental candidates.
+
 ## Proposed implementation assignments
 
 ### 007B.1 — Entity allocator and registration, implemented
@@ -479,7 +581,7 @@ fixed-schema experimental archetype. Raw output is in
   structural cost and allocation behavior. Typed multi-column queries,
   caches and automatic reclamation are excluded.
 
-### 007B.3 — Typed queries
+### 007B.3 — Typed queries, implemented
 
 - **Scope and dependencies** require the dynamic table and point-access
   invariants. Add shared and mutable callback queries over approved tuples.
@@ -518,9 +620,9 @@ fixed-schema experimental archetype. Raw output is in
   before adding optimizations. Parallel execution, full scene formats,
   editor integration and specialized storage remain separate decisions.
 
-Before 007B.3, review the existing typed column binding and table
-invariants. Keep query initialization separate from iteration and retain
-the Rust borrow boundary around structural operations. Later assignments
-still need concrete query arities and command result shapes. Evaluate
-type-erasure cost, signature growth and structural churn before
-committing to a cache or capacity reclamation policy.
+Before 007B.4, review the callback borrow boundary and existing structural
+mutation guarantees. A buffer can stay outside the world borrow, own the
+queued values and apply them through the existing lifecycle API after the
+query returns. Command result shapes and panic behavior require their own
+tests. Evaluate type-erasure cost, signature growth and structural churn
+before adopting a cache or capacity reclamation policy.

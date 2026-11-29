@@ -20,6 +20,14 @@ pub(super) struct Archetype {
 }
 
 impl Archetypes {
+    pub(super) fn tables(&self) -> &[Archetype] {
+        &self.tables
+    }
+
+    pub(super) fn tables_mut(&mut self) -> &mut [Archetype] {
+        &mut self.tables
+    }
+
     pub(super) fn resolve(
         &mut self,
         signature: &mut [ComponentId],

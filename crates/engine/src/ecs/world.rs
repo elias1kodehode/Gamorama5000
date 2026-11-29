@@ -12,6 +12,7 @@ use super::entity::{
     allocator::{EntityAllocator, Location},
     next_world_token,
 };
+use super::query::{self, Query, QueryError, ReadQuery};
 
 /// Failure to establish a distinct world identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,6 +112,60 @@ impl World {
         Ok(table
             .column_index(id)
             .map(|column| &mut table.columns[column].values_mut::<T>()[location.row as usize]))
+    }
+
+    /// Visit each live entity containing every requested component, with
+    /// exclusive access to declared writes. Returns the number visited.
+    ///
+    /// Validation proceeds in tuple order before any callback. At each entry,
+    /// the component must be registered and must not repeat an earlier type.
+    /// Visit order is unspecified, and row references cannot escape a callback.
+    ///
+    /// Callback panics propagate. Prior component writes remain, while live
+    /// identities and component memberships are unchanged.
+    pub fn for_each<Q, F>(&mut self, callback: F) -> Result<usize, QueryError>
+    where
+        Q: Query,
+        F: for<'row> FnMut(Entity, Q::Item<'row>),
+    {
+        query::run::<Q, F>(
+            &self.components,
+            self.archetypes.tables_mut(),
+            self.entities.world_token(),
+            callback,
+        )
+    }
+
+    /// Visit each live entity containing every requested component using only
+    /// shared borrows. Returns the number visited.
+    ///
+    /// Validation and visit-order rules are the same as for [Self::for_each].
+    pub fn for_each_read<Q, F>(&self, callback: F) -> Result<usize, QueryError>
+    where
+        Q: ReadQuery,
+        F: for<'row> FnMut(Entity, Q::Item<'row>),
+    {
+        query::run_read::<Q, F>(
+            &self.components,
+            self.archetypes.tables(),
+            self.entities.world_token(),
+            callback,
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn query_inputs(
+        &mut self,
+    ) -> (
+        &ComponentRegistry,
+        &mut [Archetype],
+        super::entity::WorldToken,
+    ) {
+        (
+            &self.components,
+            self.archetypes.tables_mut(),
+            self.entities.world_token(),
+        )
     }
 
     /// Insert a registered component or replace its value in place.
