@@ -290,8 +290,14 @@ releases and features require approval before 008B.4.
 
 008B.1 implements the document model with ordered vectors and fixed
 per-document limits. That enables deterministic edits and export
-ordering without a duplicate index. Codec ownership of the reserved
-`gamorama5000` key namespace will be enforced at registration.
+ordering without a duplicate index.
+
+008B.2 uses a separate key-sorted codec registry. An owned `Fn`
+decoder receives a shared payload and read-only entity resolver.
+The registry rejects the reserved `gamorama5000` namespace for
+application registrations, preflights exact schema versions and
+inserts through the public typed World API. Authored-document saving
+keeps runtime encoders outside this registry's initial scope.
 [Scene architecture](SCENE_ARCHITECTURE.md)
 
 ## Future proposals

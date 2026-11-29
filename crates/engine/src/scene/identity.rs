@@ -41,8 +41,8 @@ impl Error for InvalidSceneEntityId {}
 ///
 /// Segments contain lowercase ASCII letters, digits and underscores.
 /// The first segment `gamorama5000` is reserved for engine schemas.
-/// Syntax validation accepts that namespace. Future codec registration
-/// is responsible for enforcing ownership.
+/// Syntax validation accepts that namespace. Application codec
+/// registration rejects it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ComponentKey(String);
 

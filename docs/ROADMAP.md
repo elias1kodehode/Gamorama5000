@@ -52,8 +52,9 @@ retaining the existing ECS architecture.
 Assignment 008A.0 established the scene architecture and tested codec
 feasibility. The owner approved the direction for 008B.1, which implements
 the format-independent document model, persistent IDs and structural editing.
-Typed codec registration follows after review. Scene instantiation and file
-serialization remain planned.
+Assignment 008B.2 adds typed codec registration, schema validation and
+the reconstruction boundary. Staged scene instantiation follows after
+owner review. File serialization remains planned.
 [Scene architecture](SCENE_ARCHITECTURE.md)
 
 Milestones 9 through 13 describe planned work.

@@ -360,8 +360,9 @@ The `scene` module manages authored records without a live ECS world.
 It enforces scene-local IDs, a persistent last-issued ID, stable keys,
 nonzero schema versions and collection limits. Checked documents keep
 records in canonical order. The application owns opaque payloads through
-the document. Codec registration, instantiation and file I/O are later
-assignments. [Scene architecture](SCENE_ARCHITECTURE.md)
+the document. Typed scene codecs validate supported schemas and provide
+the ECS reconstruction boundary. Staged instantiation and file I/O are
+later assignments. [Scene architecture](SCENE_ARCHITECTURE.md)
 
 ## Planned systems
 

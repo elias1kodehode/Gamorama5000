@@ -1,10 +1,10 @@
 # Scene architecture
 
 The owner approved the overall scene architecture for 008B.1.
-The format-independent document model and structural editing are now
-implemented. The instantiation and file APIs and the JSON example
-remain planned work. JSON library releases and features require
-separate approval in 008B.4.
+The format-independent document model, structural editing and typed
+component codecs are implemented. Scene instantiation and file APIs
+remain planned. JSON library releases and features require separate
+approval in 008B.4.
 
 ## Requirements and terms
 
@@ -78,8 +78,8 @@ without a second index. The document tracks the total component count
 with checked additions and fixes the collection limits at construction.
 Defaults are 16,384 entities, 64 components per entity and 131,072
 components in total. A validated key is limited to 128 bytes.
-`gamorama5000` is reserved as a namespace. Future codec registration
-will enforce ownership.
+`gamorama5000` is reserved as a namespace. Component keys accept it
+syntactically. Application codec registration enforces ownership.
 
 Missing entities return `None` for entity lookup or removal. Component
 operations report a missing entity as an error. On a present entity an
@@ -167,20 +167,55 @@ any transform propagation. Ordinary links can remain cyclic.
 
 ## Codecs and schema evolution
 
-Recommend explicit typed opt-in registration in a scene-specific
-registry. A registration chooses a key, supported schema version,
-typed decode and validation, and optionally typed encode when needed.
-`register::<T>` can create the ECS registration thunk and a thunk
-that decodes and inserts a `T`. A thunk is a small callable that
-remembers which concrete type to use behind the common registry API.
-For future runtime export an encoder thunk can call `get::<T>` and
-return no payload when the component is absent. Codecs receive
-read-only reference resolution. They can construct owned data,
-including strings and other non-Copy, non-Clone values, and move
-the decoded value into the world. A marker can have a unit payload
-represented as `null`. A codec for resource-backed data should
-decode a stable description or key and let the application bind its
-resource separately.
+`SceneCodecs<P>` is a format-independent registry for explicit typed
+opt-in. Applications call `register::<T>(key, version, decoder)`.
+The owned decoder implements
+`Fn(&P, &EntityResolver<'_>) -> Result<T, DecodeError> + 'static`.
+It can capture owned configuration and the registry can be reused
+through a shared borrow. Function pointers also satisfy this contract.
+The stored callback must outlive temporary borrows. The payload type
+requires no static lifetime, serialization or thread-safety trait,
+and the registry does not require thread-safe callbacks. Decoders
+should treat their payload as read-only and avoid externally visible
+side effects. A staging world cannot roll back such side effects.
+
+The registry stores a sorted vector with one entry per primary key
+and a private `TypeId` for each concrete component type. Registration
+uses a binary search for the key and a linear scan for an existing
+Rust type, then reserves before inserting. Shifting records costs
+linear time and avoids a second index. Inspect supported versions
+with `version(&key)` or iterate `schemas()` in stable key order.
+A failed registration consumes the declaration, drops the decoder,
+and leaves existing entries intact. Fallible vector reservation
+errors preserve their standard error source. Infallible boxing and
+arbitrary destructor panics are outside that guarantee.
+
+Type erasure lets one vector store entries for different types.
+Registration creates a typed World registration function and a boxed
+reconstruction callable with a common signature. The callable still
+knows `T` internally. It calls the application decoder to get a
+concrete value, checks whether the runtime target already has that
+component using `World::get::<T>`, then moves the value into ECS storage
+with `World::insert`. The check and insertion use one exclusive World
+borrow. An existing component produces a conflict and remains intact.
+An error from the decoder never inserts a partial value. An owned
+decoded value discarded after the target check is dropped normally.
+Reconstruction uses a key lookup, the decoder's work, and ordinary ECS
+point access and insertion.
+
+The callback receives only a shared payload and a read-only resolver.
+`EntityResolver::lookup` returns a mapped handle if available.
+`EntityResolver::require` returns a typed missing-reference error and
+converts to `DecodeError` through `?`. In an optional field, absence
+belongs to the schema. Apply `require` to a supplied ID so an unresolved
+target cannot be mistaken for absent data. Scene internals construct the
+resolver. The staged loader will supply its mapping of already spawned
+live entities in the same world.
+
+Decoders can build strings, non-Copy and non-Clone components and
+zero-sized markers. A codec for resource-backed data should decode a
+stable description or key and let the application bind its resource
+separately. Authored-document saving needs no encode callback.
 
 ```mermaid
 flowchart LR
@@ -207,17 +242,24 @@ and separated by dots. Reserve a dedicated engine namespace for any
 future engine-provided schemas. Keep the wire key stable when Rust
 types or modules are renamed. In v1 each registered Rust type has
 one primary key. Reject duplicate keys and duplicate primary
-registrations for one type. A private `TypeId` check can enforce
-this rule inside a registry. File identity and ordering use keys,
+registrations for one type. Application registration also rejects an
+exact first segment of `gamorama5000`. A key such as
+`gamorama5000_custom.health` is available to applications.
+File identity and ordering use keys,
 never `TypeId`, diagnostic Rust names, registration order, ECS
 component IDs, table IDs or memory layout.
 
 The envelope has a `format_version`. Each component record has a
-separate `version`. Initially require document version 1 and the
-exact version declared by each registered codec. V1 strictly rejects
-unknown keys, duplicate records, unknown or missing fields whose
-schema has no applicable policy, and unsupported versions. Future
-compatibility can add explicit readers for selected old payload
+separate `version`. The registry's `validate_document` checks key and
+exact version compatibility against a checked document, in its
+canonical entity and component order. It returns the first error
+without calling any decoder or creating a World. Errors identify
+the authored entity, key and supplied version, and include the
+expected version when it differs. Decoders handle payload validity
+and application constraints. They can attach a message or an
+underlying error through `DecodeError`. Reconstruction distinguishes
+decode, runtime target access, conflict and insertion failures.
+Future compatibility can add explicit readers for selected old payload
 versions that normalize into the current type. Those readers can map
 a renamed field, supply a default for a new field, discard a known
 removed field or translate a replaced representation. A Rust type
@@ -306,6 +348,17 @@ A 3D game could choose its own struct and coordinate conventions.
 
 ## Loading, ownership and activation
 
+The internal 008B.3 boundary is ready for a loader. Call
+`validate_document` before creating a fresh World, then
+`register_components` on that World. It registers the configured
+codec types in key order. A registration error can leave earlier
+types registered in staging, which the caller discards. Bind all
+authored IDs to spawned handles and construct the resolver before
+dispatching individual records with `reconstruct_component` in
+document order. A decoder receives the completed bindings through
+the resolver and its staged target must lack that component.
+Keep the active scene outside this work.
+
 Start with one scene instance per world. Applications may own several
 independent instances, including an editor's authored preview and a
 play-mode world. Two instances can use the same document without
@@ -366,12 +419,12 @@ drop application resources according to their own ownership. In
 particular the existing renderer owns textures. A texture handle
 belongs to its renderer instance and cannot be saved as authored data.
 
-### Public API sketch, unimplemented
+### Scene instantiation sketch, unimplemented
 
 ```rust
 // Payload is the document adapter's wire value. v1 JSON is a future adapter.
 let mut codecs = SceneCodecs::<Payload>::new();
-codecs.register::<Target>("demo.enemy_target", 1, |payload, ids| {
+codecs.register::<Target>(ComponentKey::new("demo.enemy_target")?, 1, |payload, ids| {
     let authored = parse_target_field(payload)?;
     Ok(Target(ids.require(authored)?))
 })?;
@@ -510,13 +563,13 @@ rustc --edition 2024 --test -D warnings --extern "gamorama5000_engine=$engine" @
 | Assignment | Scope and dependencies | Acceptance and exclusions |
 | --- | --- | --- |
 | 008B.1 Document model and identity, implemented | Format-independent model, public ID and key types, structural validation and explicit in-memory ID issuance. Payloads remain opaque. | Tests cover duplicate and zero IDs, high-water mark validation and exhaustion, repeated component keys, deterministic canonical ordering and cap boundaries. No codecs, files or ECS changes. |
-| 008B.2 Typed codec registration | Depends on the model. Define a small public registration surface and internal typed register/decode/insert dispatch. Use test payloads and a resolver interface. | Reject duplicate primary keys and Rust types, unknown keys and versions. Verify numeric, ownership, ZST, invalid data and generic typed insertion. No file library, migrations framework, runtime export or full loader. |
+| 008B.2 Typed codec registration, implemented | Public registration and schema inspection, read-only resolver and internal typed registration/decoding/insertion. | Tests reject duplicate primary keys and Rust types, unknown keys and versions. They verify owning and marker components, absent or dangling references, typed insertion and conflict preservation. |
 | 008B.3 Staged instantiation | Depends on codecs. Add a public staged instance result and ID resolution. Bind all entities, reconstruct, and validate the result with the application boundary. | Cover forward and cyclic links, optional and invalid references, >8 components, same document into distinct worlds, late failure and active scene isolation. No merge, hierarchy, assets or native sandbox changes. |
 | 008B.4 JSON and document saving | Depends on staging and separate approval of Serde and serde_json. Add the optional JSON adapter, bounded parser and same-directory save path. | Golden sample and deterministic write/read; malformed, duplicate, deep and oversized input; unsupported version; existing file preserved for invalid input and blocked replacement on supported Windows filesystem. No runtime saves, binary format or migrations framework. |
 | 008B.5 Sandbox integration | Depends on JSON and staging. Add a selectable demo with a small authored scene, application-owned resource mapping and reload/reset controls. | Verify headless replacement and failure; native smoke confirms rendering, controls, reload/reset, resource reuse and unchanged existing modes. No editor, general assets or scene merge. |
 
 ## Remaining owner approvals
 
-- Review and accept 008B.1 before beginning codec registration.
+- Review and accept 008B.2 before beginning staged instantiation.
 - Approve library releases and features before 008B.4 adds the JSON adapter.
 - Review file-level limits and the exact sandbox scenario for 008B.5.

@@ -26,10 +26,15 @@
 
 #![forbid(unsafe_code)]
 
+mod codec;
 mod document;
 mod error;
 mod identity;
 
+pub use codec::{
+    CodecRegistrationError, DecodeError, EntityResolver, MissingEntityReference, SceneCodecError,
+    SceneCodecErrorKind, SceneCodecs,
+};
 pub use document::{ComponentRecord, SceneDocument, SceneEntity, SceneLimits};
 pub use error::{SceneError, SceneLimit};
 pub use identity::{ComponentKey, ComponentKeyError, InvalidSceneEntityId, SceneEntityId};
