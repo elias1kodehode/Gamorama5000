@@ -8,14 +8,14 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use gamorama5000_ecs_experiment::{
-    Access, Config, Family, Layout, Limit, ReferenceWorld, Settings, SparseSetWorld, benchmark,
-    write_component_layouts,
+    Access, ArchetypeWorld, Config, Family, Layout, Limit, ReferenceWorld, Settings,
+    SparseSetWorld, benchmark, write_component_layouts,
 };
 
 const HELP: &str = "Gamorama5000 ECS experiment
 
 Run in release for comparable timings.
-  --implementation reference|sparse-set
+  --implementation reference|sparse-set|archetype
                           default reference
   --family movement|integration|gameplay|sparse|particles|structural|random|lifecycle|single
   --entities N            1 to 1000000, default 1000
@@ -39,6 +39,7 @@ enum Implementation {
     #[default]
     Reference,
     SparseSet,
+    Archetype,
 }
 
 #[derive(Debug, Default)]
@@ -71,6 +72,7 @@ fn run() -> Result<(), String> {
     let report = match options.implementation {
         Implementation::Reference => benchmark::<ReferenceWorld>(options.config, options.settings),
         Implementation::SparseSet => benchmark::<SparseSetWorld>(options.config, options.settings),
+        Implementation::Archetype => benchmark::<ArchetypeWorld>(options.config, options.settings),
     }?;
     report
         .write_summary(io::stdout().lock())
@@ -112,7 +114,12 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Option<Options>, Stri
                 options.implementation = match text.as_str() {
                     "reference" => Implementation::Reference,
                     "sparse-set" => Implementation::SparseSet,
-                    _ => return Err("--implementation requires reference or sparse-set".into()),
+                    "archetype" => Implementation::Archetype,
+                    _ => {
+                        return Err(
+                            "--implementation requires reference, sparse-set or archetype".into(),
+                        );
+                    }
                 };
             }
             "--family" => {
@@ -180,7 +187,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_to_reference_and_accepts_either_implementation() {
+    fn defaults_to_reference_and_accepts_all_implementations() {
         assert_eq!(
             parse([]).unwrap().unwrap().implementation,
             Implementation::Reference
@@ -188,6 +195,7 @@ mod tests {
         for (argument, expected) in [
             ("reference", Implementation::Reference),
             ("sparse-set", Implementation::SparseSet),
+            ("archetype", Implementation::Archetype),
         ] {
             let options = parse(["--implementation", argument].map(str::to_owned))
                 .unwrap()
@@ -249,7 +257,7 @@ mod tests {
             &["--payload", "large"],
             &["--active-percent", "0"],
             &["--churn-percent", "101"],
-            &["--implementation", "archetype"],
+            &["--implementation", "other"],
             &["--implementation"],
             &[
                 "--implementation",

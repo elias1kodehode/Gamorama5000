@@ -22,9 +22,11 @@ will implement the selected production architecture.
 
 Assignment 007A.0 established the common framework and reference oracle.
 Assignment 007A.1 adds the independent sparse-set candidate and its
-preliminary verification. The independent archetype prototype and
-comparative evaluation remain planned.
-[Sparse-set experiment](../experiments/ecs/SPARSE_SET.md)
+preliminary verification. Assignment 007A.2 adds the independent archetype
+candidate and matching smoke coverage. The controlled comparative
+evaluation is planned for 007A.3.
+[Sparse-set experiment](../experiments/ecs/SPARSE_SET.md) ·
+[Archetype experiment](../experiments/ecs/ARCHETYPE.md)
 
 Milestones 8 through 13 describe planned work.
 [Windows smoke check](../README.md#manual-windows-smoke-check)

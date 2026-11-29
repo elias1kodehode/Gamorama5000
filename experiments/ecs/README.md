@@ -6,9 +6,10 @@ model, verification, and measurements for assignments 007A.0 through
 engine, sandbox, and renderer have no dependency on it.
 [Comparison protocol](PROTOCOL.md)
 
-The CLI selects the sparse-set candidate with `--implementation sparse-set`.
-The default remains `reference`.
-[Sparse-set design and release verification](SPARSE_SET.md)
+The CLI selects `reference`, `sparse-set` or `archetype` with
+`--implementation`. The default is `reference`.
+[Sparse-set design and release verification](SPARSE_SET.md) ·
+[Archetype design and release verification](ARCHETYPE.md)
 
 ## Quick checks
 
