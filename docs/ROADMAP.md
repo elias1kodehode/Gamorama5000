@@ -41,9 +41,12 @@ up-front validation and typed column binding.
 Assignment 007B.4 adds application-owned deferred structural commands
 and ordered flush outcomes. Assignment 007B.5 integrates the ECS in
 the particle sandbox and records production diagnostics, CPU baselines
-and native rendering verification. Milestone 7 awaits owner acceptance,
-including keyboard and camera controls on the foreground desktop.
-[007B.5 baseline and native checks](ECS_BASELINE.md)
+and native rendering verification. The owner accepted Milestone 7's
+native behavior, including the 50,000-entity preset. Assignment 007B.6
+documents the integration code-generation anomaly and the evidence for
+retaining the existing ECS architecture.
+[007B.5 baseline and native checks](ECS_BASELINE.md) ·
+[007B.6 code-generation investigation](ECS_CODEGEN.md)
 [007B.1–007B.5 acceptance criteria](ECS_ARCHITECTURE.md#proposed-implementation-assignments)
 
 Milestones 8 through 13 describe planned work.

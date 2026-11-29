@@ -726,7 +726,9 @@ rank the production ECS against the experimental candidates.
   before adding optimizations. Parallel execution, full scene formats,
   editor integration and specialized storage remain separate decisions.
 
-The implementation, headless checks and native rendering smoke are
-recorded in the baseline. Owner confirmation of foreground controls
-and acceptance of the integration precede the next milestone.
-[Production baseline](ECS_BASELINE.md)
+The implementation and headless and native checks are recorded in the
+baseline. The owner accepted the native integration including the
+50,000-entity preset. Follow-up investigation found that the four-column
+anomaly depended on callback formulation and compilation context.
+The evidence supports retaining the current query architecture.
+[Production baseline](ECS_BASELINE.md) · [Code-generation investigation](ECS_CODEGEN.md)
