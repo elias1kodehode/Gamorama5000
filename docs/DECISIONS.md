@@ -284,9 +284,8 @@ high-water mark, one world per instance, staged reconstruction and
 explicit activation. Components opt into stable namespaced codecs
 with schema versions separate from the document format version.
 The initial runtime loading policy is strict version 1. Saving
-focuses on the authored document. JSON is the planned authored format
-and serialization dependencies stay separate from the ECS. Library
-releases, features and licensing require approval before 008B.4.
+focuses on the authored document. JSON is the version-1 authored file
+format. Serialization dependencies stay separate from the ECS.
 
 008B.1 implements the document model with ordered vectors and fixed
 per-document limits. That enables deterministic edits and export
@@ -308,6 +307,16 @@ The loader reuses typed insertion and phase-specific errors. Returned
 construction failures discard staging, and applications choose when to
 activate the completed instance. Typed insertion retains intermediate
 archetypes, as observed in the headless release fixtures.
+
+008B.4 uses the owner-approved exact Serde 1.0.229 and serde_json
+1.0.154 releases under the optional `scene-json` feature. The
+explicit standard-library features and serde_json's `float_roundtrip`
+meet the I/O and numeric fidelity requirements without derive.
+Custom visitors check decoded duplicate names and reject excess
+records before decoding them. Saving borrows authored data, orders
+keys, enforces output bounds and publishes through a single rename
+after syncing a temporary file. The adapter rejects additive
+`arbitrary_precision` to preserve the number/object distinction.
 [Scene architecture](SCENE_ARCHITECTURE.md)
 
 ## Future proposals

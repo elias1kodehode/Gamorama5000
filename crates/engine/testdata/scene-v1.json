@@ -1,0 +1,47 @@
+{
+  "format_version": 1,
+  "last_entity_id": 9,
+  "entities": [
+    {
+      "id": 1,
+      "components": [
+        {
+          "key": "demo.health",
+          "version": 1,
+          "data": {
+            "initial": 100
+          }
+        },
+        {
+          "key": "demo.link",
+          "version": 1,
+          "data": {
+            "target": 3
+          }
+        },
+        {
+          "key": "demo.marker",
+          "version": 1,
+          "data": null
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "components": [
+        {
+          "key": "demo.link",
+          "version": 1,
+          "data": {
+            "target": 1
+          }
+        },
+        {
+          "key": "demo.name",
+          "version": 1,
+          "data": "Spiller 🧭"
+        }
+      ]
+    }
+  ]
+}

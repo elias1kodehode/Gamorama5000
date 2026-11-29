@@ -48,7 +48,7 @@ fn storage_observations() {
             .map(|&entity| *black_box(world.get::<u64>(black_box(entity)).unwrap().unwrap()))
             .sum::<u64>();
         let point = start.elapsed();
-        assert_eq!(checksum, (0..COUNT as u64).sum());
+        assert_eq!(checksum, (0..COUNT as u64).sum::<u64>());
 
         let start = Instant::now();
         let replaced = handles

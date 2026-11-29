@@ -34,8 +34,9 @@ impl SceneInstance {
 
     /// Borrow the runtime world for ordinary ECS operations.
     ///
-    /// Despawning an entity invalidates its authored binding. Replacing the
-    /// world invalidates bindings for all handles belonging to the old world.
+    /// Despawning an entity invalidates its authored binding. With a different
+    /// world in the instance, the original handles fail lookup. If the original
+    /// world is restored, its still-live handles resolve again.
     pub fn world_mut(&mut self) -> &mut World {
         &mut self.world
     }

@@ -369,8 +369,14 @@ before decoding and inserting components, so references can resolve
 forward, backward, cyclically or to empty authored rows. The completed
 `SceneInstance` owns the World and a sorted forward mapping. Public
 lookup confirms that the original handle remains live. The application
-validates its resources and controls activation and reset. File I/O and
-sandbox scene integration remain planned. [Scene architecture](SCENE_ARCHITECTURE.md)
+validates its resources and controls activation and reset.
+
+The optional `scene-json` feature adds strict version-1 reading,
+deterministic authored output and adjacent temporary-file replacement.
+It works with the same checked document and codec APIs. Saving receives
+the authored document directly, so simulation mutations stay in its
+runtime instance. Sandbox scene integration remains planned.
+[Scene architecture](SCENE_ARCHITECTURE.md)
 
 ## Planned systems
 

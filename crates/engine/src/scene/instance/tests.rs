@@ -51,6 +51,9 @@ fn runtime_lookup_preserves_authored_bindings_and_checks_world_identity() {
     assert!(instance.world().is_alive(unrelated));
     assert_eq!(instance.resolve(authored), None);
     assert_eq!(instance.binding_count(), 1);
+
+    *instance.world_mut() = old_world;
+    assert_eq!(instance.resolve(authored), Some(handle));
 }
 
 #[test]

@@ -54,9 +54,10 @@ feasibility. The owner approved the direction for 008B.1, which implements
 the format-independent document model, persistent IDs and structural editing.
 Assignment 008B.2 adds typed codec registration, schema validation and
 the reconstruction boundary. Assignment 008B.3 implements format-independent
-staged instantiation and authored binding lookup. JSON and authored file
-I/O remain planned for 008B.4, pending review and dependency approval.
-Sandbox scene integration is planned for 008B.5.
+staged instantiation and authored binding lookup. Assignment 008B.4
+implements optional strict JSON and authored file I/O, including
+deterministic output and checked Windows file replacement. Sandbox
+scene integration is planned for 008B.5 after owner review.
 [Scene architecture](SCENE_ARCHITECTURE.md)
 
 Milestones 9 through 13 describe planned work.

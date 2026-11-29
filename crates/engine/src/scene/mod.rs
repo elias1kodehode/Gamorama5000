@@ -31,6 +31,8 @@ mod document;
 mod error;
 mod identity;
 mod instance;
+#[cfg(feature = "scene-json")]
+pub mod json;
 
 pub use codec::{
     CodecRegistrationError, DecodeError, EntityResolver, MissingEntityReference, SceneCodecError,

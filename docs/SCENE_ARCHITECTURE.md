@@ -2,9 +2,9 @@
 
 The owner approved the overall scene architecture for 008B.1.
 The format-independent document model, structural editing, typed
-component codecs and staged instantiation are implemented. File APIs
-remain planned. The JSON library releases, features and licensing
-require separate approval in 008B.4.
+component codecs and staged instantiation are implemented. The optional
+version-1 JSON adapter provides authored document loading and saving.
+Sandbox scene integration remains planned.
 
 ## Requirements and terms
 
@@ -16,7 +16,7 @@ runtime identity.
 
 | Concept | Responsibility and lifetime |
 | --- | --- |
-| Scene document | Authored entity IDs, component records and schema versions. A document can be edited and instantiated repeatedly. A future file adapter will save it. |
+| Scene document | Authored entity IDs, component records and schema versions. A document can be edited and instantiated repeatedly. The optional JSON adapter saves supported authored values. |
 | Scene instance | One runtime world and its original authored bindings. The application may activate it, rebuild it from the document or drop it. |
 | ECS World | Owns runtime entities and typed storage. A game can use it without a scene or a file format. |
 | Application resources | Cameras, window state, resource catalogs, renderer handles and services. The application controls their lifetime. |
@@ -44,7 +44,7 @@ physics, scheduling and editor features have separate scopes.
 | `scene::document` | Standard-library envelope, scene-local entity IDs, component keys and structural validation. An opaque payload parameter lets the first assignments test typed fixtures before choosing a file library. |
 | `scene::codec` | App-controlled registry of primary component keys, versions and typed reconstruction adapters. Codec errors carry entity and component context. |
 | `scene::instance` | Staged reconstruction, scoped ID resolution and ownership of the reconstructed World and bindings. |
-| `scene::json` (planned) | JSON adapter, bounded input, deterministic output and file replacement after approval. |
+| `scene::json` (optional) | Strict JSON parsing, bounded input, deterministic output and same-directory file replacement. |
 | Application | Registers game codecs, selects the document, resolves resources, swaps the active instance and drives simulation and drawing. |
 
 Private scene submodules implement these responsibilities. The loader
@@ -92,7 +92,7 @@ limits belong to the later I/O and codec layers.
 
 ```mermaid
 flowchart LR
-    Disk["Future authored scene file"] -.-> Doc["Validated scene document"]
+    Disk["Authored JSON scene file"] --> Doc["Validated scene document"]
     Doc --> Stage["Staged scene instance"]
     Codecs["Application component codecs"] --> Stage
     Stage --> World["World with reconstructed components"]
@@ -282,36 +282,49 @@ columns, storage pointers or dynamic ECS insertion API are needed.
 | RON | Comments and syntax close to Rust types. Human-diffable. Outside-Rust tooling is less common. | Serde integration is useful with typed payloads. RON documents restrictions for self-describing traversal and round-trips through `ron::Value`, which complicate generic component payloads. |
 | Postcard binary | Compact wire representation with a documented stable v1 encoding. Editing, debugging and Git diffs need separate tooling. | Uses Serde and depends on a shared schema for decoding. A stable wire encoding leaves component versioning and unknown-data framing to the application. Consider a binary build artifact only if measured startup or size warrants it. |
 
-Recommend strict UTF-8 JSON with an explicit schema v1. It provides
-a practical fixture format for Git, manual debugging and future tools
-in Rust or JavaScript. No timed format comparison was needed to
-make this recommendation. Unknown or duplicated JSON object names
-have interoperability consequences. Represent entities and component
-records as arrays so duplicates are visible before indexing. Reject
-duplicate property names at the wire boundary, including inside
-payloads, before materializing them as maps. Test that guarantee
-instead of treating a parsed `Value` as proof that keys were unique.
-[JSON specification](https://www.rfc-editor.org/rfc/rfc8259) ·
-[RON project and limitations](https://github.com/ron-rs/ron#limitations) ·
-[Postcard v1 wire format](https://postcard.jamesmunns.com/wire-format)
 
-Propose Serde for mapping typed wire records and application payload
-data to a common data model, and `serde_json` for UTF-8 JSON parsing,
-structured values and output. Both publish MIT OR Apache-2.0 licensing.
-Neither is in the current workspace lockfile. RON and Postcard remain
-alternatives, with permissive MIT or Apache-2.0 licensing. Keep the JSON
-adapter and its optional dependency feature in the scene layer.
-Review versions, features, transitive dependencies and licensing at
-008B.4 before adding anything to Cargo. Derive support is optional and
-belongs on wire types, never on the base ECS `Component` trait.
-[Serde data model](https://serde.rs/data-model.html) ·
-[Serde manifest](https://github.com/serde-rs/serde/blob/master/serde/Cargo.toml) ·
-[serde_json manifest](https://github.com/serde-rs/json/blob/master/Cargo.toml) ·
-[serde_json Value](https://docs.rs/serde_json/latest/serde_json/value/enum.Value.html) ·
-[RON manifest](https://github.com/ron-rs/ron/blob/master/Cargo.toml) ·
-[Postcard license](https://github.com/jamesmunns/postcard#license)
+Strict UTF-8 JSON is the version-1 authored format. JSON is convenient
+for text diffs and external tools. Arrays retain authored entity and
+component records until their IDs and keys can be checked for duplicates.
+The format keeps payload schemas application-defined.
 
-### Example JSON, proposed
+Enable the optional engine feature in an application manifest.
+
+```toml
+gamorama5000-engine = { path = "path/to/crates/engine", features = ["scene-json"] }
+```
+
+The owner approved exact versions Serde 1.0.229 and serde_json 1.0.154.
+Both enable `std` explicitly with default features disabled. serde_json
+also enables `float_roundtrip`. Both use MIT OR Apache-2.0 licenses.
+The active adapter graph also includes serde_core 1.0.229 (MIT OR
+Apache-2.0), memchr 2.8.3 (Unlicense OR MIT), itoa 1.0.19 (MIT OR
+Apache-2.0) and zmij 1.0.23 (MIT). The adapter uses Serde visitors and
+borrowed serialization wrappers without derive. This keeps serialization
+traits out of the ECS and the format-independent scene API.
+[Serde source package](https://docs.rs/crate/serde/latest/source/Cargo.toml.orig) ·
+[serde_json release](https://github.com/serde-rs/json/releases/tag/v1.0.154) ·
+[serde_json features](https://docs.rs/crate/serde_json/latest/features)
+
+Cargo features are additive across uses of the same crate version.
+The engine leaves `preserve_order`, `arbitrary_precision`, `raw_value`
+and `unbounded_depth` disabled. If another dependency enables
+`preserve_order`, the writer still sorts keys at each payload object.
+If another dependency enables `arbitrary_precision`, serde_json can
+present numbers through the visitor's map callbacks. The adapter checks
+whether `Number::from_u128(u128::MAX)` is supported and returns
+`UnsupportedNumberConfiguration` before any parsing or file operation
+in that configuration. This preserves the meaning of literal payload
+objects and makes the incompatibility explicit. Applications that need
+serde_json's arbitrary-precision mode in the same dependency graph
+cannot use this adapter in that configuration. The focused tests
+verified both unifications. The adapter uses no raw-value pathway and
+keeps serde_json's internal recursion guard enabled.
+[Versioned number parser](https://raw.githubusercontent.com/serde-rs/json/v1.0.154/src/de.rs) ·
+[Versioned JSON number API](https://docs.rs/serde_json/latest/serde_json/value/struct.Number.html)
+
+### JSON version 1 example
+
 
 ```json
 {
@@ -340,6 +353,81 @@ belongs on wire types, never on the base ECS `Component` trait.
 ID 2 was issued earlier and is absent here. All `demo.*` keys
 belong to the application. The shape of a 2D transform is one schema.
 A 3D game could choose its own struct and coordinate conventions.
+
+The root requires `format_version`, `last_entity_id` and `entities`.
+The document format version describes the complete wire envelope and
+must be 1. The high-water mark is the unsigned last-issued ID. It may
+be zero for an empty initial document. Each entity requires `id`
+and `components`. IDs are positive `u32` values. A component record
+requires `key`, `version` and `data`. Keys use the existing
+namespaced key syntax. A component's positive `u32` schema version
+applies only to its key and is checked by codecs during staged loading.
+`data` may be any supported JSON value, including explicit `null`.
+Each structural object requires the fields listed above and rejects
+unknown fields. The checked document validates duplicate entity IDs
+and duplicate component keys. The tracked example fixture adds
+references, Unicode and a null payload.
+[Golden JSON fixture](../crates/engine/testdata/scene-v1.json)
+
+### Adapter API and parsing
+
+Use `scene::json::{parse_json, read_json, encode_json, write_json}`
+with `JsonSceneLimits`. The in-memory functions work with UTF-8 bytes.
+File reads and writes accept a path. The document type
+`JsonSceneDocument` is an alias for `SceneDocument<JsonValue>`.
+`JsonValue` and `JsonNumber` are re-exported for application codecs
+and programmatic payloads. The public module has a compiling example
+that parses, decodes, mutates an ECS component and saves authored data.
+A file reader can preserve unknown application schemas. The application
+calls `instantiate` with its registry separately.
+
+Visitors read property names as decoded strings. Structural visitors
+track fields as they are read. The recursive payload visitor checks
+the current map before reading or inserting a value, including objects
+inside arrays. Escaped forms of a property name compare by decoded
+name. Checking after conversion to a generic map would lose duplicates.
+Excess entity or component records fail in their Serde sequence seed
+before the record begins decoding. The parser checks UTF-8 and accepts
+only JSON whitespace after one complete root. Malformed data and
+adapter policy failures retain parser line and column when available.
+Structural fields and array positions are recorded, and entity IDs are
+included when the input has supplied them. Checked document validation
+also supplies context for authored invariant failures.
+
+Structural numbers require unsigned decimal integer tokens and must
+fit in `u32`. Fractional and exponent forms, negative zero, quoted
+numbers and out-of-range numbers are rejected. Payload integers within
+the signed or unsigned 64-bit range are exact, using the signed range
+for negative integers. Larger integer tokens may decode as finite
+binary64 and lose integer precision. Fractions and exponent notation
+use binary64 rounding and tiny magnitudes can underflow. NaN and
+infinity spellings and magnitudes that overflow binary64 are rejected.
+`float_roundtrip` preserves the bits of supported finite values,
+including negative floating-point zero and subnormals, across
+write/read. The file does not preserve numeric token spelling or
+arbitrary decimal precision. Application codecs validate domain-specific
+ranges. Applications reading large unsigned integers in JavaScript may
+need tooling that preserves integers beyond its safe integer range.
+[JSON specification](https://www.rfc-editor.org/rfc/rfc8259) ·
+[Serde visitor guide](https://serde.rs/impl-deserialize.html) ·
+[serde_json Number](https://docs.rs/serde_json/latest/serde_json/value/struct.Number.html)
+
+Default input and output size limits are each 8 MiB. File reads check
+the actual bytes and use up to one probe byte beyond the limit. The
+default maximum nesting depth is 32 and the maximum configurable
+depth is 64. The root object counts as one level. Each nested object
+or array adds a level, including empty containers. Scalars do not
+add levels. The deepest structural object, a component, is level
+five. Parser and writer use this same convention. The existing
+`SceneLimits` defaults are 16,384 entities, 64 components per entity
+and 131,072 total components. These constraints apply to JSON
+files and the checked document, while the ECS has its own limits.
+Encoded size measures file data. Parser scratch storage, map nodes,
+decoded strings and collection capacity add memory. The adapter uses
+fallible reservation for file input and record and payload arrays
+where available. Some allocations in Serde, maps, strings and output
+buffers are infallible at the API level.
+
 
 ## Loading, ownership and activation
 
@@ -381,9 +469,11 @@ do additional work.
 ### API and activation
 
 `world()` and `world_mut()` borrow the World for ordinary ECS operations.
-`resolve(id)` returns the original runtime handle only while the World
-validates its token, slot and generation. Slot reuse and foreign World
-replacement leave the old binding invalid. `binding_count()` includes
+`resolve(id)` returns the original runtime handle only while the current
+World validates its token, slot and generation. Slot reuse keeps the old
+binding invalid. Lookup fails against a replacement World. Deliberately
+restoring the original World lets its still-live handles resolve again.
+`binding_count()` includes
 every authored binding created at instantiation, even after despawning
 its entity. Runtime-only spawns have no binding. An in-memory example
 with two components, a forward reference and a runtime mutation is
@@ -451,65 +541,78 @@ exact command are in `evidence/008b3/stage-C-release-observations.txt`.
 Direct final-archetype construction would need a new initialization and
 identity binding design and remains future work.
 
-## Planned saving and file error policy
+## Authored saving and file error policy
 
-Save the authored document first. The file writer validates envelope
-shape and configured limits before replacing the destination. Typed
-component validity and gameplay constraints are checked with codecs
-when loading or explicitly validating a document for play. The save
-operation preserves authored IDs and values. It takes no live world,
-so simulation changes, runtime-only entities and transient components
-stay outside the file.
+The writer saves the authored document. Gameplay changes, runtime-only
+entities and transient components live in the instance and do not
+appear in saved authored data. Applications that need to save gameplay
+progress would define a separate snapshot schema and selection policy.
 
-Runtime export is a separate future operation. An application would
-select bound live entities and opt-in codecs. Reverse-map runtime
-handles back to authored IDs, with explicit errors for a destroyed,
-foreign, unbound or excluded mandatory target. An optional authored
-field represents no target only when the value is genuinely absent.
-Avoid silently rewriting a dangling runtime handle to `null`.
-An editor should save its authored copy while play mode uses a
-separate instance. For a deliberate runtime export, the application
-decides which changed values may become authored data.
+The output is pretty UTF-8 with two-space indentation and a trailing
+newline. Structural fields use a fixed order. Entity IDs and
+component keys are ascending, payload object keys are explicitly
+ordered by decoded string, and array order is retained. Both memory
+and file writers validate programmatically edited documents against
+the configured collection, depth and byte limits. They use one
+bounded serializer. The output is deterministic for supported values
+and is intended for authored storage and readable diffs.
 
-Write UTF-8 with consistent indentation and a trailing newline.
-Emit entities in ascending numeric ID order, entries by component
-key and JSON object keys in a fixed order. Keep array order for
-schema-defined lists such as patrol points. This is deterministic
-under the supported writer, with no dependency on ECS query order.
-Avoid making that output a cryptographic canonical format.
+File output first validates the document and serializes to a bounded
+counting sink. It then exclusively creates a unique file next to the
+destination, writes bounded bytes, flushes, syncs and closes that file
+before one same-directory rename. The destination stays untouched
+through the preflight, write, flush and sync phases. The temporary
+file is removed on a recoverable failure where possible. Replacement
+never falls back to deleting the destination. A crash, process exit
+or cleanup permission error may leave a temp file. Use a destination
+directory controlled by the application. Concurrent writers have
+no coordination or conflict detection. If their replacements succeed,
+the later one can overwrite the earlier result.
 
-Validate and encode into a uniquely created temporary file adjacent
-to the destination. Flush the writer, sync the temporary file, close
-it and attempt same-directory replacement. Keep the destination
-intact until the replacement call. On an error before that call,
-clean up the temporary file where possible. Never delete the old
-file as a fallback if replacement is refused. Report replacement
-errors separately, including paths and the underlying OS error.
-Local Windows sharing modes, network filesystems and power-loss
-durability have platform-specific behavior. Verify supported local
-filesystems and a blocked destination in 008B.4. Directory metadata
-durability and concurrent writers would need separate guarantees.
+On the tested Windows NTFS workspace, saving to a new file and replacing
+an existing file both succeeded. Holding the destination open without
+delete sharing produced `PermissionDenied` with raw OS error 5 during
+replacement. The old bytes remained intact and the temporary was
+removed. Retrying after closing the handle succeeded. Network filesystem
+and other platform behavior can differ. File sync alone provides no
+directory metadata sync or universal power-loss guarantee.
 [Rust rename semantics](https://doc.rust-lang.org/std/fs/fn.rename.html) ·
 [Rust file sync semantics](https://doc.rust-lang.org/std/fs/struct.File.html#method.sync_all)
 
 | Failure | Policy and context |
 | --- | --- |
-| I/O or malformed JSON | Reject, preserving underlying error, path, phase and parser location where available. Reject extra input and duplicate properties. |
-| Shape, duplicate ID/key or unsupported schema | Reject before row construction. Attach format version or entity ID, component key and version. |
-| Invalid payload value | A codec reports field context and expected range or shape. Check finite floats and application domain, such as positive scales, after conversion. JSON cannot represent NaN or infinity. |
-| Broken reference | Reject the invalid representation or missing target, reporting source entity, component, field and target ID. |
-| Excessive input | Bound reading and collections, keep parser recursion protection and reject over-budget values without publishing a world. |
-| Partial reconstruction failure | Drop the staged instance and return the phase and typed ECS or codec error. Preserve the active instance. |
+| Open or read failure | Report operation, path and underlying I/O error. |
+| Invalid UTF-8 or malformed JSON | Report byte offset for UTF-8 failures or parser location for malformed JSON. |
+| Duplicate properties, invalid structural fields or depth and count limits | Report the issue, record context and parser diagnostics when available. |
+| Unsupported file version or document invariant | Preserve the typed `SceneError`. |
+| Output bounds or serialization failure | Fail before replacement. Remember the destination path for file saves. |
+| Temporary-file creation, write, flush, sync or replacement failure | Report operation, destination, associated temporary path if available and the underlying I/O error. |
+| Unknown component schema, invalid payload or dangling reference | The separate codec and staging API reports schema and authored record context without changing an active instance. |
 
-The document implements configurable limits of 16,384 entities,
-64 component records per entity and 131,072 records per document by
-default. Candidate additional limits for 008B.4 are 8 MiB of input
-and 32 levels of JSON nesting. Use checked accumulation and capped reading before building
-collections. Apply component field limits such as bounded strings and
-arrays in the relevant codec, and test the overall allocation impact
-of many tiny payloads. The defaults are provisional, do not limit
-the ECS, and can be adjusted using representative authored scenes.
-Keep any later relationship validation bounded and iterative.
+### Bounded release observations
+
+This in-memory characterization used Windows x86-64 MSVC,
+rustc 1.100.1 and an Intel Core i9-12900KF. Fixtures contain integer
+health on every row, a short string on every third row and a null
+marker on every seventh. Fixture generation, verification and
+destruction were outside timed spans. Each range covers three trials
+after one warm-up. These samples are exploratory and exclude filesystem
+operations.
+
+| Entities | Component records | Encoded bytes | Parse ms | Encode ms | Instantiate ms | Parse then instantiate ms |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 1,475 | 217,978 | 0.501–0.584 | 0.470–0.476 | 0.221–0.239 | 0.763–0.773 |
+| 10,000 | 14,761 | 2,203,583 | 5.132–5.289 | 4.602–4.776 | 2.217–2.342 | 7.591–8.789 |
+
+Selected retained document storage at 10,000 entities included
+320,000 bytes of live entity records, 2,560,000 bytes of component
+vector capacity and 36,294 bytes of payload string capacity. This
+subset excludes record keys, unused root vector capacity, allocator
+overhead, input/output buffers, parser scratch and ECS storage. It
+illustrates why the byte limit and total memory are different
+quantities. No peak process memory was measured. Logs and the exact
+command are in `evidence/008b4/stage-D-release-observations.txt`.
+
 
 ## Future integration
 
@@ -571,11 +674,10 @@ rustc --edition 2024 --test -D warnings --extern "gamorama5000_engine=$engine" @
 | 008B.1 Document model and identity, implemented | Format-independent model, public ID and key types, structural validation and explicit in-memory ID issuance. Payloads remain opaque. | Tests cover duplicate and zero IDs, high-water mark validation and exhaustion, repeated component keys, deterministic canonical ordering and cap boundaries. No codecs, files or ECS changes. |
 | 008B.2 Typed codec registration, implemented | Public registration and schema inspection, read-only resolver and internal typed registration/decoding/insertion. | Tests reject duplicate primary keys and Rust types, unknown keys and versions. They verify owning and marker components, absent or dangling references, typed insertion and conflict preservation. |
 | 008B.3 Staged instantiation, implemented | Create a fresh instance after schema preflight. Bind all entities, reconstruct with typed codecs, then return the complete instance to the application. | Tests cover sparse IDs, forward and cyclic links, optional and invalid references, ten component types, independent worlds, stale bindings and failure isolation. |
-| 008B.4 JSON and document saving | Depends on staging and separate approval of Serde and serde_json. Add the optional JSON adapter, bounded parser and same-directory save path. | Golden sample and deterministic write/read; malformed, duplicate, deep and oversized input; unsupported version; existing file preserved for invalid input and blocked replacement on supported Windows filesystem. No runtime saves, binary format or migrations framework. |
+| 008B.4 JSON and document saving, implemented | Optional JSON adapter, strict bounded parser, deterministic serialization and same-directory file replacement. | Tests cover golden bytes, malformed and excessive input, nested duplicates, exact supported numbers, staged codec integration and Windows locked-destination preservation. |
 | 008B.5 Sandbox integration | Depends on JSON and staging. Add a selectable demo with a small authored scene, application-owned resource mapping and reload/reset controls. | Verify headless replacement and failure; native smoke confirms rendering, controls, reload/reset, resource reuse and unchanged existing modes. No editor, general assets or scene merge. |
 
 ## Remaining owner approvals
 
-- Review and accept 008B.3 before beginning file integration.
-- Approve library releases, features and licensing before 008B.4 adds the JSON adapter.
-- Review file-level limits and the exact sandbox scenario for 008B.5.
+- Review and accept 008B.4 before beginning sandbox integration.
+- Review the selected authored fixture, file-level limits and the exact sandbox scenario for 008B.5.
