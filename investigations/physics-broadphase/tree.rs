@@ -12,6 +12,9 @@ use crate::store::{Store, filter};
 #[path = "tree_checks.rs"]
 mod checks;
 
+#[path = "tree_spatial.rs"]
+mod spatial;
+
 #[cfg(test)]
 #[path = "tree_tests.rs"]
 mod tests;
@@ -24,10 +27,27 @@ const MAX_STACK: usize = 4 * MAX_HEIGHT as usize + 8;
 const WORLD_BOUND: f64 = 1_100_000.0;
 const SHRINK_FACTOR: f64 = 4.0;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BuildPolicy {
+    #[default]
+    Baseline,
+    Spatial,
+}
+
+impl BuildPolicy {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Baseline => "baseline",
+            Self::Spatial => "spatial",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct TreeSettings {
     pub margin: f64,
     pub relative: f64,
+    pub build: BuildPolicy,
 }
 
 impl Default for TreeSettings {
@@ -35,6 +55,7 @@ impl Default for TreeSettings {
         Self {
             margin: 0.10,
             relative: 0.05,
+            build: BuildPolicy::Baseline,
         }
     }
 }
@@ -97,6 +118,14 @@ impl Bounds {
     fn perimeter(self) -> f64 {
         let span = self.max - self.min;
         2.0 * (span.x + span.y)
+    }
+
+    fn overlap_fraction(self, other: Self) -> f64 {
+        let overlap_x = self.max.x.min(other.max.x) - self.min.x.max(other.min.x);
+        let overlap_y = self.max.y.min(other.max.y) - self.min.y.max(other.min.y);
+        let a = self.max - self.min;
+        let b = other.max - other.min;
+        overlap_x.max(0.0) * overlap_y.max(0.0) / (a.x * a.y).min(b.x * b.y)
     }
 
     fn valid(self) -> bool {
@@ -601,8 +630,13 @@ impl Candidate for Tree {
             .ok_or(Error::Limit("tree nodes"))?
             .saturating_sub(1);
         tree.reserve_nodes(nodes)?;
-        for &proxy in initial {
-            tree.insert(proxy)?;
+        match settings.build {
+            BuildPolicy::Baseline => {
+                for &proxy in initial {
+                    tree.insert(proxy)?;
+                }
+            }
+            BuildPolicy::Spatial => tree.build_spatial(initial)?,
         }
         tree.publish(Counts::default(), Traversal::default());
         Ok(tree)
@@ -646,6 +680,7 @@ impl Candidate for Tree {
     fn quality(&self) -> impl Iterator<Item = (&'static str, f64)> {
         let (mut perimeters, mut inflation, mut max_inflation, mut max_balance) =
             (0.0, 0.0, 0.0_f64, 0);
+        let (mut overlap_sum, mut overlapping, mut internal) = (0.0, 0, 0);
         for node in &self.nodes {
             match node.kind {
                 Kind::Free(_) => continue,
@@ -656,8 +691,12 @@ impl Candidate for Tree {
                     max_inflation = max_inflation.max(ratio);
                 }
                 Kind::Branch([a, b]) => {
-                    max_balance =
-                        max_balance.max(self.node(a).height.abs_diff(self.node(b).height));
+                    let (a, b) = (self.node(a), self.node(b));
+                    max_balance = max_balance.max(a.height.abs_diff(b.height));
+                    let overlap = a.bounds.overlap_fraction(b.bounds);
+                    overlap_sum += overlap;
+                    overlapping += usize::from(overlap > 0.0);
+                    internal += 1;
                 }
             }
             perimeters += node.bounds.perimeter();
@@ -675,9 +714,17 @@ impl Candidate for Tree {
                 ),
                 ("tree_max_fat_ratio", max_inflation),
                 ("tree_max_balance", f64::from(max_balance)),
+                (
+                    "tree_sibling_overlap_mean",
+                    overlap_sum / internal.max(1) as f64,
+                ),
+                (
+                    "tree_sibling_overlap_fraction",
+                    overlapping as f64 / internal.max(1) as f64,
+                ),
             ]
         } else {
-            [("", 0.0); 4]
+            [("", 0.0); 6]
         };
         normalized.into_iter().filter(move |_| present)
     }

@@ -433,6 +433,10 @@ constructor, first complete tick and their matched sum. [Candidate details](PHYS
   and verified its structure, fat bounds, complete traversal and
   lifecycle. Shared sampled observations and startup reporting are
   available to the optimized candidates.
+- **009A.2D.0** measured an opt-in spatial tree build against the
+  009A.2C default at identical fat padding. The recommendation
+  awaits owner approval. Freeze the explicit build flag with the
+  other candidate settings. [Spatial build evidence](PHYSICS_TREE_SPATIAL_QUALITY.md)
 - **009A.2D** uses the owner-reviewed frozen matrix and configurations.
   Preflight resources and correctness for every interpreted case.
   Preserve raw attempts and actual coverage. Evaluate exactness

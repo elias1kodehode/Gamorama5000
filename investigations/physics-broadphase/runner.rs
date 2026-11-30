@@ -12,7 +12,7 @@ use crate::state::State;
 use crate::sweep::{AxisPolicy, Sweep, SweepSettings};
 use crate::timing::{STAGES, aggregate, measure_tick};
 use crate::trace::{Density, Family, Recipe, Trace};
-use crate::tree::{Tree, TreeSettings};
+use crate::tree::{BuildPolicy, Tree, TreeSettings};
 use crate::verify::{self, Faults, MAX_NEIGHBOR_CHECKS, MAX_SAMPLED, compare, pair_digest};
 
 const DEFAULT_SEED: u64 = 12345;
@@ -56,8 +56,10 @@ impl Algorithm {
                 s.repair
             ),
             Self::Tree(s) => format!(
-                "--candidate tree --margin {} --relative {}",
-                s.margin, s.relative
+                "--candidate tree --margin {} --relative {} --tree-build {}",
+                s.margin,
+                s.relative,
+                s.build.name()
             ),
         }
     }
@@ -76,7 +78,7 @@ pub const USAGE: &str = "broadphase [inspect|verify|sample|observe|observe-sampl
     observe/observe-sampled CONTROL sets passes (1-12, default 3) after one warm-up.\n\
     inspect replays state without pairs and accepts no CONTROL.\n\
     --candidate reference|grid|sweep|tree  [grid: --cell M --large N] [sweep: --axis x|y|adaptive --repair N]\n\
-    tree: --margin M (absolute padding) --relative F (fraction of side length).\n\
+    tree: --margin M --relative F --tree-build baseline|spatial (baseline default).\n\
     sample/observe-sampled require an optimized candidate; --samples N (1-128), --audit-seed U64.\n\
     observe-sampled checks neighborhoods at the first and last normal ticks of each pass.";
 
@@ -267,6 +269,14 @@ fn parse_flags(flags: &[String]) -> Result<FlagOptions, Error> {
             "--relative" => {
                 tree_flags = true;
                 tree.relative = v.parse().map_err(|_| invalid)?;
+            }
+            "--tree-build" => {
+                tree_flags = true;
+                tree.build = match v {
+                    "baseline" => BuildPolicy::Baseline,
+                    "spatial" => BuildPolicy::Spatial,
+                    _ => return Err(invalid),
+                };
             }
             "--samples" => {
                 let value = v.parse().map_err(|_| invalid)?;

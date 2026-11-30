@@ -4,7 +4,8 @@ Assignment 009A.2B implemented the isolated grid and sweep candidates.
 009A.2C adds the dynamic tree and shared sampled observation.
 The 009A.1 bounds and the 009A.2A exhaustive oracle define correctness.
 Production algorithm selection remains open.
-[Shared broad-phase protocol](PHYSICS_BROADPHASE_PROTOCOL.md)
+[Shared broad-phase protocol](PHYSICS_BROADPHASE_PROTOCOL.md) ·
+[009A.2D.0 spatial construction investigation](PHYSICS_TREE_SPATIAL_QUALITY.md)
 
 ## Common lifecycle and runner
 
@@ -733,8 +734,9 @@ was measured and no production query APIs were implemented.
 ## Proposed 009A.2D comparison
 
 The owner approved grid 6 m / 64 memberships and sweep adaptive / 4
-for comparison. The proposed third setting is tree 0.10 m / 0.05
-relative. The grid and sweep each received five primary tuning
+for comparison. The proposed third setting is tree spatial build
+with 0.10 m / 0.05 relative padding, pending owner review. The tree
+CLI retains baseline by default. The grid and sweep each received five primary tuning
 settings on coherent, mixed, teleports and vertical in 009A.2B.
 The tree received five settings on the same four workloads in
 009A.2C. Each received bounded confirmation work. Freeze candidate

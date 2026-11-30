@@ -1,5 +1,71 @@
 use std::time::Duration;
 
+#[test]
+fn spatial_ties_preserve_subtree_membership_under_reversed_initial_input() {
+    fn leaves(tree: &Tree, node: u32, order: &mut Vec<ColliderId>) {
+        match tree.node(node).kind {
+            Kind::Leaf(index) => order.push(tree.store.proxies[index as usize].id),
+            Kind::Branch([left, right]) => {
+                leaves(tree, left, order);
+                leaves(tree, right, order);
+            }
+            Kind::Free(_) => unreachable!(),
+        }
+    }
+
+    let mut state = State::default();
+    let forward: Vec<_> = (0..65)
+        .map(|i| spawn(&mut state, i, circle(-7.0, 15.0, 1.0)))
+        .collect();
+    let reversed: Vec<_> = forward.iter().copied().rev().collect();
+    let a = Tree::configured(&forward, spatial()).unwrap();
+    let mut b = Tree::configured(&reversed, spatial()).unwrap();
+    a.validate(&state).unwrap();
+    b.validate(&state).unwrap();
+    assert_eq!(b.store.proxies, reversed);
+    let (mut left, mut right) = (Vec::new(), Vec::new());
+    leaves(&a, a.root, &mut left);
+    leaves(&b, b.root, &mut right);
+    assert_eq!(left, right);
+    assert!(left.windows(2).all(|p| p[0] < p[1]));
+    assert_eq!(a.node(a.root).height, 7);
+    assert_eq!(a.memory().scratch_bytes, 0);
+    let mut output = Output::default();
+    assert_eq!(
+        current(&state, &mut b, &mut output, &deadline()).accepted,
+        2080
+    );
+}
+
+#[test]
+fn spatial_empty_and_sparse_slot_initialization_reuses_original_lifecycle() {
+    let timer = deadline();
+    let mut state = State::default();
+    let mut tree = Tree::configured(&[], spatial()).unwrap();
+    let mut output = Output::default();
+    assert_eq!(current(&state, &mut tree, &mut output, &timer).accepted, 0);
+    let old = spawn(&mut state, 0, circle(0.0, 0.0, 0.5));
+    let retained = spawn(&mut state, 1, circle(0.0, 0.0, 0.5));
+    state.apply(Change::Remove(old.id)).unwrap();
+    assert!(
+        matches!(Tree::configured(&[retained,retained],spatial()),Err(Error::UnexpectedInsert(id)) if id==retained.id)
+    );
+    let mut tree = Tree::configured(&[retained], spatial()).unwrap();
+    tree.validate(&state).unwrap();
+    let replacement = spawn(&mut state, 0, circle(0.0, 0.0, 0.5));
+    assert_ne!(replacement.id, old.id);
+    tree.apply(Change::Insert(replacement)).unwrap();
+    assert_eq!(
+        tree.apply(Change::Remove(old.id)),
+        Err(Error::Missing(old.id))
+    );
+    assert_eq!(current(&state, &mut tree, &mut output, &timer).accepted, 1);
+    apply(&mut state, &mut tree, Change::Remove(retained.id));
+    apply(&mut state, &mut tree, Change::Remove(replacement.id));
+    assert_eq!(current(&state, &mut tree, &mut output, &timer).accepted, 0);
+    assert_eq!(tree.free_count, 3);
+}
+
 use super::*;
 use crate::contract::{BodyId, BodyKind, Policy};
 use crate::reference;
@@ -57,11 +123,19 @@ fn zero() -> TreeSettings {
     TreeSettings {
         margin: 0.0,
         relative: 0.0,
+        ..TreeSettings::default()
+    }
+}
+
+fn spatial() -> TreeSettings {
+    TreeSettings {
+        build: BuildPolicy::Spatial,
+        ..TreeSettings::default()
     }
 }
 
 #[test]
-fn all_recipes_exact_in_three_configurations() {
+fn all_recipes_exact_in_both_builders_and_original_fat_configurations() {
     for family in Family::ALL {
         for (seed, density) in [(12345, Density::Expanding), (77123, Density::Fixed)] {
             let recipe = Recipe {
@@ -79,7 +153,9 @@ fn all_recipes_exact_in_three_configurations() {
                 TreeSettings {
                     margin: 0.0,
                     relative: 0.2,
+                    ..TreeSettings::default()
                 },
+                spatial(),
             ] {
                 replay(&trace, settings, &timer);
             }
@@ -122,6 +198,7 @@ fn long_coherent_realistic_teleport_and_lifecycle_traces() {
         )
         .unwrap();
         replay(&trace, TreeSettings::default(), &timer);
+        replay(&trace, spatial(), &timer);
     }
 }
 
@@ -245,6 +322,16 @@ fn adversarial_insertions_remain_bounded_and_release_all_slots() {
         assert_eq!(peak_slots, 2 * N - 1);
         assert!(height <= height_bound(N));
         assert!(tree.work.refits < 3 * N as u64 * u64::from(MAX_HEIGHT));
+        let bulk = Tree::configured(&initial, spatial()).unwrap();
+        bulk.validate(&state).unwrap();
+        assert_eq!(bulk.node(bulk.root).height, N.ilog2());
+        assert_eq!(bulk.work.rotations, 0);
+        assert_eq!(bulk.nodes.len(), peak_slots);
+        println!(
+            "spatial-order {pattern} leaves={N} height={} requested_order_bytes={}",
+            bulk.node(bulk.root).height,
+            N * size_of::<u32>()
+        );
         if pattern == "ascending-x" {
             let mut output = Output::default();
             assert_eq!(
@@ -292,6 +379,7 @@ fn tight_pairs_begin_and_end_inside_unmodified_fat_leaves() {
         TreeSettings {
             margin: 0.25,
             relative: 0.0,
+            ..TreeSettings::default()
         },
     )
     .unwrap();
@@ -359,6 +447,7 @@ fn size_changes_rotation_and_static_teleports_reuse_leaf_nodes() {
         .fatten(TreeSettings {
             margin: 32.0,
             relative: 1.0,
+            ..TreeSettings::default()
         })
         .unwrap();
     assert!(fat.valid() && fat.contains(Bounds::from(shapes[2].aabb())));
@@ -526,7 +615,7 @@ fn sampled_observation_plans_only_selected_boundaries_on_every_pass() {
                 .collect::<Vec<_>>(),
         )
     };
-    let phrase = "observe-sampled realistic 25000 4 12345 expanding 3 --candidate tree --margin 0.1 --relative 0.05 --samples 32 --audit-seed 7";
+    let phrase = "observe-sampled realistic 25000 4 12345 expanding 3 --candidate tree --margin 0.1 --relative 0.05 --tree-build spatial --samples 32 --audit-seed 7";
     assert_eq!(parse(phrase).unwrap().reproduction(1), phrase);
     assert!(parse("observe-sampled --candidate grid --samples 32").is_ok());
     assert!(parse("observe-sampled --candidate sweep --samples 32").is_ok());
@@ -538,6 +627,8 @@ fn sampled_observation_plans_only_selected_boundaries_on_every_pass() {
         "verify --candidate tree --relative inf",
         "verify --candidate grid --relative 0.1",
         "verify --candidate tree --cell 3",
+        "verify --candidate tree --tree-build unknown",
+        "verify --candidate grid --tree-build spatial",
     ] {
         assert!(parse(invalid).is_err(), "{invalid}");
     }
