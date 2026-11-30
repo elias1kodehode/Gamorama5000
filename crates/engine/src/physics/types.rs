@@ -2,6 +2,10 @@ use std::f64::consts::TAU;
 
 use super::{BodyId, ColliderId, PhysicsError};
 
+pub(super) const MAX_CENTER: f64 = 100_000.0;
+pub(super) const MIN_SIZE: f64 = 0.005;
+pub(super) const MAX_SIZE: f64 = 100.0;
+
 /// Center-of-mass position in meters and counterclockwise angle in radians.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Pose2d {
@@ -11,7 +15,7 @@ pub struct Pose2d {
 
 impl Pose2d {
     pub(super) fn validate(self) -> Result<(), PhysicsError> {
-        bounded(self.position, 100_000.0, "position")?;
+        bounded(self.position, MAX_CENTER, "position")?;
         bounded([self.angle], TAU, "angle")
     }
 }
@@ -123,10 +127,10 @@ pub enum Shape2d {
 impl Shape2d {
     pub(super) fn validate(self) -> Result<(), PhysicsError> {
         match self {
-            Self::Circle { radius } => range(radius, 0.005, 100.0, "circle radius"),
+            Self::Circle { radius } => range(radius, MIN_SIZE, MAX_SIZE, "circle radius"),
             Self::Box { half_extents } => {
                 for extent in half_extents {
-                    range(extent, 0.005, 100.0, "box half extent")?;
+                    range(extent, MIN_SIZE, MAX_SIZE, "box half extent")?;
                 }
                 Ok(())
             }

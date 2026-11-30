@@ -44,8 +44,17 @@ use std::fmt;
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+mod collision;
+mod geometry;
 mod storage;
 mod types;
+#[cfg(feature = "profiling")]
+pub use collision::CollisionTimings;
+pub use collision::{
+    ColliderPair, CollisionDetection, CollisionStats, CollisionStorage, ContactKind,
+    ContactManifold2d, ContactPoint2d,
+};
+pub use geometry::{Face as ContactFace, Feature as ContactFeature};
 pub use types::*;
 
 use storage::{Dense, LocalId};
@@ -69,7 +78,7 @@ pub struct BodyId {
 /// fn use_body(_: BodyId) {}
 /// fn use_collider_as_body(id: ColliderId) { use_body(id); }
 /// ```
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ColliderId {
     token: NonZeroU64,
     local: LocalId,
@@ -88,6 +97,9 @@ pub enum PhysicsError {
     CapacityExhausted,
     RevisionExhausted,
     ReservationFailed(TryReserveError),
+    CollisionLimit(&'static str),
+    CollisionGeometry(&'static str),
+    CollisionIntegrity(&'static str),
 }
 
 impl fmt::Display for PhysicsError {
@@ -103,6 +115,11 @@ impl fmt::Display for PhysicsError {
             Self::RevisionExhausted => f.write_str("physics revision exhausted"),
             Self::ReservationFailed(error) => {
                 write!(f, "could not reserve physics storage: {error}")
+            }
+            Self::CollisionLimit(resource) => write!(f, "collision detection exceeded {resource}"),
+            Self::CollisionGeometry(reason) => write!(f, "collision geometry failed: {reason}"),
+            Self::CollisionIntegrity(reason) => {
+                write!(f, "collision index failed validation: {reason}")
             }
         }
     }
@@ -184,6 +201,7 @@ pub struct PhysicsWorld2d {
     token: NonZeroU64,
     bodies: Dense<Body>,
     colliders: Dense<Collider>,
+    detection: collision::Detection,
 }
 
 impl PhysicsWorld2d {
@@ -194,6 +212,7 @@ impl PhysicsWorld2d {
             token: issue_token(&NEXT_WORLD)?,
             bodies: Dense::new(),
             colliders: Dense::new(),
+            detection: collision::Detection::default(),
         })
     }
 

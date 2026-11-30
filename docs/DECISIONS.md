@@ -354,6 +354,14 @@ attached. This keeps attach, edit and detach coherent while leaving
 compound ownership for a future decision.
 [Production world and lifecycle](PHYSICS_WORLD.md)
 
+009B.2A adopts the dynamic AABB tree with spatial median bulk
+construction, 0.10 m absolute padding and 0.05 relative padding.
+Checked shapes and bounds are derived from authoritative centered
+colliders. Complete sorted candidates and manifolds borrow world-owned
+buffers. Deterministic work caps fail the pass before publishing a
+partial result. Brute force remains an independent verification path.
+[Production collision detection](PHYSICS_COLLISION.md)
+
 ## Future proposals
 
 009A.3 proposes fixed 60 Hz stepping with warm-started two-point scalar
@@ -361,8 +369,7 @@ contacts, eight velocity sweeps and three bounded position sweeps for
 initial production verification. This configuration met the ordinary
 resting and 2/5/10-stack targets in the isolated research. Tall-stack,
 high-ratio and mixed-network results limit that recommendation.
-Production solver settings and the 009A.2D dynamic tree proposal
-await owner approval. [Solver evidence](PHYSICS_SOLVER.md) ·
+Production solver settings await owner approval. [Solver evidence](PHYSICS_SOLVER.md) ·
 [Broad-phase evaluation](PHYSICS_BROADPHASE_EVALUATION.md)
 
 Future library selections, simulation timing policies, engine subsystem

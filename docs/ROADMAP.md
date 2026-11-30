@@ -74,15 +74,16 @@ pilots. 009A.2B implements and pilots the uniform grid and sweep.
 and sampled verification. 009A.2D.0 verifies an opt-in spatial
 median build. The frozen 009A.2D comparison is complete and recommends
 a dynamic AABB tree with bulk construction for staged scene loads,
-pending external review and owner approval. The isolated 009A.3
+adopted in 009B.2A. The isolated 009A.3
 solver investigation is complete and proposes a warm-started,
 two-point scalar solver as a production verification starting point.
 Tall-stack and high-ratio stability limits remain open, alongside
-final tolerances, broad-phase policy and production integration.
+final tolerances and solver integration.
 009B.1 adds the production headless physics world with generational
 body and collider identities, dense storage and checked lifecycle
-operations. 009B.2 will address contact stepping and its publication
-contract after review.
+operations. 009B.2A adds production geometry, a dynamic AABB tree and
+bounded canonical contacts. Contact stepping and its publication
+contract remain for 009B.2B after review.
 Milestones 10 through 13 describe planned work.
 [Proposed physics architecture](PHYSICS_ARCHITECTURE.md) ·
 [Collision geometry research](PHYSICS_GEOMETRY.md) ·
@@ -91,7 +92,8 @@ Milestones 10 through 13 describe planned work.
 [Tree spatial-quality investigation](PHYSICS_TREE_SPATIAL_QUALITY.md) ·
 [Final broad-phase evaluation](PHYSICS_BROADPHASE_EVALUATION.md) ·
 [Contact solver investigation](PHYSICS_SOLVER.md) ·
-[Production physics world](PHYSICS_WORLD.md)
+[Production physics world](PHYSICS_WORLD.md) ·
+[Production collision detection](PHYSICS_COLLISION.md)
 
 [Windows smoke check](../README.md#manual-windows-smoke-check)
 

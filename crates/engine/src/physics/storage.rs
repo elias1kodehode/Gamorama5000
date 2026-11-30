@@ -4,13 +4,12 @@ use super::{PhysicsError, StorageStats};
 
 const SLOT_LIMIT: usize = u32::MAX as usize;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) struct LocalId {
     slot: u32,
     generation: u32,
 }
 
-#[cfg(test)]
 impl LocalId {
     pub(super) fn slot(self) -> u32 {
         self.slot

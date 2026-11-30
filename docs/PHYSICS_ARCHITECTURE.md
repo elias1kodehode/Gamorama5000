@@ -493,7 +493,7 @@ final filtering.
 construction when the initial collider set is available. Its steady
 movement and large sampled results support that choice. Bulk startup,
 incremental scene growth, memory and maintenance tails remain material
-costs. The recommendation awaits external review and owner approval.
+costs. 009B.2A adopts this tree as the approved production starting point.
 Update teleported proxies from the new pose. Swept bounds for CCD
 belong to a later experiment.
 [Grid, sweep and tree candidates](PHYSICS_BROADPHASE_CANDIDATES.md) ·
@@ -503,6 +503,13 @@ belong to a later experiment.
 [Box2D 3.2 dynamic tree](https://box2d.org/documentation/group__tree.html)
 
 ## Contact response and simulation pipeline
+
+009B.2A implements checked production geometry, the spatially
+bulk-built dynamic AABB tree, deterministic pair ordering and
+bounded manifold generation. The world can detect and publish
+borrowed contact results without advancing time. The contact
+response and completed-step pipeline described below remain for
+009B.2B. [Production collision detection](PHYSICS_COLLISION.md)
 
 A frictionless pair impulse is a good first correctness fixture.
 Resolving several pairs once, with independent corrections, can
@@ -895,10 +902,11 @@ review these decisions before the relevant follow-up proceeds.
 | 009A.2B — grid and sweep | Implemented isolated candidates, exact shared-trace validation, independent neighborhood audits, index integrity and bounded tuning pilots. | Dynamic tree, final evaluation and production selection. |
 | 009A.2C — dynamic AABB tree | Implemented balanced fat-bound tree, full integrity checks, exact and sampled verification, bounded pilot tuning and startup reporting. | Final comparison and production selection. |
 | 009A.2D.0 — tree spatial quality | Verified an opt-in median build against the original tree in matched pilot cases. | Final comparison and production selection. |
-| 009A.2D — controlled comparison | Completed frozen desktop comparison with exact and sampled coverage, launch statistics, lifecycle costs and memory. Recommends a dynamic AABB tree with spatial bulk build, pending owner approval. | Integration and solver. |
+| 009A.2D — controlled comparison | Completed frozen desktop comparison with exact and sampled coverage, launch statistics, lifecycle costs and memory. Recommended the dynamic AABB tree adopted in 009B.2A. | Integration and solver. |
 | 009A.3 — contact dynamics | Completed isolated semi-implicit stepping and sequential impulse measurements. Recommends 60 Hz, warm eight with two scalar points and three bounded position sweeps for initial verification. Tall stacks and high mass ratios remain limited. The proposal awaits review and owner approval. | Production code, CCD, sleeping, joints and multithreading. |
 | 009B.1 — world and shape ownership | Implemented headless authoritative state, generational handles, centered shapes, checked edits, lifecycle invariants and a release baseline. See the [production world contract](PHYSICS_WORLD.md). | Step budget, collision pipeline, ECS and rendering integration. |
-| 009B.2 — contact stepping | Integrate the approved broad/narrow paths and bounded solver into the 2D world. Verify circle impacts, angular/box floor and stack cases with approved tolerances and post-step state contracts. | CCD, caching beyond validated scope, sleeping and joints. |
+| 009B.2A — collision detection | Implemented production geometry, the approved dynamic tree, canonical and bounded candidates, and borrowed contacts. Verified against the historical geometry and an exhaustive pair oracle. [Contract and baseline](PHYSICS_COLLISION.md) | Time advancement, solver, contact persistence and events. |
+| 009B.2B — contact stepping | Integrate bounded fixed stepping and response with the production collision path. Verify circle impacts, angular/box floor and stack cases with approved tolerances and post-step state contracts. | CCD, caching beyond validated scope, sleeping and joints. |
 | 009B.3 — ECS/scene integration and queries | Add explicit application bridge and publish render snapshots. Test staged reset/failure, kinematic prescribed motion, filters, sensor overlaps and basic read-only queries as approved. | Automatic ECS synchronization, arbitrary game components, runtime saves and renderer-owned state. |
 | 009C.1 — demonstrations and baselines | Add a selectable demo for falling, bouncing, stacked, game-driven and trigger scenarios. Verify with native and headless tests, preserving old modes. Publish controlled CPU baselines with synchronized fixture descriptions. | New collision algorithms, 3D and unexplained tuning. |
 | Later scoped extensions | Propose CCD with measured tunneling fixtures, sleeping/waking with island and reactivation tests, then joints with constraint residuals. Order and public APIs require separate review. | Unapproved production changes. |

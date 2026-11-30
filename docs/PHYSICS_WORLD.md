@@ -64,11 +64,10 @@ Reservations are additional counts, and there is no bulk-transaction
 API. Dense row pairs can be borrowed internally through the checked
 disjoint slice mechanism when the next assignment needs it.
 
-Shapes carry the dimensions and centered pose convention needed for
-the checked geometry. Direct geometry transfer, broad-phase proxy
-construction and the fixed-step pipeline belong to 009B.2. The
-research-recommended spatial tree and brute-force oracle remain
-available in their isolated investigations.
+Shapes carry dimensions and the centered-pose convention. 009B.2A
+uses those values to construct checked production geometry and
+maintain a dynamic AABB tree. The fixed-step pipeline remains for
+009B.2B. [Production collision detection](PHYSICS_COLLISION.md)
 
 ## Public workflow
 
@@ -112,10 +111,11 @@ collider identity. Collider replacement is expressed as one
 in-place shape edit or as separate detach/attach operations when
 a fresh identity is needed.
 
-The module currently exposes no step, overlap query, synchronization,
-event delivery or pose interpolation API. Ordinary state access and
-editing use the current authoritative pose. Physics integration and
-contact error publication remain for 009B.2. Body type conversion,
+The module exposes a borrowed detection result and no step, independent
+spatial-query, synchronization, event delivery or pose interpolation
+API. Ordinary state access and editing use the current authoritative
+pose. Physics integration and completed-step publication remain for
+009B.2B. Body type conversion,
 compound mass, offsets, and serialization require later design.
 
 ## Release lifecycle baseline
