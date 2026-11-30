@@ -731,61 +731,22 @@ cells, and sweep can exploit its sorted axis for interval searches.
 These are architectural possibilities. No query performance
 was measured and no production query APIs were implemented.
 
-## Proposed 009A.2D comparison
+## Final 009A.2D comparison
 
-The owner approved grid 6 m / 64 memberships and sweep adaptive / 4
-for comparison. The proposed third setting is tree spatial build
-with 0.10 m / 0.05 relative padding, pending owner review. The tree
-CLI retains baseline by default. The grid and sweep each received five primary tuning
-settings on coherent, mixed, teleports and vertical in 009A.2B.
-The tree received five settings on the same four workloads in
-009A.2C. Each received bounded confirmation work. Freeze candidate
-source hashes and settings before the final trials. Retain grid 3 m,
-sweep adaptive / 1 and tree 0.30 m / 0.10 for separately labeled
-sensitivity if the owner approves it in advance. Cell crowding
-and large fallback, wrong-axis encounters, and loose or drifting
-tree bounds are distinct risks and deserve distinct diagnostics.
+The frozen grid used 6 m cells and a 64-membership threshold. Sweep
+used the adaptive axis and repair limit 4. The tree used explicit
+spatial bulk construction with 0.10 m absolute and 0.05 relative
+padding. The tree CLI still defaults to the sequential build.
+The preceding pilot settings remain historical tuning evidence.
 
-Use the existing proposed matrix and the same two proposed final
-seeds, 20261130 and 416993, after review. Use 100 for analytical
-boundaries and small cold cost, 1k for regular and churn,
-10k for selected expanding sparse, static-heavy and fixed-density
-stress, and 100k only as an explicitly bounded supplementary tier.
-Density-insensitive lane and dense fixtures retain their documented
-placement. Retain the provisional independent holdouts mixed 1k
-fixed (seed 9191829), teleports 10k expanding (724151), and the
-mirrored 100k lane. Use the same trace and counts for every
-candidate. Preflight output, oracle, per-candidate work and memory.
-Use the already documented smaller dense limits and report all
-larger cases that exit incomplete. [Evaluation matrix](PHYSICS_BROADPHASE_PROTOCOL.md#candidate-design-and-configuration)
+The desktop run completed all 40 active primary exact cases and all
+independent holdouts. Reference timing was capped separately. Sweep
+reached its projected-encounter limit on both 100k ordinary sparse
+families and completed the zero-output 100k lanes. Grid and tree
+completed every sampled large case. The results retain exact and
+sampled coverage, startup and phase costs, tail behavior, memory,
+raw diagnostics and budget exits as separate evidence.
 
-Use full exact and integrity coverage where the budgets permit.
-For large timed cases require exact smaller companions, an
-independent lane check where applicable, and the same predetermined
-first/last sampled neighborhoods at the same seed and population.
-Capture completeness scope separately from soundness, and never
-treat an incomplete run or an unsampled neighborhood as exact.
-
-Use matched cold constructor, first complete tick and their
-per-pass sum, changed and unchanged ticks, and phase-separated
-lifecycle costs. Propose one complete warm-up trace and three
-timed traces per fresh process, three fresh repetitions per case,
-and cyclic candidate launch order across repeats. For long traces,
-report per-workload and per-phase latencies with sample counts,
-min/max/mean/median and the existing tail minimum counts. Choose
-one shared verified CPU affinity mask and record power plan and
-background-load conditions where available. If pinning is
-unavailable, keep inherited runs separate and record the condition.
-Retain every attempt, including clock, memory and incomplete exits.
-For fast cases whose results fall near clock resolution, report
-that limitation or freeze a common batching experiment first.
-
-Keep unordered output as the primary contract. A separate common
-globally ordered run could sort every result by full IDs inside the
-timed candidate boundary. Use the same sort for every candidate.
-Show live and reserved capacity at build, first tick, sustained
-movement, contraction and growth. Compare startup, sustained
-throughput, tails, robustness to sizes and density, retained memory,
-model complexity and future queries. Keep budget outcomes visible
-as incomplete rather than latencies. No aggregate weights,
-production ranking or final execution is approved by this handoff.
+The evaluation recommends a single dynamic AABB tree with spatial
+bulk build where scenes can stage colliders. Production selection
+awaits owner approval. [Frozen protocol and results](PHYSICS_BROADPHASE_EVALUATION.md)

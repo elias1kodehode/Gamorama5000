@@ -210,11 +210,10 @@ its inputs would exist in a production application and the selection
 rule is frozen before evaluation. Use equal tuning opportunity and
 compare sensible implementations.
 
-The following is the proposed frozen comparison matrix for owner
-approval before 009A.2D. It proposes fixed recipe choices and seed separation.
-Determine common warm-up and repeat counts after sizing pilots, before
-comparison. Each row uses seeds 20261130 and 416993, where resources
-allow both.
+The following is the planning matrix used for 009A.2D. The sealed
+execution manifest and [final evaluation](PHYSICS_BROADPHASE_EVALUATION.md)
+give the actual cases, warm-up, repetitions, eligibility and sampled
+coverage. Each primary row uses seeds 20261130 and 416993.
 
 | Slice | Family | Population | Ticks | Density |
 | --- | --- | --- | --- | --- |
@@ -229,12 +228,10 @@ allow both.
 | Boundary correctness | Boundaries | 100 | 2 | Recipe-specific |
 | Inherent output | Dense | 100, 250 | 8 | Recipe-specific |
 
-Proposed holdouts use seed 9191829 on mixed/1k/fixed and seed 724151
-on teleports/10k/expanding, plus the mirrored sweep axis at 100k
-after its bounded trial. Run the holdouts with frozen implementations.
-Record any omitted or budget-ineligible configuration and reason.
-The 100k row is supplementary unless its achievable verification
-coverage is reviewed.
+The independent holdouts use seed 9191829 on mixed/1k/fixed, seed 724151
+on teleports/10k/expanding and seed 731129 on the mirrored vertical
+100k/2-tick lane. The large tier is supplementary and labeled with its
+sampled completeness scope.
 
 ## Timing, memory and execution
 
@@ -434,18 +431,14 @@ constructor, first complete tick and their matched sum. [Candidate details](PHYS
   lifecycle. Shared sampled observations and startup reporting are
   available to the optimized candidates.
 - **009A.2D.0** measured an opt-in spatial tree build against the
-  009A.2C default at identical fat padding. The recommendation
-  awaits owner approval. Freeze the explicit build flag with the
-  other candidate settings. [Spatial build evidence](PHYSICS_TREE_SPATIAL_QUALITY.md)
-- **009A.2D** uses the owner-reviewed frozen matrix and configurations.
-  Preflight resources and correctness for every interpreted case.
-  Preserve raw attempts and actual coverage. Evaluate exactness
-  first, then steady throughput, tails and worst cases, build,
-  lifecycle, static-heavy behavior, density and size sensitivity,
-  memory retention, setup robustness, implementation complexity
-  and future spatial queries. Keep weights and any production verdict
-  subject to separate approval. A single default, workload-selectable
-  configuration or a hybrid needs evidence from the actual trade-offs.
+  009A.2C default at identical fat padding.
+  [Spatial build evidence](PHYSICS_TREE_SPATIAL_QUALITY.md)
+- **009A.2D** evaluates the owner-reviewed frozen matrix and configurations
+  with resource preflight, exact and sampled correctness and per-launch
+  matched statistics. Raw attempts, slot exclusions and verification
+  coverage remain available for audit. The production recommendation
+  awaits external review and owner approval.
+  [Final evaluation](PHYSICS_BROADPHASE_EVALUATION.md)
 
 Narrow-phase follow-ups remain separate. Preserve `UnusableManifold`
 as an error and count it explicitly in any optional audit. Verify

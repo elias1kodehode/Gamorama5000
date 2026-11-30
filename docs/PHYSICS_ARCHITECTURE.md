@@ -480,15 +480,17 @@ collider IDs. Sensor events and production policy await later review.
 009A.2C implements and pilots an incrementally maintained dynamic
 AABB tree with balanced topology, retained fat volumes and tight
 final filtering.
-009A.2D.0 verified an optional spatial median tree build and
-recommends it for the comparison pending owner approval.
-009A.2D is the proposed controlled comparison, after the owner
-reviews the matrix and candidate tuning policy. Use shared motion traces and report
-maintenance, exact filtering, pair generation, duplicate traffic and
-complete tick costs. Update teleported proxies from the new pose.
-Swept bounds for CCD belong to a later experiment.
+009A.2D.0 verified an optional spatial median tree build. The frozen
+009A.2D comparison recommends one dynamic AABB tree, with spatial bulk
+construction when the initial collider set is available. Its steady
+movement and large sampled results support that choice. Bulk startup,
+incremental scene growth, memory and maintenance tails remain material
+costs. The recommendation awaits external review and owner approval.
+Update teleported proxies from the new pose. Swept bounds for CCD
+belong to a later experiment.
 [Grid, sweep and tree candidates](PHYSICS_BROADPHASE_CANDIDATES.md) ·
 [Tree construction comparison](PHYSICS_TREE_SPATIAL_QUALITY.md) ·
+[Final broad-phase evaluation](PHYSICS_BROADPHASE_EVALUATION.md) ·
 [Scott Le Grand, GPU Gems 3, chapter 32, 2007](https://developer.nvidia.com/gpugems/gpugems3/part-v-physics-simulation/chapter-32-broad-phase-collision-detection-cuda) ·
 [Box2D 3.2 dynamic tree](https://box2d.org/documentation/group__tree.html)
 
@@ -868,8 +870,8 @@ review these decisions before the relevant follow-up proceeds.
 | 009A.2A — broad-phase protocol | Completed isolated proxy contract, deterministic workloads, brute-force oracle, exact verifier and bounded reference observations. [Protocol](PHYSICS_BROADPHASE_PROTOCOL.md) | Optimized candidates and production policy. |
 | 009A.2B — grid and sweep | Implemented isolated candidates, exact shared-trace validation, independent neighborhood audits, index integrity and bounded tuning pilots. | Dynamic tree, final evaluation and production selection. |
 | 009A.2C — dynamic AABB tree | Implemented balanced fat-bound tree, full integrity checks, exact and sampled verification, bounded pilot tuning and startup reporting. | Final comparison and production selection. |
-| 009A.2D.0 — tree spatial quality | Verified an opt-in median build against the original tree in matched pilot cases. Proposed for the comparison. | Final comparison and production selection. |
-| 009A.2D — controlled comparison | Proposed frozen matrix comparison with matched correctness coverage, latency, work and memory accounting. | Native integration and solver. |
+| 009A.2D.0 — tree spatial quality | Verified an opt-in median build against the original tree in matched pilot cases. | Final comparison and production selection. |
+| 009A.2D — controlled comparison | Completed frozen desktop comparison with exact and sampled coverage, launch statistics, lifecycle costs and memory. Recommends a dynamic AABB tree with spatial bulk build, pending owner approval. | Integration and solver. |
 | 009A.3 — contact dynamics | Isolated semi-implicit stepping and sequential impulse comparisons. Exercise resting contact, stacking, angular response, friction, restitution and multiple budget/order variants. Record penetration and energy, validate warm-start and invalidation with fixed traces. | Production code, CCD, sleeping, joints and multithreading. |
 | 009B.1 — world and shape ownership | After design approval, implement headless dedicated ownership and the approved shape/handle contract. Test construction, stale and foreign handles, mutation boundaries, teleports and step budget. | ECS internals, renderer and broad features beyond the approved vertical slice. |
 | 009B.2 — contact stepping | Integrate the approved broad/narrow paths and bounded solver into the 2D world. Verify circle impacts, angular/box floor and stack cases with approved tolerances and post-step state contracts. | CCD, caching beyond validated scope, sleeping and joints. |

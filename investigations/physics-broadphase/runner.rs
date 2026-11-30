@@ -3,12 +3,12 @@ use std::mem::size_of;
 use std::time::{Duration, Instant};
 
 use crate::contract::{
-    Candidate, Counts, Deadline, Error, MAX_EXAMINATIONS, MAX_EXPECTED_PAIRS, Output, Pair,
+    Candidate, Change, Counts, Deadline, Error, MAX_EXAMINATIONS, MAX_EXPECTED_PAIRS, Output, Pair,
     unordered_pairs,
 };
 use crate::grid::{Grid, GridSettings};
 use crate::reference::{self, Reference};
-use crate::state::State;
+use crate::state::{Digest, State};
 use crate::sweep::{AxisPolicy, Sweep, SweepSettings};
 use crate::timing::{STAGES, aggregate, measure_tick};
 use crate::trace::{Density, Family, Recipe, Trace};
@@ -23,6 +23,7 @@ const WALL_SECONDS: u64 = 20;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Inspect,
+    Preflight,
     Verify(Option<usize>),
     Sample {
         tick: Option<usize>,
@@ -72,11 +73,12 @@ pub struct Config {
     pub algorithm: Algorithm,
 }
 
-pub const USAGE: &str = "broadphase [inspect|verify|sample|observe|observe-sampled] [WORKLOAD COUNT TICKS SEED [fixed|expanding [CONTROL]]] [FLAGS]\n\
+pub const USAGE: &str = "broadphase [inspect|preflight|verify|sample|observe|observe-sampled] [WORKLOAD COUNT TICKS SEED [fixed|expanding [CONTROL]]] [FLAGS]\n\
     Default: verify sparse-still 100 4 12345 expanding\n\
     verify/sample CONTROL selects one tick (0 is a separate initial check); default checks all.\n\
     observe/observe-sampled CONTROL sets passes (1-12, default 3) after one warm-up.\n\
     inspect replays state without pairs and accepts no CONTROL.\n\
+    preflight checks exact oracle storage and work without measuring a candidate.\n\
     --candidate reference|grid|sweep|tree  [grid: --cell M --large N] [sweep: --axis x|y|adaptive --repair N]\n\
     tree: --margin M --relative F --tree-build baseline|spatial (baseline default).\n\
     sample/observe-sampled require an optimized candidate; --samples N (1-128), --audit-seed U64.\n\
@@ -138,6 +140,7 @@ impl Config {
         recipe.validate()?;
         let mode = match (mode, control) {
             ("inspect", None) => Mode::Inspect,
+            ("preflight", None) => Mode::Preflight,
             ("verify", selected) if selected.is_none_or(|tick| tick <= recipe.ticks) => {
                 Mode::Verify(selected)
             }
@@ -168,7 +171,8 @@ impl Config {
         };
         if (samples.is_some() || audit_seed.is_some())
             && !matches!(mode, Mode::Sample { .. } | Mode::ObserveSampled { .. })
-            || mode == Mode::Inspect && !matches!(algorithm, Algorithm::Reference)
+            || matches!(mode, Mode::Inspect | Mode::Preflight)
+                && !matches!(algorithm, Algorithm::Reference)
         {
             return Err(invalid);
         }
@@ -380,11 +384,14 @@ pub fn run(config: Config) -> Result<(), Failure> {
         "algorithm,settings={},planned_neighborhood_comparisons={planned_neighborhood}",
         config.algorithm.flags()
     );
+    println!("trace_order,digest={:#018x}", operation_digest(&trace));
     println!(
         "snapshot_columns,tick,live,static,kinematic,dynamic,sensors,aabb_world_span_x_m,aabb_world_span_y_m,max_extent_min_m,max_extent_mean_m,max_extent_max_m,remove_ops,insert_ops,bounds_ops,policy_ops,state_digest,authoritative_reserved_bytes,trace_reserved_bytes"
     );
     if config.mode == Mode::Inspect {
         inspect(&trace, &deadline)?;
+    } else if config.mode == Mode::Preflight {
+        prepare(&trace, &deadline, true, true)?;
     } else {
         match config.algorithm {
             Algorithm::Reference => run_candidate::<Reference>(&trace, config.mode, (), &deadline)?,
@@ -404,6 +411,24 @@ pub fn run(config: Config) -> Result<(), Failure> {
     Ok(())
 }
 
+fn operation_digest(trace: &Trace) -> u64 {
+    let mut digest = Digest::new();
+    for tick in &trace.ticks {
+        digest.write(tick.ops.len() as u64);
+        for op in &tick.ops {
+            let (tag, id) = match *op {
+                Change::Remove(id) => (0, id),
+                Change::Insert(proxy) => (1, proxy.id),
+                Change::Bounds(id, _) => (2, id),
+                Change::Policy(id, _) => (3, id),
+            };
+            digest.write(tag);
+            digest.id(id);
+        }
+    }
+    digest.finish()
+}
+
 fn run_candidate<C: Candidate>(
     trace: &Trace,
     mode: Mode,
@@ -415,7 +440,7 @@ fn run_candidate<C: Candidate>(
             observe::<C>(trace, mode, settings, deadline)
         }
         Mode::Verify(_) | Mode::Sample { .. } => verify_run::<C>(trace, mode, settings, deadline),
-        Mode::Inspect => unreachable!(),
+        Mode::Inspect | Mode::Preflight => unreachable!(),
     }
 }
 
@@ -430,6 +455,7 @@ pub fn reference_work(
     for (i, n) in populations.enumerate() {
         let passes = match mode {
             Mode::Inspect | Mode::Sample { .. } | Mode::ObserveSampled { .. } => 0,
+            Mode::Preflight => u64::from(i > 0),
             Mode::Verify(pick) => {
                 let oracle = u64::from(pick.is_none_or(|tick| i == tick));
                 let actual = reference && pick.is_none_or(|tick| i == tick || i > 0 && i < tick);
@@ -622,7 +648,12 @@ struct Expected {
     digest: u64,
 }
 
-fn prepare(trace: &Trace, deadline: &Deadline, exact: bool) -> Result<Vec<Expected>, Failure> {
+fn prepare(
+    trace: &Trace,
+    deadline: &Deadline,
+    exact: bool,
+    preflight: bool,
+) -> Result<Vec<Expected>, Failure> {
     let mut state = initial(trace)?;
     let mut expected = Vec::with_capacity(trace.ticks.len());
     let mut output = Output::default();
@@ -635,6 +666,13 @@ fn prepare(trace: &Trace, deadline: &Deadline, exact: bool) -> Result<Vec<Expect
             continue;
         }
         expected_pairs(&state, &mut output, deadline, index)?;
+        let digest = pair_digest(output.as_slice());
+        if preflight {
+            println!(
+                "oracle_tick,tick={index},accepted={},pair_digest={digest:#018x}",
+                output.as_slice().len()
+            );
+        }
         kept += output.as_slice().len();
         if kept > MAX_EXPECTED_PAIRS {
             return Err(Failure::AtTick(
@@ -644,7 +682,7 @@ fn prepare(trace: &Trace, deadline: &Deadline, exact: bool) -> Result<Vec<Expect
         }
         expected.push(Expected {
             pairs: output.as_slice().to_vec(),
-            digest: pair_digest(output.as_slice()),
+            digest,
         });
     }
     println!(
@@ -669,7 +707,7 @@ fn observe<C: Candidate>(
         } => (repeats, Some((count, seed))),
         _ => unreachable!(),
     };
-    let expected = prepare(trace, deadline, sampling.is_none())?;
+    let expected = prepare(trace, deadline, sampling.is_none(), false)?;
     if sampling.is_some() {
         println!(
             "coverage,sampled_ticks=1|{},soundness_and_integrity=all,exact_ticks=none",

@@ -72,15 +72,18 @@ broad-phase contract, exact brute-force oracle and bounded reference
 pilots. 009A.2B implements and pilots the uniform grid and sweep.
 009A.2C implements and pilots the dynamic AABB tree with exact
 and sampled verification. 009A.2D.0 verifies an opt-in spatial
-median build for owner review. The controlled comparison (009A.2D)
-and iterative dynamics remain proposed research steps before
-production integration. Final production tolerances and broad-phase
-policy remain open. Milestones 10 through 13 describe planned work.
+median build. The frozen 009A.2D comparison is complete and recommends
+a dynamic AABB tree with bulk construction for staged scene loads,
+pending external review and owner approval. Iterative dynamics
+remains proposed research before production integration. Final
+production tolerances and broad-phase policy remain open.
+Milestones 10 through 13 describe planned work.
 [Proposed physics architecture](PHYSICS_ARCHITECTURE.md) ·
 [Collision geometry research](PHYSICS_GEOMETRY.md) ·
 [Broad-phase research protocol](PHYSICS_BROADPHASE_PROTOCOL.md) ·
 [Grid, sweep and tree candidates](PHYSICS_BROADPHASE_CANDIDATES.md) ·
-[Tree spatial-quality investigation](PHYSICS_TREE_SPATIAL_QUALITY.md)
+[Tree spatial-quality investigation](PHYSICS_TREE_SPATIAL_QUALITY.md) ·
+[Final broad-phase evaluation](PHYSICS_BROADPHASE_EVALUATION.md)
 
 [Windows smoke check](../README.md#manual-windows-smoke-check)
 
