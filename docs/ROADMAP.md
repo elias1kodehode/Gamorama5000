@@ -56,8 +56,11 @@ Assignment 008B.2 adds typed codec registration, schema validation and
 the reconstruction boundary. Assignment 008B.3 implements format-independent
 staged instantiation and authored binding lookup. Assignment 008B.4
 implements optional strict JSON and authored file I/O, including
-deterministic output and checked Windows file replacement. Sandbox
-scene integration is planned for 008B.5 after owner review.
+deterministic output and checked Windows file replacement. Assignment
+008B.5 implements the selectable authored arena, staged reload,
+reset and authored saving with reusable application textures. Milestone
+8 implementation and agent verification are complete, pending external
+review and the owner's Windows smoke acceptance.
 [Scene architecture](SCENE_ARCHITECTURE.md)
 
 Milestones 9 through 13 describe planned work.

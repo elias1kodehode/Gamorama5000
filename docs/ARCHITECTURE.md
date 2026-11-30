@@ -375,7 +375,10 @@ The optional `scene-json` feature adds strict version-1 reading,
 deterministic authored output and adjacent temporary-file replacement.
 It works with the same checked document and codec APIs. Saving receives
 the authored document directly, so simulation mutations stay in its
-runtime instance. Sandbox scene integration remains planned.
+runtime instance. The selectable sandbox arena is the first application
+of this boundary. It stages and validates candidates before swapping
+live state, keeps the accepted authored document for reset and save,
+and retains its camera and texture resources across reconstruction.
 [Scene architecture](SCENE_ARCHITECTURE.md)
 
 ## Planned systems

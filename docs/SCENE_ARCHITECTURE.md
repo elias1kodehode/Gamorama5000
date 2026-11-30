@@ -4,7 +4,7 @@ The owner approved the overall scene architecture for 008B.1.
 The format-independent document model, structural editing, typed
 component codecs and staged instantiation are implemented. The optional
 version-1 JSON adapter provides authored document loading and saving.
-Sandbox scene integration remains planned.
+The sandbox integrates both through a selectable authored arena.
 
 ## Requirements and terms
 
@@ -614,6 +614,63 @@ quantities. No peak process memory was measured. Logs and the exact
 command are in `evidence/008b4/stage-D-release-observations.txt`.
 
 
+
+## Sandbox scene integration
+
+The selectable `--scene` mode loads a tracked 14-entity arena or a
+path from `--scene-file`. The sandbox enables the engine's existing
+`scene-json` feature. An application using the engine independently
+still chooses whether to enable it. This mode defines the version-1
+position, speed, visual, player, enemy, target and name schemas in the
+sandbox crate. A positive persistent target ID can refer forward to a
+later row. The target decoder stores the resolved runtime handle.
+
+The application keeps the accepted authored document beside its staged
+runtime instance and cached player handle. It reads a candidate,
+instantiates it with the existing codecs, then validates its roles,
+required components, target positions and visual catalog. Initial
+load and reload use this same sequence. Only a successful candidate
+is published. Reset reuses the retained document and replaces only
+the runtime instance. The saved output is authored data kept at a
+separate path. Reset, reload and save are explicit synchronous
+operations. A rejected candidate leaves the active scene available.
+[Sandbox controls, schemas and smoke steps](../README.md#authored-scene-sandbox)
+
+The camera, pause and target-line controls are application state
+outside the accepted document and instance. Player movement uses
+normalized input and elapsed time. The enemy pass reads all target
+positions, then applies its calculated movements through ordinary ECS
+access. A destroyed target is skipped. Scenery is decorative and
+has no collision rules.
+
+The sandbox validates stable visual keys before activation.
+Window/GPU startup creates one immutable procedural player texture
+through the engine texture registry. The existing draw API
+uses it alongside the existing primitive commands. The handle is
+kept with the drawing resources, so resets and reloads reuse it.
+The visual catalog is a small sandbox mapping. All rendering, input,
+timing, ECS and scene loader code remain in their existing subsystems.
+
+### Milestone 8 acceptance evidence
+
+The headless tests use the actual authored fixture, codecs and ECS.
+They verify exact player and enemy values, sparse and forward
+references, candidate validation, preservation after a rejected reload,
+fresh bindings, reset without reading disk, authored-only saving and
+simulation behavior.
+
+The Windows 96-DPI smoke run showed the arena and controls in a native
+1280 × 720 client. It verified motion, pause, camera controls, reload,
+screen preservation after malformed input, authored saving, resize,
+minimize/restore and clean close. Profile counters stayed at one
+texture upload across repeated replacements. The recorded CPU
+samples are observations of the update callback and redraw, including
+application-side presentation work. Native verification used the local
+NVIDIA GeForce RTX 5070 with Vulkan. External review and owner smoke
+acceptance are still pending. The raw evidence is under
+`evidence/008b5/`.
+
+
 ## Future integration
 
 Stable asset keys are application-defined strings resolved through
@@ -675,9 +732,9 @@ rustc --edition 2024 --test -D warnings --extern "gamorama5000_engine=$engine" @
 | 008B.2 Typed codec registration, implemented | Public registration and schema inspection, read-only resolver and internal typed registration/decoding/insertion. | Tests reject duplicate primary keys and Rust types, unknown keys and versions. They verify owning and marker components, absent or dangling references, typed insertion and conflict preservation. |
 | 008B.3 Staged instantiation, implemented | Create a fresh instance after schema preflight. Bind all entities, reconstruct with typed codecs, then return the complete instance to the application. | Tests cover sparse IDs, forward and cyclic links, optional and invalid references, ten component types, independent worlds, stale bindings and failure isolation. |
 | 008B.4 JSON and document saving, implemented | Optional JSON adapter, strict bounded parser, deterministic serialization and same-directory file replacement. | Tests cover golden bytes, malformed and excessive input, nested duplicates, exact supported numbers, staged codec integration and Windows locked-destination preservation. |
-| 008B.5 Sandbox integration | Depends on JSON and staging. Add a selectable demo with a small authored scene, application-owned resource mapping and reload/reset controls. | Verify headless replacement and failure; native smoke confirms rendering, controls, reload/reset, resource reuse and unchanged existing modes. No editor, general assets or scene merge. |
+| 008B.5 Sandbox integration, implemented | Selectable authored arena with application-defined codecs, staged activation, reset, reload, authored saving and application-owned textures. | Headless tests and Windows smoke verification completed. External review and owner acceptance are pending. |
 
 ## Remaining owner approvals
 
-- Review and accept 008B.4 before beginning sandbox integration.
-- Review the selected authored fixture, file-level limits and the exact sandbox scenario for 008B.5.
+- Review the 008B.5 handoff and complete the owner's Windows smoke check
+  before accepting Milestone 8.

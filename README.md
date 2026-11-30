@@ -72,6 +72,112 @@ reset the camera while the particles remain paused. Resume, try presets
 default camera, `--primitives` and `--sprites` modes if checking unrelated
 sandbox controls. [Measured baseline and native evidence](docs/ECS_BASELINE.md)
 
+
+### Authored scene sandbox
+
+```powershell
+cargo run --offline --locked --release -p gamorama5000-sandbox -- --scene
+cargo run --offline --locked --release -p gamorama5000-sandbox -- --scene --scene-file path/to/scene.json
+```
+
+The default is [sandbox/scenes/arena.json](sandbox/scenes/arena.json),
+resolved from the sandbox's build-time manifest directory. A relative
+`--scene-file` path is relative to the process working directory. Use
+an explicit path when running a binary away from its source checkout.
+An initial load error is reported before the native window starts.
+
+The arena has a blue square player, five gold triangular enemies,
+neutral decorative pillars and beacons, and a light border. Enemies
+move toward their authored targets and pass through decorations.
+Positions use Y-down world coordinates. A white pause symbol appears
+at the top left while simulation is paused.
+
+| Control | Action |
+| --- | --- |
+| W/A/S/D | Move the player. Diagonals use the same speed. |
+| Space | Pause or resume player and enemy movement. |
+| R | Reset positions and settings from the last accepted document in memory. |
+| F5 | Read the configured file and activate only a fully validated candidate. |
+| F6 | Save the retained authored document to `target/scene-demo/authored.json`. |
+| T | Toggle lines from enemies to live targets. |
+| Arrows | Pan the camera. |
+| Q / E | Rotate the camera. |
+| Z / X | Zoom in or out. |
+| C | Reset the camera. |
+
+Reset and reload preserve pause, camera, target-line state and
+application resources. Successful reload replaces both the accepted
+document and the runtime world. Failed reload leaves the displayed
+scene and live world intact and logs the reason. Save uses a separate
+workspace path and refuses to overwrite the configured source. It
+writes authored values, even after gameplay has moved the entities.
+These are synchronous actions on explicit key presses.
+
+#### Editing a scene
+
+All component records use schema version 1. Each fixed object
+requires exactly the listed fields.
+
+| Key | Payload | Meaning |
+| --- | --- | --- |
+| `sandbox.position2d` | `{"x":120,"y":70}` | Center in world units. X is in −520 to 520 and Y is in −280 to 280. |
+| `sandbox.move_speed` | `225` | Finite units per second from 1 through 500. |
+| `sandbox.visual` | `"arena.player"` | Catalog key. Choose `arena.player`, `arena.enemy`, `arena.pillar` or `arena.beacon`. |
+| `sandbox.player`, `sandbox.enemy` | `null` | Mark the player or an enemy. |
+| `sandbox.target` | `{"id":31}` | A positive integer persistent ID in this document. |
+| `sandbox.name` | `"Blue Rover"` | Owned nonblank string up to 64 UTF-8 bytes without control characters. |
+
+Each entity needs a position and known visual key. Exactly one player
+needs a speed and a name. An enemy needs a speed and a target with a
+position. The two role markers cannot share an entity. The renderer
+creates the player texture once. JSON contains a stable key and the
+sandbox resolves it through its catalog without putting texture handles
+in components or files.
+
+For an edit, copy the arena and change player ID 31's `x` from 120 to
+240, change an enemy's speed or choose a different existing target ID.
+To add an enemy, copy one enemy row with a new ID, update
+`last_entity_id`, and keep the mandatory components. On reload, the
+codec for `sandbox.target` resolves IDs to current World handles, so
+forward references work and enemies use those handles during play.
+
+A game can follow the same sequence with its own components. Call
+`read_json` to get a checked document, register typed decoding
+callbacks with `SceneCodecs<JsonValue>`, call `instantiate`, then
+check the game's rules and resources before assigning the candidate
+to the active scene. Run gameplay through the World and call
+`write_json` with the retained document when saving authored data.
+
+#### Manual Windows scene smoke check
+
+Run from the repository root. Use the temporary source below for
+reload edits so the tracked arena stays intact.
+
+```powershell
+New-Item -ItemType Directory -Force target/scene-smoke | Out-Null
+Copy-Item sandbox/scenes/arena.json target/scene-smoke/arena-copy.json
+cargo run --offline --locked --release -p gamorama5000-sandbox --features profiling -- --scene --scene-file target/scene-smoke/arena-copy.json
+```
+
+1. Confirm the file name in the title, blue square, gold triangles and
+   neutral scenery. Use WASD, including diagonals, and watch enemies move.
+2. Pause with Space, try movement again, and toggle target lines with T.
+   Pan, rotate and zoom. Use C to reset the camera.
+3. Make the ID 31 `x` edit in the temporary copy. While paused, press R
+   to see the original start, then F5 to see the edited start. Pause
+   and camera should stay as selected. Replace the copy with malformed
+   JSON and try F5 again. Confirm a diagnostic and unchanged live
+   scene, then restore valid JSON and reload.
+4. After moving away from the authored start, press F6. Confirm the
+   console destination and verify `target/scene-demo/authored.json`
+   contains the last accepted authored position. Repeated resets and
+   reloads should leave `total texture uploads` at one in the
+   profiling log.
+5. Resize, minimize, restore and close. Confirm exit status zero.
+   Repeat a basic launch and close of the default and each legacy
+   mode using the existing smoke instructions.
+
+
 ## Application updates
 
 Call `run(config, |dt, input, draw| { /* update state and submit drawing */ })` from the main thread. The callback receives a `std::time::Duration` capped at 100 ms, a shared `&InputState`, and a mutable `&mut Draw2d`. Existing two-argument callbacks can add `_` as the third argument if they only use timing and input.

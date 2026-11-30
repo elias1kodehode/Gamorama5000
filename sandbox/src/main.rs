@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
@@ -6,6 +7,7 @@ use gamorama5000_engine::{
 };
 
 mod ecs_demo;
+mod scene_demo;
 mod sprites;
 mod world;
 
@@ -16,17 +18,23 @@ const PLAYER_SIZE: (f32, f32) = (96.0, 72.0);
 const PLAYER_SPEED: f32 = 260.0;
 
 fn main() -> ExitCode {
-    let mode = std::env::args().nth(1);
-    match mode.as_deref() {
-        None | Some("--primitives" | "--sprites" | "--ecs") => {}
+    let mut arguments = std::env::args_os().skip(1);
+    let first = arguments.next();
+    let mode = first.as_deref().and_then(OsStr::to_str);
+    match mode {
+        None if first.is_none() => {}
+        Some("--primitives" | "--sprites" | "--ecs" | "--scene") => {}
         Some("-h" | "--help") => {
             println!(
-                "Run the world camera demo, --sprites for textured drawing, --primitives for the original scene, or --ecs for particles."
+                "Run the world camera demo, --sprites for textured drawing, --primitives for the original scene, --ecs for particles, or --scene [--scene-file PATH] for the authored arena."
             );
             return ExitCode::SUCCESS;
         }
-        Some(flag) => {
-            eprintln!("Unknown sandbox argument {flag:?}. Use --help for options.");
+        _ => {
+            eprintln!(
+                "Unknown sandbox argument {:?}. Use --help for options.",
+                first.as_deref().unwrap_or_default()
+            );
             return ExitCode::FAILURE;
         }
     }
@@ -35,7 +43,8 @@ fn main() -> ExitCode {
         width: 1280,
         height: 720,
     };
-    match mode.as_deref() {
+    match mode {
+        Some("--scene") => return scene_demo::run(config, arguments),
         Some("--ecs") => return ecs_demo::run(config),
         Some("--sprites") => return exit_with(sprites::run(config)),
         None => return exit_with(world::run(config)),

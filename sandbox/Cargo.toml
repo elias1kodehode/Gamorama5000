@@ -7,4 +7,4 @@ edition = "2024"
 profiling = ["gamorama5000-engine/profiling"]
 
 [dependencies]
-gamorama5000-engine = { path = "../crates/engine" }
+gamorama5000-engine = { path = "../crates/engine", features = ["scene-json"] }

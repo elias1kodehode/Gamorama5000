@@ -317,6 +317,14 @@ records before decoding them. Saving borrows authored data, orders
 keys, enforces output bounds and publishes through a single rename
 after syncing a temporary file. The adapter rejects additive
 `arbitrary_precision` to preserve the number/object distinction.
+
+008B.5 opts the sandbox into the JSON feature. The arena uses app-defined
+codec schemas and a fixed visual key catalog. The sandbox owns
+activation, validation, camera, pause and rendering resources. Reset
+reconstructs from accepted authored data, reload stages a new source,
+and save writes the accepted document to a separate output. These
+operations preserve the engine contracts and make the replacement
+boundary visible in one application.
 [Scene architecture](SCENE_ARCHITECTURE.md)
 
 ## Future proposals

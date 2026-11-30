@@ -1,0 +1,122 @@
+{
+  "format_version": 1,
+  "last_entity_id": 105,
+  "entities": [
+    {
+      "id": 4,
+      "components": [
+        {"key": "sandbox.enemy", "version": 1, "data": null},
+        {"key": "sandbox.move_speed", "version": 1, "data": 65},
+        {"key": "sandbox.position2d", "version": 1, "data": {"x": -385, "y": -178}},
+        {"key": "sandbox.target", "version": 1, "data": {"id": 31}},
+        {"key": "sandbox.visual", "version": 1, "data": "arena.enemy"}
+      ]
+    },
+    {
+      "id": 9,
+      "components": [
+        {"key": "sandbox.enemy", "version": 1, "data": null},
+        {"key": "sandbox.move_speed", "version": 1, "data": 45},
+        {"key": "sandbox.position2d", "version": 1, "data": {"x": -275, "y": 183}},
+        {"key": "sandbox.target", "version": 1, "data": {"id": 31}},
+        {"key": "sandbox.visual", "version": 1, "data": "arena.enemy"}
+      ]
+    },
+    {
+      "id": 13,
+      "components": [
+        {"key": "sandbox.enemy", "version": 1, "data": null},
+        {"key": "sandbox.move_speed", "version": 1, "data": 58},
+        {"key": "sandbox.position2d", "version": 1, "data": {"x": 312, "y": -195}},
+        {"key": "sandbox.target", "version": 1, "data": {"id": 31}},
+        {"key": "sandbox.visual", "version": 1, "data": "arena.enemy"}
+      ]
+    },
+    {
+      "id": 19,
+      "components": [
+        {"key": "sandbox.enemy", "version": 1, "data": null},
+        {"key": "sandbox.move_speed", "version": 1, "data": 51},
+        {"key": "sandbox.position2d", "version": 1, "data": {"x": 385, "y": 138}},
+        {"key": "sandbox.target", "version": 1, "data": {"id": 31}},
+        {"key": "sandbox.visual", "version": 1, "data": "arena.enemy"}
+      ]
+    },
+    {
+      "id": 31,
+      "components": [
+        {"key": "sandbox.move_speed", "version": 1, "data": 225},
+        {"key": "sandbox.name", "version": 1, "data": "Blue Rover"},
+        {"key": "sandbox.player", "version": 1, "data": null},
+        {"key": "sandbox.position2d", "version": 1, "data": {"x": 120, "y": 70}},
+        {"key": "sandbox.visual", "version": 1, "data": "arena.player"}
+      ]
+    },
+    {
+      "id": 38,
+      "components": [
+        {"key": "sandbox.enemy", "version": 1, "data": null},
+        {"key": "sandbox.move_speed", "version": 1, "data": 35},
+        {"key": "sandbox.position2d", "version": 1, "data": {"x": -95, "y": -208}},
+        {"key": "sandbox.target", "version": 1, "data": {"id": 31}},
+        {"key": "sandbox.visual", "version": 1, "data": "arena.enemy"}
+      ]
+    },
+    {
+      "id": 45,
+      "components": [
+        {"key": "sandbox.position2d", "version": 1, "data": {"x": -200, "y": -67}},
+        {"key": "sandbox.visual", "version": 1, "data": "arena.pillar"}
+      ]
+    },
+    {
+      "id": 53,
+      "components": [
+        {"key": "sandbox.position2d", "version": 1, "data": {"x": 52, "y": -130}},
+        {"key": "sandbox.visual", "version": 1, "data": "arena.beacon"}
+      ]
+    },
+    {
+      "id": 62,
+      "components": [
+        {"key": "sandbox.position2d", "version": 1, "data": {"x": 286, "y": 33}},
+        {"key": "sandbox.visual", "version": 1, "data": "arena.pillar"}
+      ]
+    },
+    {
+      "id": 68,
+      "components": [
+        {"key": "sandbox.position2d", "version": 1, "data": {"x": -81, "y": 145}},
+        {"key": "sandbox.visual", "version": 1, "data": "arena.beacon"}
+      ]
+    },
+    {
+      "id": 76,
+      "components": [
+        {"key": "sandbox.position2d", "version": 1, "data": {"x": 181, "y": -209}},
+        {"key": "sandbox.visual", "version": 1, "data": "arena.pillar"}
+      ]
+    },
+    {
+      "id": 84,
+      "components": [
+        {"key": "sandbox.position2d", "version": 1, "data": {"x": -429, "y": 83}},
+        {"key": "sandbox.visual", "version": 1, "data": "arena.beacon"}
+      ]
+    },
+    {
+      "id": 97,
+      "components": [
+        {"key": "sandbox.position2d", "version": 1, "data": {"x": 388, "y": -12}},
+        {"key": "sandbox.visual", "version": 1, "data": "arena.beacon"}
+      ]
+    },
+    {
+      "id": 105,
+      "components": [
+        {"key": "sandbox.position2d", "version": 1, "data": {"x": 173, "y": 203}},
+        {"key": "sandbox.visual", "version": 1, "data": "arena.pillar"}
+      ]
+    }
+  ]
+}
