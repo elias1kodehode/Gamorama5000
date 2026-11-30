@@ -67,12 +67,15 @@ Assignment 009A.0 proposes 2D physics architecture and records isolated
 feasibility results for fixed stepping, ECS access and circle impacts.
 The owner approved the initial isolated research direction. Assignment
 009A.1 verifies conservative AABBs and contact manifolds for circles and
-oriented boxes. Its scale range and tolerance choices await owner review.
-Broad-phase comparison and iterative dynamics remain proposed research
-steps before production integration. Milestones 10 through 13 describe
-planned work.
+oriented boxes. 009A.2A carries that checked geometry into an isolated
+broad-phase contract, exact brute-force oracle and bounded reference
+pilots. Optimized candidates (009A.2B), the controlled comparison
+(009A.2C) and iterative dynamics remain proposed research steps
+before production integration. Final production tolerances and
+broad-phase policy remain open. Milestones 10 through 13 describe planned work.
 [Proposed physics architecture](PHYSICS_ARCHITECTURE.md) ·
-[Collision geometry research](PHYSICS_GEOMETRY.md)
+[Collision geometry research](PHYSICS_GEOMETRY.md) ·
+[Broad-phase research protocol](PHYSICS_BROADPHASE_PROTOCOL.md)
 
 [Windows smoke check](../README.md#manual-windows-smoke-check)
 

@@ -459,36 +459,30 @@ and stable collider test IDs for each comparison. “Exact AABB overlap”
 means an inclusive test of those bounds, independent of narrow-phase
 contact. [009A.1 handoff contract](PHYSICS_GEOMETRY.md#reproduce-and-pass-the-contract-forward)
 
-The initial solids filter uses symmetric
-category bits and masks and excludes shapes on the same body and
-solid pairs with no dynamic participant. Sensor eligibility is
-separate so a game can opt into overlap events without solver rows.
-Document whether sensor–sensor events are supported before exposing
-them. Use exact AABB overlap, including touching, as the common
-comparison boundary. A fat proxy or grid may emit extras and the
-final exact AABB and filter test yields the comparison set. Check no
-reference pair is omitted even in traces with false positives.
-Normalize pairs by collider identity, count duplicate raw emissions
-and ensure each eligible pair reaches the narrow phase at most once.
+009A.2A establishes ordered proxy operations, deterministic recipes,
+and the exhaustive reference. The experimental filter requires
+different bodies and symmetric category masks. Solid pairs need a
+dynamic collider. When either collider is a sensor, a kinematic
+collider can also make a pair eligible. A fat proxy or grid can emit
+extra internal proposals. The complete final output must exactly match
+the exhaustive oracle, including touching bounds and unique canonical
+collider IDs. Sensor events and production policy await later review.
+[Broad-phase protocol, truth table and pilot evidence](PHYSICS_BROADPHASE_PROTOCOL.md)
 
 | Candidate | Workloads and risks to test |
 | --- | --- |
-| Brute-force pairs | Minimal state and deterministic reference. Wins simplicity and may be competitive at small counts. Dense and sparse scenes both examine all eligible unordered pairs. Use a distinct correctness reference in tests for other implementations. |
+| Brute-force pairs | Minimal state and deterministic reference. Dense and sparse scenes both examine all unordered pairs of live proxies. Any future tuned brute-force measurement path should retain the straightforward oracle for correctness. |
 | Uniform grid or spatial hash | Promising when collider sizes are comparable and dispersed. Dense buckets devolve to quadratic pair work. Large shapes span many cells. Test negative coordinates, safe cell-index range and a spill path for large objects that preserves all pairs. Rebuild and incremental churn variants have different retention costs. Pair deduplication is essential. |
 | Sweep and prune | Sort extents on a chosen axis, test the other axis, and exploit coherence in endpoint order. Test fat clusters, projection crowding, teleports and insertion/removal of endpoints. Measure fresh sort against bounded incremental maintenance and use explicit min-before-max tie handling for touching intervals. Large coordinates still need finite endpoints and precision checks. |
 | Dynamic AABB tree | A candidate where dynamic/static mixes, large size differences and sparse moving bodies matter. Fat bounds avoid some reinsertion. Bounds, balancing, moves, tree queries and rebuild policy add complexity. Track proxy inflation, updates, tall/degenerate trees, false candidates and memory after churn or dense overlap. |
 
-In 009A.2, start with a bounded grid and a 2D sweep plus brute force.
-Include a dynamic tree when small baselines establish representative
-irregular scenes and the comparison can finish within its agreed
-scope. Freeze workload and correctness rules before measurements.
-Keep base-state motion traces comparable and report maintenance,
-exact filtering, pair generation, duplicate traffic and total costs.
-Static-heavy scenes can separate moving and static candidates after
-correctness is established. For teleports, update proxies based on
-the new pose and invalidate temporal assumptions. A later CCD
-experiment needs swept proxy treatment independently of discrete
-teleport semantics.
+009A.2B is the proposed candidate implementation and pilot assignment
+for the grid, sweep and dynamic tree. 009A.2C is the proposed
+controlled comparison, after the owner reviews the matrix and
+candidate tuning policy. Use shared motion traces and report
+maintenance, exact filtering, pair generation, duplicate traffic and
+complete tick costs. Update teleported proxies from the new pose.
+Swept bounds for CCD belong to a later experiment.
 [Scott Le Grand, GPU Gems 3, chapter 32, 2007](https://developer.nvidia.com/gpugems/gpugems3/part-v-physics-simulation/chapter-32-broad-phase-collision-detection-cuda) ·
 [Box2D 3.2 dynamic tree](https://box2d.org/documentation/group__tree.html)
 
@@ -865,7 +859,9 @@ review these decisions before the relevant follow-up proceeds.
 | Assignment | Scope and acceptance evidence | Exclusions |
 | --- | --- | --- |
 | 009A.1 — collision geometry | Isolated circle, circle–box and oriented box–box routines, checked local/world transforms, conservative AABBs and deterministic feature keys. Analytical, independent and generated checks verified. [Results](PHYSICS_GEOMETRY.md#correctness-results) | Dynamics, production API, specialized general-convex support. |
-| 009A.2 — broad phase | Freeze bounded workloads and implement isolated brute-force, grid and sweep candidates. Compare exact filtered sets through motion and churn, count duplicates, publish latency and memory. Add a dynamic tree only within agreed experiment scope. | Production selection from asymptotics, native integration and full solver. |
+| 009A.2A — broad-phase protocol | Completed isolated proxy contract, deterministic workloads, brute-force oracle, exact verifier and bounded reference observations. [Protocol](PHYSICS_BROADPHASE_PROTOCOL.md) | Optimized candidates and production policy. |
+| 009A.2B — broad-phase candidates | Proposed isolated grid, sweep and dynamic tree implementations, exact shared-trace validation and bounded tuning pilots. | Final evaluation and production selection. |
+| 009A.2C — controlled comparison | Proposed frozen matrix comparison with matched correctness coverage, latency, work and memory accounting. | Native integration and solver. |
 | 009A.3 — contact dynamics | Isolated semi-implicit stepping and sequential impulse comparisons. Exercise resting contact, stacking, angular response, friction, restitution and multiple budget/order variants. Record penetration and energy, validate warm-start and invalidation with fixed traces. | Production code, CCD, sleeping, joints and multithreading. |
 | 009B.1 — world and shape ownership | After design approval, implement headless dedicated ownership and the approved shape/handle contract. Test construction, stale and foreign handles, mutation boundaries, teleports and step budget. | ECS internals, renderer and broad features beyond the approved vertical slice. |
 | 009B.2 — contact stepping | Integrate the approved broad/narrow paths and bounded solver into the 2D world. Verify circle impacts, angular/box floor and stack cases with approved tolerances and post-step state contracts. | CCD, caching beyond validated scope, sleeping and joints. |
