@@ -562,6 +562,22 @@ so broad-phase bucket order cannot choose the numerical order.
 [Box2D simulation stages](https://box2d.org/documentation/md_simulation.html) ·
 [Box2D migration guide and post-step events](https://box2d.org/documentation/md_migration.html)
 
+### 009A.3 research findings
+
+The isolated solver verified single-point response, Coulomb friction,
+cache invalidation, deterministic pair/feature order and a separate
+bounded position pass. With two scalar points, warm starts and eight
+velocity sweeps at 60 Hz, the measured flat floor and 2/5/10 aligned
+stacks passed their preregistered targets. Cold eight lost layers in
+the 5/10 stacks. The 20-stack collapsed even with sixteen sweeps,
+and the mixed holdout remained active. The experiment recommends
+eight velocity sweeps and three bounded position sweeps as the
+production verification starting point, subject to owner approval.
+Numerical failure behavior, integration budgets, 100:1 mass ratios
+and long-lived contact networks remain open. The proposed solver
+order is explicit irrespective of the broad phase used.
+[Solver research and proposed production contract](PHYSICS_SOLVER.md)
+
 ## Scene and renderer integration
 
 An application codec can decode stable namespaced versioned
@@ -872,7 +888,7 @@ review these decisions before the relevant follow-up proceeds.
 | 009A.2C — dynamic AABB tree | Implemented balanced fat-bound tree, full integrity checks, exact and sampled verification, bounded pilot tuning and startup reporting. | Final comparison and production selection. |
 | 009A.2D.0 — tree spatial quality | Verified an opt-in median build against the original tree in matched pilot cases. | Final comparison and production selection. |
 | 009A.2D — controlled comparison | Completed frozen desktop comparison with exact and sampled coverage, launch statistics, lifecycle costs and memory. Recommends a dynamic AABB tree with spatial bulk build, pending owner approval. | Integration and solver. |
-| 009A.3 — contact dynamics | Isolated semi-implicit stepping and sequential impulse comparisons. Exercise resting contact, stacking, angular response, friction, restitution and multiple budget/order variants. Record penetration and energy, validate warm-start and invalidation with fixed traces. | Production code, CCD, sleeping, joints and multithreading. |
+| 009A.3 — contact dynamics | Completed isolated semi-implicit stepping and sequential impulse measurements. Recommends 60 Hz, warm eight with two scalar points and three bounded position sweeps for initial verification. Tall stacks and high mass ratios remain limited. The proposal awaits review and owner approval. | Production code, CCD, sleeping, joints and multithreading. |
 | 009B.1 — world and shape ownership | After design approval, implement headless dedicated ownership and the approved shape/handle contract. Test construction, stale and foreign handles, mutation boundaries, teleports and step budget. | ECS internals, renderer and broad features beyond the approved vertical slice. |
 | 009B.2 — contact stepping | Integrate the approved broad/narrow paths and bounded solver into the 2D world. Verify circle impacts, angular/box floor and stack cases with approved tolerances and post-step state contracts. | CCD, caching beyond validated scope, sleeping and joints. |
 | 009B.3 — ECS/scene integration and queries | Add explicit application bridge and publish render snapshots. Test staged reset/failure, kinematic prescribed motion, filters, sensor overlaps and basic read-only queries as approved. | Automatic ECS synchronization, arbitrary game components, runtime saves and renderer-owned state. |

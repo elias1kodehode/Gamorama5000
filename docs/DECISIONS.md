@@ -346,5 +346,14 @@ subject to review.
 
 ## Future proposals
 
+009A.3 proposes fixed 60 Hz stepping with warm-started two-point scalar
+contacts, eight velocity sweeps and three bounded position sweeps for
+initial production verification. This configuration met the ordinary
+resting and 2/5/10-stack targets in the isolated research. Tall-stack,
+high-ratio and mixed-network results limit that recommendation.
+Production solver settings and the 009A.2D dynamic tree proposal
+await owner approval. [Solver evidence](PHYSICS_SOLVER.md) ·
+[Broad-phase evaluation](PHYSICS_BROADPHASE_EVALUATION.md)
+
 Future library selections, simulation timing policies, engine subsystem
 designs, and editor integration remain open. [Provisional roadmap](ROADMAP.md)
