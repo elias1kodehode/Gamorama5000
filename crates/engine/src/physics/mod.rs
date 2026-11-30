@@ -1,0 +1,459 @@
+//! Authoritative, headless 2D physics state in meters, seconds and kilograms.
+//!
+//! Coordinates are Y-up, angles are counterclockwise radians, and all physical
+//! scalars are `f64`. Descriptors are validated at the world boundary. Bodies
+//! and colliders have independent lifetimes and opaque world-scoped handles.
+//!
+//! ```
+//! use gamorama5000_engine::physics::{
+//!     BodyDesc2d, BodyMode2d, ColliderDesc2d, Force2d, MassProperties2d,
+//!     PhysicsError, PhysicsWorld2d, Pose2d, Shape2d, Velocity2d,
+//! };
+//!
+//! let mut world = PhysicsWorld2d::new()?;
+//! let ball = world.create_body(BodyDesc2d {
+//!     pose: Pose2d { position: [0.0, 3.0], angle: 0.0 },
+//!     mode: BodyMode2d::Dynamic {
+//!         velocity: Velocity2d::default(),
+//!         mass: MassProperties2d { mass: 2.0, bare_inertia: 1.0 },
+//!     },
+//! })?;
+//! let disk = world.attach_collider(ball, ColliderDesc2d::new(Shape2d::Circle { radius: 0.5 }))?;
+//! let floor = world.create_body(BodyDesc2d {
+//!     pose: Pose2d { position: [0.0, -0.5], angle: 0.0 },
+//!     mode: BodyMode2d::Static,
+//! })?;
+//! let floor_shape = world.attach_collider(
+//!     floor, ColliderDesc2d::new(Shape2d::Box { half_extents: [5.0, 0.5] }),
+//! )?;
+//! assert_eq!(world.body(ball)?.inertia, 0.25);
+//! world.set_force(ball, Force2d { linear: [2.0, 0.0], torque: 0.0 })?;
+//! world.teleport(ball, Pose2d { position: [1.0, 3.0], angle: 0.0 })?;
+//! assert_eq!(world.body(ball)?.pose.position, [1.0, 3.0]);
+//! world.destroy_collider(disk)?;
+//! assert_eq!(world.body(ball)?.inertia, 1.0);
+//! world.destroy_body(ball)?;
+//! world.destroy_body(floor)?;
+//! assert!(world.collider(floor_shape).is_err());
+//! # Ok::<(), PhysicsError>(())
+//! ```
+
+use std::collections::TryReserveError;
+use std::error::Error;
+use std::fmt;
+use std::num::NonZeroU64;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+mod storage;
+mod types;
+pub use types::*;
+
+use storage::{Dense, LocalId};
+
+/// Runtime body identity. Destroying the body invalidates all copies.
+///
+/// ```compile_fail
+/// use gamorama5000_engine::physics::BodyId;
+/// let _ = BodyId::from_raw(1, 0, 0);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct BodyId {
+    token: NonZeroU64,
+    local: LocalId,
+}
+
+/// Runtime collider identity, distinct from its owning body identity.
+///
+/// ```compile_fail
+/// use gamorama5000_engine::physics::{BodyId, ColliderId};
+/// fn use_body(_: BodyId) {}
+/// fn use_collider_as_body(id: ColliderId) { use_body(id); }
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ColliderId {
+    token: NonZeroU64,
+    local: LocalId,
+}
+
+/// Failure to create, resolve or edit authoritative physics state.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum PhysicsError {
+    WorldIdentityExhausted,
+    ForeignWorld,
+    StaleIdentity,
+    AlreadyAttached,
+    BodyKindMismatch,
+    InvalidNumber(&'static str),
+    CapacityExhausted,
+    RevisionExhausted,
+    ReservationFailed(TryReserveError),
+}
+
+impl fmt::Display for PhysicsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::WorldIdentityExhausted => f.write_str("physics world identities exhausted"),
+            Self::ForeignWorld => f.write_str("physics handle belongs to another world"),
+            Self::StaleIdentity => f.write_str("physics handle no longer resolves"),
+            Self::AlreadyAttached => f.write_str("body already has a collider"),
+            Self::BodyKindMismatch => f.write_str("operation is unsupported for this body kind"),
+            Self::InvalidNumber(field) => write!(f, "unsupported physics value for {field}"),
+            Self::CapacityExhausted => f.write_str("physics slot capacity exhausted"),
+            Self::RevisionExhausted => f.write_str("physics revision exhausted"),
+            Self::ReservationFailed(error) => {
+                write!(f, "could not reserve physics storage: {error}")
+            }
+        }
+    }
+}
+
+impl Error for PhysicsError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::ReservationFailed(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<TryReserveError> for PhysicsError {
+    fn from(error: TryReserveError) -> Self {
+        Self::ReservationFailed(error)
+    }
+}
+
+/// Storage counts and estimated vector bytes. Excludes allocator overhead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct StorageStats {
+    pub live: usize,
+    pub slots: usize,
+    pub vacant: usize,
+    pub retired: usize,
+    pub dense_capacity: usize,
+    pub slot_capacity: usize,
+    pub live_record_bytes: usize,
+    /// Bytes occupied by all allocated slot records, including retired slots.
+    pub slot_bytes: usize,
+    /// Combined dense and slot vector capacity in bytes.
+    pub reserved_bytes: usize,
+}
+
+#[derive(Clone, Copy)]
+struct Body {
+    kind: BodyKind,
+    pose: Pose2d,
+    velocity: Velocity2d,
+    mass: Option<MassProperties2d>,
+    inertia: f64,
+    force: Force2d,
+    collider: Option<LocalId>,
+    motion_revision: u32,
+    mass_revision: u32,
+}
+
+impl Body {
+    fn snapshot(self, token: NonZeroU64) -> BodyState2d {
+        BodyState2d {
+            kind: self.kind,
+            pose: self.pose,
+            velocity: self.velocity,
+            force: self.force,
+            collider: self.collider.map(|local| ColliderId { token, local }),
+            mass: self.mass,
+            inertia: self.inertia,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Collider {
+    body: LocalId,
+    desc: ColliderDesc2d,
+    shape_revision: u32,
+    policy_revision: u32,
+}
+
+/// Owns authoritative body and collider state for one 2D world.
+///
+/// The world supports lifecycle and state editing. Simulation and collision
+/// detection are separate responsibilities. Keep handles on the application
+/// side, and read snapshots without exposing mutable storage.
+pub struct PhysicsWorld2d {
+    token: NonZeroU64,
+    bodies: Dense<Body>,
+    colliders: Dense<Collider>,
+}
+
+impl PhysicsWorld2d {
+    /// Create a distinct empty world.
+    pub fn new() -> Result<Self, PhysicsError> {
+        static NEXT_WORLD: AtomicU64 = AtomicU64::new(0);
+        Ok(Self {
+            token: issue_token(&NEXT_WORLD)?,
+            bodies: Dense::new(),
+            colliders: Dense::new(),
+        })
+    }
+
+    pub fn body_count(&self) -> usize {
+        self.bodies.len()
+    }
+    pub fn collider_count(&self) -> usize {
+        self.colliders.len()
+    }
+    pub fn body_storage(&self) -> StorageStats {
+        self.bodies.stats()
+    }
+    pub fn collider_storage(&self) -> StorageStats {
+        self.colliders.stats()
+    }
+
+    /// Reserve space for this many additional bodies.
+    pub fn reserve_bodies(&mut self, additional: usize) -> Result<(), PhysicsError> {
+        self.bodies.reserve(additional)
+    }
+
+    /// Reserve space for this many additional colliders.
+    pub fn reserve_colliders(&mut self, additional: usize) -> Result<(), PhysicsError> {
+        self.colliders.reserve(additional)
+    }
+
+    pub fn create_body(&mut self, desc: BodyDesc2d) -> Result<BodyId, PhysicsError> {
+        desc.pose.validate()?;
+        let (kind, velocity, mass) = match desc.mode {
+            BodyMode2d::Static => (BodyKind::Static, Velocity2d::default(), None),
+            BodyMode2d::Kinematic { velocity } => (BodyKind::Kinematic, velocity, None),
+            BodyMode2d::Dynamic { velocity, mass } => {
+                mass.validate()?;
+                (BodyKind::Dynamic, velocity, Some(mass))
+            }
+        };
+        velocity.validate()?;
+        let local = self.bodies.insert(Body {
+            kind,
+            pose: desc.pose,
+            velocity,
+            mass,
+            inertia: mass.map_or(0.0, |mass| mass.bare_inertia),
+            force: Force2d::default(),
+            collider: None,
+            motion_revision: 0,
+            mass_revision: 0,
+        })?;
+        Ok(BodyId {
+            token: self.token,
+            local,
+        })
+    }
+
+    /// Attach a centered collider to a body with no collider.
+    pub fn attach_collider(
+        &mut self,
+        body: BodyId,
+        desc: ColliderDesc2d,
+    ) -> Result<ColliderId, PhysicsError> {
+        let row = self.body_index(body)?;
+        let owner = self.bodies.get(row);
+        if owner.collider.is_some() {
+            return Err(PhysicsError::AlreadyAttached);
+        }
+        desc.validate()?;
+        let inertia = effective_inertia(owner.mass, Some(desc.shape))?;
+        let local = self.colliders.insert(Collider {
+            body: body.local,
+            desc,
+            shape_revision: 0,
+            policy_revision: 0,
+        })?;
+        let owner = self.bodies.get_mut(row);
+        owner.collider = Some(local);
+        owner.inertia = inertia;
+        Ok(ColliderId {
+            token: self.token,
+            local,
+        })
+    }
+
+    pub fn body(&self, id: BodyId) -> Result<BodyState2d, PhysicsError> {
+        Ok(self.bodies.get(self.body_index(id)?).snapshot(self.token))
+    }
+
+    pub fn collider(&self, id: ColliderId) -> Result<ColliderState2d, PhysicsError> {
+        let collider = self.colliders.get(self.collider_index(id)?);
+        Ok(ColliderState2d {
+            body: BodyId {
+                token: self.token,
+                local: collider.body,
+            },
+            desc: collider.desc,
+        })
+    }
+
+    /// Read current bodies in dense order. Deletion can change this order.
+    pub fn bodies(&self) -> impl ExactSizeIterator<Item = (BodyId, BodyState2d)> + '_ {
+        self.bodies.iter().map(|(local, body)| {
+            (
+                BodyId {
+                    token: self.token,
+                    local,
+                },
+                body.snapshot(self.token),
+            )
+        })
+    }
+
+    /// Destroy a body and its collider, if attached.
+    pub fn destroy_body(&mut self, id: BodyId) -> Result<(), PhysicsError> {
+        let row = self.body_index(id)?;
+        if let Some(local) = self.bodies.get(row).collider {
+            let collider_row = self.colliders.index(local)?;
+            debug_assert_eq!(self.colliders.get(collider_row).body, id.local);
+            self.colliders.remove(collider_row);
+        }
+        self.bodies.remove(row);
+        Ok(())
+    }
+
+    /// Detach and destroy a collider. The body returns to its bare inertia.
+    pub fn destroy_collider(&mut self, id: ColliderId) -> Result<(), PhysicsError> {
+        let row = self.collider_index(id)?;
+        let owner_row = self.bodies.index(self.colliders.get(row).body)?;
+        let owner = self.bodies.get_mut(owner_row);
+        debug_assert_eq!(owner.collider, Some(id.local));
+        owner.collider = None;
+        owner.inertia = owner.mass.map_or(0.0, |mass| mass.bare_inertia);
+        self.colliders.remove(row);
+        Ok(())
+    }
+
+    /// Replace pose as a discontinuity while preserving velocity and force.
+    pub fn teleport(&mut self, id: BodyId, pose: Pose2d) -> Result<(), PhysicsError> {
+        let row = self.body_index(id)?;
+        pose.validate()?;
+        let body = self.bodies.get_mut(row);
+        body.motion_revision = next_revision(body.motion_revision, true)?;
+        body.pose = pose;
+        Ok(())
+    }
+
+    /// Set prescribed kinematic or current dynamic velocities.
+    pub fn set_velocity(&mut self, id: BodyId, value: Velocity2d) -> Result<(), PhysicsError> {
+        let row = self.body_index(id)?;
+        let body = self.bodies.get_mut(row);
+        if body.kind == BodyKind::Static {
+            return Err(PhysicsError::BodyKindMismatch);
+        }
+        value.validate()?;
+        body.velocity = value;
+        Ok(())
+    }
+
+    /// Replace the applied force and torque on a dynamic body.
+    pub fn set_force(&mut self, id: BodyId, value: Force2d) -> Result<(), PhysicsError> {
+        let row = self.body_index(id)?;
+        let body = self.bodies.get_mut(row);
+        if body.kind != BodyKind::Dynamic {
+            return Err(PhysicsError::BodyKindMismatch);
+        }
+        value.validate()?;
+        body.force = value;
+        Ok(())
+    }
+
+    /// Replace dynamic mass and bare inertia and recompute effective inertia.
+    pub fn set_mass(&mut self, id: BodyId, mass: MassProperties2d) -> Result<(), PhysicsError> {
+        let row = self.body_index(id)?;
+        let body = self.bodies.get(row);
+        let previous = body.mass.ok_or(PhysicsError::BodyKindMismatch)?;
+        mass.validate()?;
+        let shape = if let Some(local) = body.collider {
+            Some(self.colliders.get(self.colliders.index(local)?).desc.shape)
+        } else {
+            None
+        };
+        let inertia = effective_inertia(Some(mass), shape)?;
+        let revision = next_revision(body.mass_revision, mass != previous)?;
+        let body = self.bodies.get_mut(row);
+        body.mass_revision = revision;
+        body.mass = Some(mass);
+        body.inertia = inertia;
+        Ok(())
+    }
+
+    /// Replace shape, material and filter settings, keeping identity and owner.
+    pub fn edit_collider(
+        &mut self,
+        id: ColliderId,
+        desc: ColliderDesc2d,
+    ) -> Result<(), PhysicsError> {
+        let row = self.collider_index(id)?;
+        desc.validate()?;
+        let original = *self.colliders.get(row);
+        let owner_row = self.bodies.index(original.body)?;
+        let inertia = effective_inertia(self.bodies.get(owner_row).mass, Some(desc.shape))?;
+        let shape_revision =
+            next_revision(original.shape_revision, desc.shape != original.desc.shape)?;
+        let policy_revision = next_revision(
+            original.policy_revision,
+            desc.material != original.desc.material
+                || desc.sensor != original.desc.sensor
+                || desc.filter != original.desc.filter,
+        )?;
+        *self.colliders.get_mut(row) = Collider {
+            desc,
+            shape_revision,
+            policy_revision,
+            ..original
+        };
+        self.bodies.get_mut(owner_row).inertia = inertia;
+        Ok(())
+    }
+
+    fn check_token(&self, token: NonZeroU64) -> Result<(), PhysicsError> {
+        if self.token == token {
+            Ok(())
+        } else {
+            Err(PhysicsError::ForeignWorld)
+        }
+    }
+
+    fn body_index(&self, id: BodyId) -> Result<usize, PhysicsError> {
+        self.check_token(id.token)?;
+        self.bodies.index(id.local)
+    }
+
+    fn collider_index(&self, id: ColliderId) -> Result<usize, PhysicsError> {
+        self.check_token(id.token)?;
+        self.colliders.index(id.local)
+    }
+}
+
+fn issue_token(counter: &AtomicU64) -> Result<NonZeroU64, PhysicsError> {
+    // The token allocates a unique number and does not publish world data.
+    let previous = counter
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+        .map_err(|_| PhysicsError::WorldIdentityExhausted)?;
+    Ok(NonZeroU64::new(previous + 1).expect("checked nonzero increment"))
+}
+
+fn next_revision(revision: u32, changed: bool) -> Result<u32, PhysicsError> {
+    revision
+        .checked_add(u32::from(changed))
+        .ok_or(PhysicsError::RevisionExhausted)
+}
+
+fn effective_inertia(
+    mass: Option<MassProperties2d>,
+    shape: Option<Shape2d>,
+) -> Result<f64, PhysicsError> {
+    match (mass, shape) {
+        (Some(mass), Some(shape)) => shape.inertia(mass.mass),
+        (Some(mass), None) => Ok(mass.bare_inertia),
+        (None, _) => Ok(0.0),
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -310,6 +310,14 @@ parallel work.
 
 ## Proposed ownership, identity and API boundaries
 
+009B.1 implements the authoritative world, opaque body and collider
+handles, dense lifecycle, checked state editing, and one centered
+collider per body. A bare dynamic body has an explicit inertia. A
+centered attached shape derives inertia from body mass. Detailed
+production semantics and the lifecycle baseline are documented in
+the [production world contract](PHYSICS_WORLD.md). The simulation and
+application integration sketches below remain proposals.
+
 The application owns one `PhysicsWorld2d` per active physical scene,
 beside its ECS `World`. The physics world is the only authority for
 runtime position, angle, linear and angular velocity. Gameplay reads
@@ -889,7 +897,7 @@ review these decisions before the relevant follow-up proceeds.
 | 009A.2D.0 — tree spatial quality | Verified an opt-in median build against the original tree in matched pilot cases. | Final comparison and production selection. |
 | 009A.2D — controlled comparison | Completed frozen desktop comparison with exact and sampled coverage, launch statistics, lifecycle costs and memory. Recommends a dynamic AABB tree with spatial bulk build, pending owner approval. | Integration and solver. |
 | 009A.3 — contact dynamics | Completed isolated semi-implicit stepping and sequential impulse measurements. Recommends 60 Hz, warm eight with two scalar points and three bounded position sweeps for initial verification. Tall stacks and high mass ratios remain limited. The proposal awaits review and owner approval. | Production code, CCD, sleeping, joints and multithreading. |
-| 009B.1 — world and shape ownership | After design approval, implement headless dedicated ownership and the approved shape/handle contract. Test construction, stale and foreign handles, mutation boundaries, teleports and step budget. | ECS internals, renderer and broad features beyond the approved vertical slice. |
+| 009B.1 — world and shape ownership | Implemented headless authoritative state, generational handles, centered shapes, checked edits, lifecycle invariants and a release baseline. See the [production world contract](PHYSICS_WORLD.md). | Step budget, collision pipeline, ECS and rendering integration. |
 | 009B.2 — contact stepping | Integrate the approved broad/narrow paths and bounded solver into the 2D world. Verify circle impacts, angular/box floor and stack cases with approved tolerances and post-step state contracts. | CCD, caching beyond validated scope, sleeping and joints. |
 | 009B.3 — ECS/scene integration and queries | Add explicit application bridge and publish render snapshots. Test staged reset/failure, kinematic prescribed motion, filters, sensor overlaps and basic read-only queries as approved. | Automatic ECS synchronization, arbitrary game components, runtime saves and renderer-owned state. |
 | 009C.1 — demonstrations and baselines | Add a selectable demo for falling, bouncing, stacked, game-driven and trigger scenarios. Verify with native and headless tests, preserving old modes. Publish controlled CPU baselines with synchronized fixture descriptions. | New collision algorithms, 3D and unexplained tuning. |

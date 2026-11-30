@@ -79,6 +79,10 @@ solver investigation is complete and proposes a warm-started,
 two-point scalar solver as a production verification starting point.
 Tall-stack and high-ratio stability limits remain open, alongside
 final tolerances, broad-phase policy and production integration.
+009B.1 adds the production headless physics world with generational
+body and collider identities, dense storage and checked lifecycle
+operations. 009B.2 will address contact stepping and its publication
+contract after review.
 Milestones 10 through 13 describe planned work.
 [Proposed physics architecture](PHYSICS_ARCHITECTURE.md) ·
 [Collision geometry research](PHYSICS_GEOMETRY.md) ·
@@ -86,7 +90,8 @@ Milestones 10 through 13 describe planned work.
 [Grid, sweep and tree candidates](PHYSICS_BROADPHASE_CANDIDATES.md) ·
 [Tree spatial-quality investigation](PHYSICS_TREE_SPATIAL_QUALITY.md) ·
 [Final broad-phase evaluation](PHYSICS_BROADPHASE_EVALUATION.md) ·
-[Contact solver investigation](PHYSICS_SOLVER.md)
+[Contact solver investigation](PHYSICS_SOLVER.md) ·
+[Production physics world](PHYSICS_WORLD.md)
 
 [Windows smoke check](../README.md#manual-windows-smoke-check)
 

@@ -344,6 +344,16 @@ subject to review.
 [Physics architecture](PHYSICS_ARCHITECTURE.md) ·
 [Collision geometry results](PHYSICS_GEOMETRY.md)
 
+009B.1 gives the production physics world independent, runtime-only
+body and collider handles. Dense rows support solver preparation
+without exposing row indices. A checked swap-remove repairs handle
+resolution and retired generations cannot be reused. The first
+ownership model is one centered collider per body. Dynamic bodies
+store explicit bare inertia and use shape-derived inertia while
+attached. This keeps attach, edit and detach coherent while leaving
+compound ownership for a future decision.
+[Production world and lifecycle](PHYSICS_WORLD.md)
+
 ## Future proposals
 
 009A.3 proposes fixed 60 Hz stepping with warm-started two-point scalar

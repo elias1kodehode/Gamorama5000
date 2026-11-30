@@ -4,6 +4,7 @@ mod application;
 mod drawing;
 pub mod ecs;
 mod input;
+pub mod physics;
 #[cfg(feature = "profiling")]
 pub mod profiling;
 mod rendering;
