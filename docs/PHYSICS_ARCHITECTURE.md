@@ -1,12 +1,13 @@
 # Proposed 2D physics architecture
 
-Assignment 009A.0 establishes a design and checks a few mechanisms in
-isolation. Every physics interface, setting and implementation milestone
-on this page is a **proposal awaiting owner review**. Existing constraints
-are an engine-owned system, safe Rust, Windows-first development with
-portable code where practical, and explicit approval for dependencies and
-architectural changes. The production engine, ECS, frame loop and sandbox
-were outside the implementation scope.
+Assignment 009A.0 established the design and checked several mechanisms in
+isolation. The owner approved its initial research direction for 009A.1,
+which verifies circle and oriented-box geometry in a standalone investigation.
+Final production interfaces, numerical tolerances, scale ranges, broad-phase
+selection and solver configuration remain proposals awaiting owner review.
+Existing constraints are an engine-owned system, safe Rust, Windows-first
+development with portable code where practical, and explicit approval for
+dependencies and architectural changes.
 
 The authored-scene sandbox was committed at the clean starting revision
 `db0724e4a06f43098c7bf4e2816546e579e4648c`. Its external review and owner
@@ -436,10 +437,29 @@ only if the observed stability improvement earns its complexity.
 [Gilbert, Johnson and Keerthi, IEEE Journal of Robotics and Automation 4(2), 1988](https://web.eecs.umich.edu/~grizzle/GilbertFest/Gilbert%2858%29.pdf) ·
 [Gino van den Bergen, Proximity Queries and Penetration Depth Computation on 3D Game Objects, GDC 2001](https://graphics.stanford.edu/courses/cs468-01-fall/Papers/van-den-bergen.pdf)
 
+### 009A.1 research findings
+
+The isolated kernels produce fixed-size, ordered manifolds and conservative,
+outward-rounded AABBs. Canonical test identity and local features are separate.
+For box containment, SAT uses the end-to-end translation rather than the
+length of interval intersection. Reference-face clipping keeps two points
+when supported by the incident edge. A finite SAT hit with no usable
+manifold returns an explicit error. The runner confirmed all 10,000 exact
+dyadic touches and found no disagreements outside its narrow comparison
+band in 100,000 generated pairs. Near-boundary disagreements remain
+visible in the evidence. The checked shape domain and tolerances are
+candidates for future traces, with production adoption subject to review.
+[Geometry contract, measurements and reproduction](PHYSICS_GEOMETRY.md)
+
 ## Broad-phase candidates
 
 Use inclusive exact AABB overlap plus identical eligibility rules
-for the small O(n²) oracle. The initial solids filter uses symmetric
+for the small O(n²) oracle. Use the 009A.1 outward-rounded current-pose AABBs
+and stable collider test IDs for each comparison. “Exact AABB overlap”
+means an inclusive test of those bounds, independent of narrow-phase
+contact. [009A.1 handoff contract](PHYSICS_GEOMETRY.md#reproduce-and-pass-the-contract-forward)
+
+The initial solids filter uses symmetric
 category bits and masks and excludes shapes on the same body and
 solid pairs with no dynamic participant. Sensor eligibility is
 separate so a game can opt into overlap events without solver rows.
@@ -844,7 +864,7 @@ review these decisions before the relevant follow-up proceeds.
 
 | Assignment | Scope and acceptance evidence | Exclusions |
 | --- | --- | --- |
-| 009A.1 — collision geometry | Isolated circle, circle–box and oriented box–box routines, local/world transforms, validation and shape table. Analytical witnesses and separations, symmetry and degeneracy tests. Verify two-point face contact and stable feature IDs. | Dynamics, production API, specialized general-convex support. |
+| 009A.1 — collision geometry | Isolated circle, circle–box and oriented box–box routines, checked local/world transforms, conservative AABBs and deterministic feature keys. Analytical, independent and generated checks verified. [Results](PHYSICS_GEOMETRY.md#correctness-results) | Dynamics, production API, specialized general-convex support. |
 | 009A.2 — broad phase | Freeze bounded workloads and implement isolated brute-force, grid and sweep candidates. Compare exact filtered sets through motion and churn, count duplicates, publish latency and memory. Add a dynamic tree only within agreed experiment scope. | Production selection from asymptotics, native integration and full solver. |
 | 009A.3 — contact dynamics | Isolated semi-implicit stepping and sequential impulse comparisons. Exercise resting contact, stacking, angular response, friction, restitution and multiple budget/order variants. Record penetration and energy, validate warm-start and invalidation with fixed traces. | Production code, CCD, sleeping, joints and multithreading. |
 | 009B.1 — world and shape ownership | After design approval, implement headless dedicated ownership and the approved shape/handle contract. Test construction, stale and foreign handles, mutation boundaries, teleports and step budget. | ECS internals, renderer and broad features beyond the approved vertical slice. |

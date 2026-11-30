@@ -327,6 +327,23 @@ operations preserve the engine contracts and make the replacement
 boundary visible in one application.
 [Scene architecture](SCENE_ARCHITECTURE.md)
 
+## 2D physics research
+
+For isolated research, the owner approved a dedicated authoritative
+physics world, independent body and collider identities, and explicit
+application-owned ECS synchronization. This keeps simulation state
+and ticking independent of application storage and render cadence.
+The approved starting direction uses Y-up SI units, CCW radians,
+`f64`, circles and oriented boxes. Later experiments can evaluate
+semi-implicit Euler, a configurable 60 Hz frequency with a four-tick
+catch-up default, and sequential contact impulses. Those choices
+bound the experiment and give it an explicit numerical starting point.
+The tested geometry contract, final numerical tolerances, supported
+scale ranges, broad phase, solver settings and production APIs remain
+subject to review.
+[Physics architecture](PHYSICS_ARCHITECTURE.md) ·
+[Collision geometry results](PHYSICS_GEOMETRY.md)
+
 ## Future proposals
 
 Future library selections, simulation timing policies, engine subsystem
