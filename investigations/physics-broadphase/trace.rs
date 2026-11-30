@@ -24,10 +24,15 @@ pub enum Family {
     Vertical,
     Boundaries,
     Dense,
+    Realistic,
+    LongChurn,
+    Extremes,
+    Crowded,
+    AxisTransition,
 }
 
 impl Family {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 18] = [
         Self::SparseStill,
         Self::SparseMoving,
         Self::Clusters,
@@ -41,6 +46,11 @@ impl Family {
         Self::Vertical,
         Self::Boundaries,
         Self::Dense,
+        Self::Realistic,
+        Self::LongChurn,
+        Self::Extremes,
+        Self::Crowded,
+        Self::AxisTransition,
     ];
 
     pub fn name(self) -> &'static str {
@@ -58,6 +68,11 @@ impl Family {
             Self::Vertical => "vertical",
             Self::Boundaries => "boundaries",
             Self::Dense => "dense",
+            Self::Realistic => "realistic",
+            Self::LongChurn => "long-churn",
+            Self::Extremes => "extremes",
+            Self::Crowded => "crowded",
+            Self::AxisTransition => "axis-transition",
         }
     }
 }
@@ -91,6 +106,11 @@ impl Recipe {
         if self.count > MAX_LIVE || self.family == Family::Dense && self.count > MAX_DENSE {
             return Err(Error::Limit("recipe population"));
         }
+        if (self.family == Family::Extremes && self.count > 256)
+            || (self.family == Family::Crowded && self.count > 1024)
+        {
+            return Err(Error::Limit("supplemental population"));
+        }
         if !(1..=MAX_TICKS).contains(&self.ticks) {
             return Err(Error::BadConfig("ticks must be between 1 and 120"));
         }
@@ -110,8 +130,12 @@ impl Recipe {
         match self.family {
             Family::Horizontal => Vec2::new(3.0 * self.count as f64 + 2.0, 2.0),
             Family::Vertical => Vec2::new(2.0, 3.0 * self.count as f64 + 2.0),
+            Family::AxisTransition => {
+                Vec2::new(3.0 * self.count as f64 + 2.0, 3.0 * self.count as f64 + 2.0)
+            }
             Family::Boundaries => Vec2::new(2.0 * MAX_CENTER, 2.0 * MAX_CENTER),
             Family::Dense => Vec2::new(0.2, 0.2),
+            Family::Crowded => Vec2::new(56.2, 28.2),
             _ => Vec2::new(width, width),
         }
     }
@@ -227,9 +251,9 @@ impl Builder {
                 };
                 size = Vec2::new(self.rng.range(low, high), self.rng.range(low, high));
             }
-            Family::Horizontal | Family::Vertical => {
+            Family::Horizontal | Family::Vertical | Family::AxisTransition => {
                 let lane = 3.0 * (index as f64 - (self.recipe.count as f64 - 1.0) * 0.5);
-                center = if family == Family::Horizontal {
+                center = if family != Family::Vertical {
                     Vec2::new(lane, 0.0)
                 } else {
                     Vec2::new(0.0, lane)
@@ -252,15 +276,33 @@ impl Builder {
                 angle = 0.0;
             }
             Family::Dense => center = self.rng.point(0.1),
+            Family::Extremes => {
+                if index < 2 {
+                    center = Vec2::ZERO;
+                    size = Vec2::new(1e4, if round { 1e4 } else { 1e-4 });
+                    angle = 0.0;
+                } else {
+                    let radius = self.rng.range(1e-4, 1e-3);
+                    size = Vec2::new(radius, radius);
+                }
+            }
+            Family::Crowded => {
+                let group = index / 32;
+                center = Vec2::new((group % 8) as f64 * 8.0, (group / 8) as f64 * 8.0)
+                    + self.rng.point(0.1);
+            }
             _ => {}
         }
 
-        let body_index =
-            if family != Family::Dense && family != Family::Boundaries && index % 97 == 1 {
-                index - 1
-            } else {
-                index
-            };
+        let body_index = if !matches!(
+            family,
+            Family::Dense | Family::Boundaries | Family::Extremes
+        ) && index % 97 == 1
+        {
+            index - 1
+        } else {
+            index
+        };
         let kind = match family {
             Family::StaticHeavy => match body_index % 20 {
                 0 => BodyKind::Dynamic,
@@ -268,6 +310,7 @@ impl Builder {
                 _ => BodyKind::Static,
             },
             Family::Dense | Family::Boundaries => BodyKind::Dynamic,
+            Family::Extremes if index < 2 => BodyKind::Dynamic,
             _ => match body_index % 20 {
                 0..=2 => BodyKind::Static,
                 3..=4 => BodyKind::Kinematic,
@@ -317,7 +360,7 @@ impl Builder {
             } else {
                 0
             };
-            let pulse = if family == Family::ChurnPulse {
+            let pulse = if matches!(family, Family::ChurnPulse | Family::LongChurn) {
                 (n / 4).max(1)
             } else {
                 0
@@ -372,7 +415,10 @@ impl Builder {
                         take_op(&mut self.operations)?;
                         object.policy.sensor = !object.policy.sensor;
                         object.policy.mask ^= 1;
-                        if index % 97 >= 2 && family != Family::StaticHeavy && index % 3 == 0 {
+                        if index % 97 >= 2
+                            && !matches!(family, Family::StaticHeavy | Family::Realistic)
+                            && index % 3 == 0
+                        {
                             object.policy.kind = if object.policy.kind == BodyKind::Dynamic {
                                 BodyKind::Kinematic
                             } else {
@@ -416,6 +462,8 @@ fn is_moving(family: Family) -> bool {
             | Family::Vertical
             | Family::Boundaries
             | Family::Dense
+            | Family::Extremes
+            | Family::Crowded
     )
 }
 
@@ -427,17 +475,27 @@ fn advance(
     half: f64,
     rng: &mut Rng,
 ) -> bool {
-    if !is_moving(family) || family == Family::StaticHeavy && object.policy.kind == BodyKind::Static
+    if !is_moving(family)
+        || matches!(family, Family::StaticHeavy | Family::Realistic)
+            && object.policy.kind == BodyKind::Static
     {
         return false;
     }
-    if family == Family::Clusters && index.is_multiple_of(31) {
+    if family == Family::AxisTransition {
+        let phase = (tick % 16) as i32;
+        let t = f64::from((phase.min(16 - phase) - 4).clamp(0, 4)) * 0.25;
+        let target = Vec2::new(object.anchor.x * (1.0 - t), object.anchor.x * t);
+        if target == object.center {
+            return false;
+        }
+        object.center = target;
+    } else if family == Family::Clusters && index.is_multiple_of(31) {
         let travel = (tick % 8).min(8 - tick % 8) as f64 * 0.5;
         object.center = object.anchor * (1.0 - travel);
     } else if family == Family::Teleports && tick % 4 == 2 && (index + tick).is_multiple_of(7) {
         object.center = rng.point(half);
     } else if tick % 4 == 1 || (index + tick).is_multiple_of(4) {
-        let speed = if family == Family::Coherent {
+        let speed = if matches!(family, Family::Coherent | Family::Realistic) {
             0.013
         } else {
             0.06

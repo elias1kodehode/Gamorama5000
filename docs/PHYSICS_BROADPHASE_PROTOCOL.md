@@ -1,8 +1,9 @@
 # Broad-phase research protocol
 
 Assignment 009A.2A establishes the shared contract, deterministic traces,
-exact brute-force oracle and reference measurements for a later comparison.
-The protocol uses the existing checked circle and oriented-box shapes.
+exact brute-force oracle and reference measurements. Assignment 009A.2B
+adds the grid, sweep and an integrity-checked runner. The protocol uses
+the existing checked circle and oriented-box shapes.
 Production filtering and algorithm selection remain open.
 [Physics architecture](PHYSICS_ARCHITECTURE.md) ·
 [Collision geometry](PHYSICS_GEOMETRY.md)
@@ -38,7 +39,7 @@ overlapping, with no numerical ambiguity band.
 
 ## Shared contract and lifecycle
 
-`Candidate::build(&[Proxy])` creates a fresh index. Each candidate owns
+`Candidate::configured(&[Proxy], settings)` creates a fresh candidate. Each owns
 its own proxy storage, acceleration structures and scratch. A fresh
 build also provides reset. A candidate may defer internal maintenance
 until enumeration, as long as its result represents the post-change
@@ -209,7 +210,7 @@ rule is frozen before evaluation. Use equal tuning opportunity and
 compare sensible implementations.
 
 The following is the proposed frozen comparison matrix for owner
-approval before 009A.2C. It freezes recipe choices and seed separation.
+approval before 009A.2D. It proposes fixed recipe choices and seed separation.
 Determine common warm-up and repeat counts after sizing pilots, before
 comparison. Each row uses seeds 20261130 and 416993, where resources
 allow both.
@@ -292,6 +293,8 @@ output as the numerator. A zero-pair universe reports zero.
 | Ticks and stored trace operations | 120 ticks, 1,000,000 operations |
 | Final pairs per tick and oracle pairs retained for observation | 262,144 per tick, 1,048,576 total retained |
 | Analytical pair examinations across complete reference run | 600,000,000 including oracle, warm-up and measured passes |
+| Optimized candidate raw encounters | 5,000,000 per tick, plus separate candidate index and maintenance limits |
+| Sampled neighborhoods | 128 live identities per audited tick, 60,000,000 comparisons per run |
 | Observation passes and samples | One warm-up, at most 12 measured passes, at most 1,440 raw timed rows |
 | Wall-clock guard | 20 s, cooperative checks at trace ticks and each oracle outer row |
 
@@ -308,16 +311,26 @@ The current loop guard does not preempt a blocked process.
 
 Require full pair-set comparisons for analytical, small and moderate
 runs. Run the same operation trace through the authority and every
-candidate. Verify each final observation or fail the run. For very
+candidate. Verify current proxy state and index structure outside the
+timing at every checked boundary. Selected-tick reproduction enumerates
+every ordinary tick through the requested tick, and runs exact oracle
+comparison only where requested. Tick 0 is a separate initial check.
+The work planner charges actual exhaustive reference scans, including
+replayed reference boundaries and the independent oracle. It charges
+optimized encounters and sampled neighborhoods separately. Verify each
+final observation or fail the run. For very
 large cases, first pass exact tests on reduced equivalent recipes
 and large analytical distributions. Then audit lifecycle invariants,
-sample exact oracle snapshots at preselected affordable scales and
+audit exact neighborhoods of independently sampled live IDs or use
+exact oracle snapshots at preselected affordable scales, and
 record both state and output digests. Full 100k oracle snapshots cost
 almost five billion comparisons each and exceed this protocol's
 budget. An independent analytical expected set can cover a large
 axis lane completely. Otherwise any large sampled result must label
 the exact snapshots or companions used, coverage gaps and confidence
-limits. Size-only checks and matching hashes do not establish full
+limits. The neighborhood auditor also checks every emitted pair for
+validity, eligibility, represented overlap, canonical identity and
+uniqueness. Size-only checks and matching hashes do not establish full
 pair correctness. Before interpreting large timings, require
 complete reduced companion verification, large lifecycle validation
 and exact checks on the large output where an analytical oracle fits,
@@ -375,44 +388,47 @@ metadata, reproduction commands and the frozen pilot matrix are under
 
 ## Reproduction
 
-Run from the workspace root in PowerShell.
+Run from the workspace root in PowerShell. The 009A.2A observations
+above use the historical reference binary. Use a fresh 009A.2B output
+directory when reproducing with the current runner.
 
 ```powershell
-New-Item -ItemType Directory -Force target/009a2a | Out-Null
+New-Item -ItemType Directory -Force target/009a2b | Out-Null
 $entry = 'investigations/physics-broadphase/main.rs'
 rustfmt --edition 2024 --check $entry
-rustc --edition 2024 -C opt-level=3 -D warnings --test $entry -o target/009a2a/broadphase-tests.exe
-rustc --edition 2024 -C opt-level=3 -D warnings $entry -o target/009a2a/broadphase.exe
-clippy-driver --edition 2024 --emit=metadata -D warnings --test $entry -o target/009a2a/broadphase-tests.rmeta
-clippy-driver --edition 2024 --emit=metadata -D warnings $entry -o target/009a2a/broadphase.rmeta
-& target/009a2a/broadphase-tests.exe
-& target/009a2a/broadphase.exe --help
-& target/009a2a/broadphase.exe verify boundaries 100 2 730201 expanding 0
-& target/009a2a/broadphase.exe observe churn-pulse 1000 8 730201 expanding 3
-& target/009a2a/broadphase.exe inspect coherent 100000 1 730201 expanding
+rustc --edition 2024 -C opt-level=3 -D warnings --test $entry -o target/009a2b/broadphase-tests.exe
+rustc --edition 2024 -C opt-level=3 -D warnings $entry -o target/009a2b/broadphase.exe
+clippy-driver --edition 2024 --emit=metadata -D warnings --test $entry -o target/009a2b/broadphase-tests.rmeta
+clippy-driver --edition 2024 --emit=metadata -D warnings $entry -o target/009a2b/broadphase.rmeta
+& target/009a2b/broadphase-tests.exe
+& target/009a2b/broadphase.exe --help
+& target/009a2b/broadphase.exe verify boundaries 100 2 730201 expanding 0
+& target/009a2b/broadphase.exe observe churn-pulse 1000 8 730201 expanding 3
+& target/009a2b/broadphase.exe inspect coherent 100000 1 730201 expanding
 ```
 
 Invoke without arguments for a small exact smoke. To reproduce a
 failure, use the logged family, population, total trace ticks, seed
 and density. Add the failing tick as the final control argument to
 `verify`. Control zero inspects the initial pair set. The program
-still replays the declared authoritative trace and compares pairs at
-the selected tick. Measurement logs use tagged comma-separated rows.
-Read each tag's accompanying `*_columns` row for field order.
+replays through the selected tick. Append the logged candidate flags
+for a grid or sweep reproduction. The default candidate remains
+reference. Measurement logs use tagged comma-separated rows. Read
+each tag's accompanying `*_columns` row for field order. The 009A.2B
+chapter lists supplemental recipes, audit flags, index limits and
+observed configuration sensitivity. [Grid and sweep candidates](PHYSICS_BROADPHASE_CANDIDATES.md)
 
 ## Requirements for the next assignments
 
-- **009A.2B** implements the isolated uniform grid, sweep and dynamic
-  tree under `Candidate`. Reuse the checked bounds, immutable trace
-  and eligibility. Verify same-body filtering, masks, sensors,
-  equal endpoints, fat bounds, stale identities, churn and output
-  caps by exact final pair matching, including intentionally faulty
-  regression fixtures. Document candidate-specific memory, raw
-  emission boundaries, counters, settings and tuning effort. Run
-  development and pilot cases only. After adapting the reference-only
-  work planner, account separately for exhaustive oracle passes and
-  each candidate's real work.
-- **009A.2C** uses the owner-reviewed frozen matrix and configurations.
+- **009A.2A** established the contract, reference and workload seeds.
+- **009A.2B** implemented and piloted the isolated grid and sweep.
+- **009A.2C** implements the isolated dynamic AABB tree under the same
+  candidate contract. Validate parent/child and free-list structure,
+  full identity, current tight bounds, fat containment and reinsertion.
+  Preserve exact final filtering, bounded work, state verification and
+  the original workload recipes. Give the tree comparable tuning
+  opportunity using development and pilot seeds.
+- **009A.2D** uses the owner-reviewed frozen matrix and configurations.
   Preflight resources and correctness for every interpreted case.
   Preserve raw attempts and actual coverage. Evaluate exactness
   first, then steady throughput, tails and worst cases, build,

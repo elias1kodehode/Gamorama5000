@@ -6,11 +6,13 @@ use crate::contract::{
     Candidate, Counts, Deadline, Error, MAX_EXAMINATIONS, MAX_EXPECTED_PAIRS, Output, Pair,
     unordered_pairs,
 };
+use crate::grid::{Grid, GridSettings};
 use crate::reference::{self, Reference};
 use crate::state::State;
+use crate::sweep::{AxisPolicy, Sweep, SweepSettings};
 use crate::timing::{STAGES, aggregate, measure_tick};
 use crate::trace::{Density, Family, Recipe, Trace};
-use crate::verify::{Faults, compare, pair_digest};
+use crate::verify::{self, Faults, MAX_NEIGHBOR_CHECKS, MAX_SAMPLED, compare, pair_digest};
 
 const DEFAULT_SEED: u64 = 12345;
 const MAX_REPEATS: usize = 12;
@@ -21,20 +23,49 @@ const WALL_SECONDS: u64 = 20;
 pub enum Mode {
     Inspect,
     Verify(Option<usize>),
+    Sample {
+        tick: Option<usize>,
+        count: usize,
+        seed: u64,
+    },
     Observe(usize),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Algorithm {
+    Reference,
+    Grid(GridSettings),
+    Sweep(SweepSettings),
+}
+
+impl Algorithm {
+    pub fn flags(self) -> String {
+        match self {
+            Self::Reference => "--candidate reference".to_owned(),
+            Self::Grid(s) => format!("--candidate grid --cell {} --large {}", s.cell, s.large),
+            Self::Sweep(s) => format!(
+                "--candidate sweep --axis {} --repair {}",
+                s.axis.name(),
+                s.repair
+            ),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
     pub recipe: Recipe,
     pub mode: Mode,
+    pub algorithm: Algorithm,
 }
 
-pub const USAGE: &str = "broadphase [inspect|verify|observe] [WORKLOAD COUNT TICKS SEED [fixed|expanding [CONTROL]]]\n\
+pub const USAGE: &str = "broadphase [inspect|verify|sample|observe] [WORKLOAD COUNT TICKS SEED [fixed|expanding [CONTROL]]] [FLAGS]\n\
     Default: verify sparse-still 100 4 12345 expanding\n\
-    verify CONTROL selects one tick (0 is the initial state); default verifies all.\n\
+    verify/sample CONTROL selects one tick (0 is a separate initial check); default checks all.\n\
     observe CONTROL sets measurement passes (1-12, default 3) after one warm-up.\n\
-    inspect replays state without enumerating pairs and accepts no CONTROL.";
+    inspect replays state without pairs and accepts no CONTROL.\n\
+    --candidate reference|grid|sweep  [grid: --cell M --large N] [sweep: --axis x|y|adaptive --repair N]\n\
+    sample requires grid or sweep; optional --samples N (1-128), --audit-seed U64.";
 
 impl Config {
     pub fn parse(args: &[String]) -> Result<Self, Error> {
@@ -46,6 +77,16 @@ impl Config {
             seed: DEFAULT_SEED,
             density: Density::Expanding,
         };
+        let flags_start = args
+            .iter()
+            .position(|s| s.starts_with("--"))
+            .unwrap_or(args.len());
+        let (args, flags) = args.split_at(flags_start);
+        let FlagOptions {
+            algorithm,
+            samples,
+            audit_seed,
+        } = parse_flags(flags)?;
         let (mode, recipe, control) = match args {
             [] => ("verify", defaults, None),
             [mode] => (mode.as_str(), defaults, None),
@@ -85,13 +126,127 @@ impl Config {
             ("verify", selected) if selected.is_none_or(|tick| tick <= recipe.ticks) => {
                 Mode::Verify(selected)
             }
+            ("sample", selected)
+                if !matches!(algorithm, Algorithm::Reference)
+                    && selected.is_none_or(|tick| tick <= recipe.ticks) =>
+            {
+                Mode::Sample {
+                    tick: selected,
+                    count: samples.unwrap_or(24),
+                    seed: audit_seed.unwrap_or(DEFAULT_SEED),
+                }
+            }
             ("observe", repeats) if repeats.is_none_or(|n| (1..=MAX_REPEATS).contains(&n)) => {
                 Mode::Observe(repeats.unwrap_or(3))
             }
             _ => return Err(invalid),
         };
-        Ok(Self { recipe, mode })
+        if (samples.is_some() || audit_seed.is_some()) && !matches!(mode, Mode::Sample { .. })
+            || mode == Mode::Inspect && !matches!(algorithm, Algorithm::Reference)
+        {
+            return Err(invalid);
+        }
+        Ok(Self {
+            recipe,
+            mode,
+            algorithm,
+        })
     }
+
+    pub fn reproduction(self, tick: usize) -> String {
+        let recipe = self.recipe;
+        let (mode, audit) = match self.mode {
+            Mode::Sample { count, seed, .. } => {
+                ("sample", format!(" --samples {count} --audit-seed {seed}"))
+            }
+            _ => ("verify", String::new()),
+        };
+        format!(
+            "{mode} {} {} {} {} {} {tick} {}{audit}",
+            recipe.family.name(),
+            recipe.count,
+            recipe.ticks,
+            recipe.seed,
+            recipe.density.name(),
+            self.algorithm.flags()
+        )
+    }
+}
+
+struct FlagOptions {
+    algorithm: Algorithm,
+    samples: Option<usize>,
+    audit_seed: Option<u64>,
+}
+
+fn parse_flags(flags: &[String]) -> Result<FlagOptions, Error> {
+    let invalid = Error::BadConfig("invalid, repeated or incompatible flag");
+    let (flags, remainder) = flags.as_chunks::<2>();
+    if !remainder.is_empty() {
+        return Err(invalid);
+    }
+    let mut chosen = "reference";
+    let mut grid = GridSettings::default();
+    let mut sweep = SweepSettings::default();
+    let mut samples = None;
+    let mut audit_seed = None;
+    let (mut grid_flags, mut sweep_flags) = (false, false);
+    for (index, pair) in flags.iter().enumerate() {
+        if flags[..index].iter().any(|prev| prev[0] == pair[0]) {
+            return Err(invalid);
+        }
+        let v = pair[1].as_str();
+        match pair[0].as_str() {
+            "--candidate" => chosen = v,
+            "--cell" => {
+                grid_flags = true;
+                grid.cell = v.parse().map_err(|_| invalid)?;
+            }
+            "--large" => {
+                grid_flags = true;
+                grid.large = v.parse().map_err(|_| invalid)?;
+            }
+            "--axis" => {
+                sweep_flags = true;
+                sweep.axis = match v {
+                    "x" => AxisPolicy::X,
+                    "y" => AxisPolicy::Y,
+                    "adaptive" => AxisPolicy::Adaptive,
+                    _ => return Err(invalid),
+                };
+            }
+            "--repair" => {
+                sweep_flags = true;
+                sweep.repair = v.parse().map_err(|_| invalid)?;
+            }
+            "--samples" => {
+                let value = v.parse().map_err(|_| invalid)?;
+                if !(1..=MAX_SAMPLED).contains(&value) {
+                    return Err(invalid);
+                }
+                samples = Some(value);
+            }
+            "--audit-seed" => audit_seed = Some(v.parse().map_err(|_| invalid)?),
+            _ => return Err(invalid),
+        }
+    }
+    let algorithm = match chosen {
+        "reference" if !grid_flags && !sweep_flags => Algorithm::Reference,
+        "grid" if !sweep_flags => {
+            grid.validate()?;
+            Algorithm::Grid(grid)
+        }
+        "sweep" if !grid_flags => {
+            sweep.validate()?;
+            Algorithm::Sweep(sweep)
+        }
+        _ => return Err(invalid),
+    };
+    Ok(FlagOptions {
+        algorithm,
+        samples,
+        audit_seed,
+    })
 }
 
 #[derive(Debug)]
@@ -134,6 +289,11 @@ pub fn run(config: Config) -> Result<(), Failure> {
     let trace = Trace::generate(config.recipe, &deadline)?;
     let planned = reference_work(
         config.mode,
+        matches!(config.algorithm, Algorithm::Reference),
+        std::iter::once(trace.initial.len()).chain(trace.ticks.iter().map(|tick| tick.live)),
+    )?;
+    let planned_neighborhood = neighborhood_work(
+        config.mode,
         std::iter::once(trace.initial.len()).chain(trace.ticks.iter().map(|tick| tick.live)),
     )?;
     let recipe = config.recipe;
@@ -154,40 +314,98 @@ pub fn run(config: Config) -> Result<(), Failure> {
         size_of::<Pair>(),
     );
     println!(
+        "algorithm,settings={},planned_neighborhood_comparisons={planned_neighborhood}",
+        config.algorithm.flags()
+    );
+    println!(
         "snapshot_columns,tick,live,static,kinematic,dynamic,sensors,aabb_world_span_x_m,aabb_world_span_y_m,max_extent_min_m,max_extent_mean_m,max_extent_max_m,remove_ops,insert_ops,bounds_ops,policy_ops,state_digest,authoritative_reserved_bytes,trace_reserved_bytes"
     );
-    match config.mode {
-        Mode::Inspect => inspect(&trace, &deadline)?,
-        Mode::Verify(selected) => verify::<Reference>(&trace, selected, &deadline)?,
-        Mode::Observe(repeats) => observe::<Reference>(&trace, repeats, &deadline)?,
+    if config.mode == Mode::Inspect {
+        inspect(&trace, &deadline)?;
+    } else {
+        match config.algorithm {
+            Algorithm::Reference => run_candidate::<Reference>(&trace, config.mode, (), &deadline)?,
+            Algorithm::Grid(settings) => {
+                run_candidate::<Grid>(&trace, config.mode, settings, &deadline)?
+            }
+            Algorithm::Sweep(settings) => {
+                run_candidate::<Sweep>(&trace, config.mode, settings, &deadline)?
+            }
+        }
     }
     deadline.check()?;
     println!("complete,wall_ns={}", start.elapsed().as_nanos());
     Ok(())
 }
 
-// Includes every reference enumeration under this reference-only CLI. The
-// observe mode plans one untimed oracle plus one warm-up and all timed passes.
-pub fn reference_work(mode: Mode, populations: impl Iterator<Item = usize>) -> Result<u64, Error> {
-    let repeats = match mode {
-        Mode::Inspect => return Ok(0),
-        Mode::Verify(_) => 2,
-        Mode::Observe(repeats) => repeats as u64 + WARMUP_PASSES as u64 + 1,
-    };
+fn run_candidate<C: Candidate>(
+    trace: &Trace,
+    mode: Mode,
+    settings: C::Settings,
+    deadline: &Deadline,
+) -> Result<(), Failure> {
+    match mode {
+        Mode::Observe(repeats) => observe::<C>(trace, repeats, settings, deadline),
+        Mode::Verify(_) | Mode::Sample { .. } => verify_run::<C>(trace, mode, settings, deadline),
+        Mode::Inspect => unreachable!(),
+    }
+}
+
+// Charge the independent exact oracle and every actual reference enumeration.
+// Optimized pair visits and sampled-neighborhood checks have separate limits.
+pub fn reference_work(
+    mode: Mode,
+    reference: bool,
+    populations: impl Iterator<Item = usize>,
+) -> Result<u64, Error> {
     let mut total = 0_u64;
     for (i, n) in populations.enumerate() {
-        let selected = match mode {
-            Mode::Verify(pick) => pick.is_none_or(|tick| tick == i),
-            Mode::Observe(_) => i != 0,
-            Mode::Inspect => unreachable!(),
+        let passes = match mode {
+            Mode::Inspect | Mode::Sample { .. } => 0,
+            Mode::Verify(pick) => {
+                let oracle = u64::from(pick.is_none_or(|tick| i == tick));
+                let actual = reference && pick.is_none_or(|tick| i == tick || i > 0 && i < tick);
+                oracle + u64::from(actual)
+            }
+            Mode::Observe(repeats) if i > 0 => {
+                if reference {
+                    (repeats as u64)
+                        .checked_add(WARMUP_PASSES as u64 + 1)
+                        .ok_or(Error::Limit("reference passes"))?
+                } else {
+                    1
+                }
+            }
+            Mode::Observe(_) => 0,
         };
-        if selected {
-            let work = unordered_pairs(n as u64).and_then(|count| count.checked_mul(repeats));
+        if passes != 0 {
+            let work = unordered_pairs(n as u64).and_then(|count| count.checked_mul(passes));
             total = work
                 .and_then(|count| total.checked_add(count))
                 .filter(|&count| count <= MAX_EXAMINATIONS)
                 .ok_or(Error::Limit("reference examinations for complete run"))?;
         }
+    }
+    Ok(total)
+}
+
+pub fn neighborhood_work(
+    mode: Mode,
+    populations: impl Iterator<Item = usize>,
+) -> Result<u64, Error> {
+    let Mode::Sample { tick, count, .. } = mode else {
+        return Ok(0);
+    };
+    let mut total = 0_u64;
+    for (_, n) in populations
+        .enumerate()
+        .filter(|(i, _)| tick.is_none_or(|tick| *i == tick))
+    {
+        total = (count.min(n) as u64)
+            .checked_mul(n.saturating_sub(1) as u64)
+            .and_then(|work| total.checked_add(work))
+            .filter(|&work| work <= MAX_NEIGHBOR_CHECKS)
+            .ok_or(Error::Limit("sampled neighborhood comparisons"))?;
     }
     Ok(total)
 }
@@ -228,27 +446,37 @@ fn inspect(trace: &Trace, deadline: &Deadline) -> Result<(), Failure> {
     Ok(())
 }
 
-fn verify<C: Candidate>(
+pub(crate) fn verify_run<C: Candidate>(
     trace: &Trace,
-    selected: Option<usize>,
+    mode: Mode,
+    settings: C::Settings,
     deadline: &Deadline,
 ) -> Result<(), Failure> {
+    let selected = match mode {
+        Mode::Verify(tick) | Mode::Sample { tick, .. } => tick,
+        _ => unreachable!(),
+    };
     let mut state = initial(trace)?;
-    let mut reference = C::build(&trace.initial)?;
+    let mut candidate = C::configured(&trace.initial, settings)?;
     let (mut expected, mut actual) = (Output::default(), Output::default());
-    for index in 0..=trace.ticks.len() {
+    let first = usize::from(selected.is_some_and(|tick| tick > 0));
+    for index in first..=selected.unwrap_or(trace.ticks.len()) {
         apply_state(trace, &mut state, index, deadline)?;
         if index != 0 {
             for &op in &trace.ticks[index - 1].ops {
-                reference.apply(op).map_err(|e| Failure::AtTick(index, e))?;
+                candidate.apply(op).map_err(|e| Failure::AtTick(index, e))?;
             }
         }
-        if selected.is_none_or(|tick| tick == index) {
+        actual.clear();
+        let counts = candidate
+            .enumerate(&mut actual, deadline)
+            .map_err(|e| Failure::AtTick(index, e))?;
+        candidate
+            .validate(&state)
+            .map_err(|e| Failure::AtTick(index, e))?;
+        let selected_here = selected.is_none_or(|tick| tick == index);
+        if selected_here && matches!(mode, Mode::Verify(_)) {
             let oracle = expected_pairs(&state, &mut expected, deadline, index)?;
-            actual.clear();
-            let counts = reference
-                .enumerate(&mut actual, deadline)
-                .map_err(|e| Failure::AtTick(index, e))?;
             require_exact(&state, expected.as_slice(), &actual, counts, index)?;
             snapshot(&state, trace, index);
             println!(
@@ -260,6 +488,40 @@ fn verify<C: Candidate>(
                 counts.accepted,
                 pair_digest(expected.as_slice())
             );
+        } else {
+            let (keys, faults) = verify::inspect(&state, actual.as_slice(), counts);
+            require_clean(faults, index)?;
+            if let Mode::Sample { count, seed, .. } = mode
+                && selected_here
+            {
+                let seed = seed ^ (index as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                let ids = verify::select(&state, count, seed);
+                let (comparisons, covered, faults) =
+                    verify::check_neighborhoods(&state, &ids, &keys, deadline)
+                        .map_err(|e| Failure::AtTick(index, e))?;
+                require_clean(faults, index)?;
+                let labels = ids
+                    .iter()
+                    .map(|id| format!("{}:{}", id.slot, id.generation))
+                    .collect::<Vec<_>>()
+                    .join("|");
+                snapshot(&state, trace, index);
+                println!(
+                    "sampled,tick={index},live={},seed={seed},ids={},comparisons={comparisons},covered_pairs={covered},final_pairs={},pair_digest={:#018x},selection={labels}",
+                    state.len(),
+                    ids.len(),
+                    keys.len(),
+                    pair_digest(&keys)
+                );
+            } else {
+                println!("replayed,tick={index},coverage=soundness");
+            }
+        }
+        // Tick zero is a separate analytical check. Start ordinary replay
+        // without that enumeration, just like measured passes.
+        if index == 0 && selected.is_none() {
+            candidate = C::configured(&trace.initial, settings)?;
+            actual = Output::default();
         }
     }
     Ok(())
@@ -302,11 +564,13 @@ fn prepare(trace: &Trace, deadline: &Deadline) -> Result<Vec<Expected>, Failure>
 fn observe<C: Candidate>(
     trace: &Trace,
     repeats: usize,
+    settings: C::Settings,
     deadline: &Deadline,
 ) -> Result<(), Failure> {
     let expected = prepare(trace, deadline)?;
+    println!("coverage,exact_ticks=1..{}", trace.ticks.len());
     println!(
-        "sample_columns,pass,tick,live,remove_ops,insert_ops,bounds_ops,policy_ops,remove_ns,insert_ns,bounds_ns,policy_ns,pairs_ns,tick_ns,considered,ineligible,disjoint,raw,accepted,raw_density,accepted_density,proxy_live_bytes,proxy_reserved_bytes,index_reserved_bytes,scratch_reserved_bytes,output_live_bytes,output_reserved_bytes,trace_reserved_bytes,state_digest,pair_digest"
+        "sample_columns,pass,tick,live,remove_ops,insert_ops,bounds_ops,policy_ops,remove_ns,insert_ns,bounds_ns,policy_ns,pairs_ns,tick_ns,considered,ineligible,disjoint,raw,accepted,raw_density,accepted_density,proxy_live_bytes,proxy_reserved_bytes,index_reserved_bytes,scratch_reserved_bytes,output_live_bytes,output_reserved_bytes,trace_reserved_bytes,state_digest,pair_digest,index_live_bytes,scratch_live_bytes"
     );
     let mut samples: [Vec<u128>; 6] =
         std::array::from_fn(|_| Vec::with_capacity(repeats * trace.ticks.len()));
@@ -315,18 +579,32 @@ fn observe<C: Candidate>(
         deadline.check()?;
         let mut state = initial(trace)?;
         let start = Instant::now();
-        let mut candidate = C::build(&trace.initial)?;
+        let mut candidate = C::configured(&trace.initial, settings)?;
         let build = start.elapsed().as_nanos();
         let measuring = pass >= WARMUP_PASSES;
         let mut output = Output::default();
         if measuring {
             builds.push(build);
             println!("build,pass={},ns={build}", pass + 1 - WARMUP_PASSES);
+            let memory = candidate.memory();
+            println!(
+                "build_memory,{},{},{},{},{},{},{}",
+                pass + 1 - WARMUP_PASSES,
+                memory.live_proxy_bytes,
+                memory.reserved_proxy_bytes,
+                memory.index_live_bytes,
+                memory.index_bytes,
+                memory.scratch_live_bytes,
+                memory.scratch_bytes
+            );
         }
         for (i, (tick, oracle)) in trace.ticks.iter().zip(&expected).enumerate() {
             let index = i + 1;
             apply_state(trace, &mut state, index, deadline)?;
             let (elapsed, counts) = measure_tick(&mut candidate, tick, &mut output, deadline)
+                .map_err(|e| Failure::AtTick(index, e))?;
+            candidate
+                .validate(&state)
                 .map_err(|e| Failure::AtTick(index, e))?;
             require_exact(&state, &oracle.pairs, &output, counts, index)?;
             if measuring {
@@ -346,7 +624,7 @@ fn observe<C: Candidate>(
                     }
                 };
                 println!(
-                    "sample,{pass},{index},{},{remove},{insert},{bounds},{policy},{t0},{t1},{t2},{t3},{t4},{t5},{},{},{},{},{},{:.9},{:.9},{},{},{},{},{},{},{},{:#018x},{:#018x}",
+                    "sample,{pass},{index},{},{remove},{insert},{bounds},{policy},{t0},{t1},{t2},{t3},{t4},{t5},{},{},{},{},{},{:.9},{:.9},{},{},{},{},{},{},{},{:#018x},{:#018x},{},{}",
                     tick.live,
                     field(counts.considered),
                     field(counts.ineligible),
@@ -364,6 +642,8 @@ fn observe<C: Candidate>(
                     trace.reserved_bytes(),
                     tick.digest,
                     oracle.digest,
+                    memory.index_live_bytes,
+                    memory.scratch_live_bytes,
                 );
                 for (name, count) in candidate.diagnostics() {
                     println!("diagnostic,{pass},{index},{name},{count}");
@@ -397,7 +677,10 @@ fn require_exact(
     counts: Counts,
     tick: usize,
 ) -> Result<(), Failure> {
-    let faults = compare(state, expected, actual.as_slice(), counts);
+    require_clean(compare(state, expected, actual.as_slice(), counts), tick)
+}
+
+fn require_clean(faults: Faults, tick: usize) -> Result<(), Failure> {
     if faults.clean() {
         Ok(())
     } else {

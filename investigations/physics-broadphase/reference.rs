@@ -4,6 +4,7 @@ use crate::contract::{
     Candidate, Change, ColliderId, Counts, Deadline, Error, MAX_EXAMINATIONS, MAX_LIVE, Memory,
     Output, Pair, Proxy, eligible, unordered_pairs,
 };
+use crate::state::State;
 
 /// Exhaustive correctness oracle. The supplied slice contains one entry per
 /// live slot. Enumeration performs no spatial pruning or deduplication.
@@ -63,7 +64,9 @@ impl Reference {
 }
 
 impl Candidate for Reference {
-    fn build(initial: &[Proxy]) -> Result<Self, Error> {
+    type Settings = ();
+
+    fn configured(initial: &[Proxy], (): ()) -> Result<Self, Error> {
         if initial.len() > MAX_LIVE {
             return Err(Error::Limit("reference population"));
         }
@@ -112,6 +115,14 @@ impl Candidate for Reference {
             live_proxy_bytes: self.live.len() * size_of::<Proxy>(),
             reserved_proxy_bytes: self.live.capacity() * size_of::<Proxy>(),
             ..Memory::default()
+        }
+    }
+
+    fn validate(&self, state: &State) -> Result<(), Error> {
+        if self.live.iter().copied().eq(state.iter()) {
+            Ok(())
+        } else {
+            Err(Error::Integrity("reference live set"))
         }
     }
 }

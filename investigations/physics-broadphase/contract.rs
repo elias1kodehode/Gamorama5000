@@ -2,6 +2,7 @@ use std::mem::size_of;
 use std::time::{Duration, Instant};
 
 use crate::shapes::{self, Aabb, Shape};
+use crate::state::State;
 
 pub const MAX_LIVE: usize = 100_000;
 pub const MAX_DENSE: usize = 256;
@@ -10,6 +11,7 @@ pub const MAX_OPERATIONS: usize = 1_000_000;
 pub const MAX_PAIRS: usize = 262_144;
 pub const MAX_EXPECTED_PAIRS: usize = 1_048_576;
 pub const MAX_EXAMINATIONS: u64 = 600_000_000;
+pub const MAX_RAW: u64 = 5_000_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -20,6 +22,7 @@ pub enum Error {
     UnexpectedInsert(ColliderId),
     Allocation,
     Deadline,
+    Integrity(&'static str),
 }
 
 impl From<shapes::Error> for Error {
@@ -143,6 +146,8 @@ pub struct Memory {
     pub reserved_proxy_bytes: usize,
     pub index_bytes: usize,
     pub scratch_bytes: usize,
+    pub index_live_bytes: usize,
+    pub scratch_live_bytes: usize,
 }
 
 // The caller owns final output memory and clears it before each enumeration.
@@ -184,12 +189,39 @@ impl Output {
 /// operation in order, including all index changes needed before final output.
 /// Building a fresh instance resets candidate state.
 pub trait Candidate: Sized {
-    fn build(initial: &[Proxy]) -> Result<Self, Error>;
+    type Settings: Copy + Default;
+
+    #[cfg(test)]
+    fn build(initial: &[Proxy]) -> Result<Self, Error> {
+        Self::configured(initial, Self::Settings::default())
+    }
+
+    fn configured(initial: &[Proxy], settings: Self::Settings) -> Result<Self, Error>;
     fn apply(&mut self, change: Change) -> Result<(), Error>;
     fn enumerate(&mut self, output: &mut Output, deadline: &Deadline) -> Result<Counts, Error>;
     fn memory(&self) -> Memory;
+    // Run outside timing, after each enumeration publishes a current index.
+    fn validate(&self, state: &State) -> Result<(), Error>;
 
     fn diagnostics(&self) -> &[(&'static str, u64)] {
         &[]
     }
+}
+
+pub fn reserve_bounded<T>(
+    buffer: &mut Vec<T>,
+    len: usize,
+    limit: usize,
+    label: &'static str,
+) -> Result<(), Error> {
+    if len > limit {
+        return Err(Error::Limit(label));
+    }
+    if len > buffer.capacity() {
+        let target = len.next_power_of_two().max(8).min(limit);
+        buffer
+            .try_reserve_exact(target - buffer.len())
+            .map_err(|_| Error::Allocation)?;
+    }
+    Ok(())
 }

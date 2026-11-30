@@ -69,13 +69,15 @@ The owner approved the initial isolated research direction. Assignment
 009A.1 verifies conservative AABBs and contact manifolds for circles and
 oriented boxes. 009A.2A carries that checked geometry into an isolated
 broad-phase contract, exact brute-force oracle and bounded reference
-pilots. Optimized candidates (009A.2B), the controlled comparison
-(009A.2C) and iterative dynamics remain proposed research steps
-before production integration. Final production tolerances and
-broad-phase policy remain open. Milestones 10 through 13 describe planned work.
+pilots. 009A.2B implements and pilots the uniform grid and sweep.
+The dynamic AABB tree (009A.2C), controlled comparison (009A.2D)
+and iterative dynamics remain proposed research steps before
+production integration. Final production tolerances and broad-phase
+policy remain open. Milestones 10 through 13 describe planned work.
 [Proposed physics architecture](PHYSICS_ARCHITECTURE.md) ·
 [Collision geometry research](PHYSICS_GEOMETRY.md) ·
-[Broad-phase research protocol](PHYSICS_BROADPHASE_PROTOCOL.md)
+[Broad-phase research protocol](PHYSICS_BROADPHASE_PROTOCOL.md) ·
+[Grid and sweep candidates](PHYSICS_BROADPHASE_CANDIDATES.md)
 
 [Windows smoke check](../README.md#manual-windows-smoke-check)
 

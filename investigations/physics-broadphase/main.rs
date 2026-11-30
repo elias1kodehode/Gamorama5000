@@ -10,13 +10,18 @@ mod math;
 mod shapes;
 
 mod contract;
+mod grid;
 mod reference;
 mod runner;
 mod state;
+mod store;
+mod sweep;
 mod timing;
 mod trace;
 mod verify;
 
+#[cfg(test)]
+mod candidate_tests;
 #[cfg(test)]
 mod tests;
 
@@ -42,15 +47,7 @@ fn main() -> std::process::ExitCode {
     if let Err(error) = runner::run(config) {
         eprintln!("status=incomplete error={error} args={args:?}");
         if let Some(tick) = error.tick() {
-            let recipe = config.recipe;
-            eprintln!(
-                "reproduce: verify {} {} {} {} {} {tick}",
-                recipe.family.name(),
-                recipe.count,
-                recipe.ticks,
-                recipe.seed,
-                recipe.density.name()
-            );
+            eprintln!("reproduce: {}", config.reproduction(tick));
         }
         ExitCode::FAILURE
     } else {
