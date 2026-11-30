@@ -1,0 +1,409 @@
+use std::f64::consts::TAU;
+use std::mem::size_of;
+use std::time::{Duration, Instant};
+
+use super::collision::{CollisionStats, CollisionTimings};
+use super::{Body, BodyKind, PhysicsError, PhysicsWorld2d, Pose2d, Velocity2d};
+
+mod cache;
+mod constraints;
+mod position;
+use cache::Cache;
+use constraints::{Budget, Constraints};
+
+const MAX_BODIES: usize = 100_000;
+
+/// Fixed-step settings. The rate and iteration budgets are selected at
+/// construction. All values use the production physics units.
+///
+/// ```
+/// use gamorama5000_engine::physics::{
+///     BodyDesc2d, BodyMode2d, ColliderDesc2d, MassProperties2d, PhysicsError,
+///     PhysicsWorld2d, Pose2d, Shape2d, StepConfig2d, Velocity2d,
+/// };
+///
+/// let mut world = PhysicsWorld2d::with_step_config(StepConfig2d {
+///     gravity: [0.0, -9.81],
+///     ..StepConfig2d::default()
+/// })?;
+/// let floor = world.create_body(BodyDesc2d {
+///     pose: Pose2d { position: [0.0, -0.5], angle: 0.0 },
+///     mode: BodyMode2d::Static,
+/// })?;
+/// world.attach_collider(floor, ColliderDesc2d::new(Shape2d::Box {
+///     half_extents: [8.0, 0.5],
+/// }))?;
+/// let ball = world.create_body(BodyDesc2d {
+///     pose: Pose2d { position: [0.0, 3.0], angle: 0.0 },
+///     mode: BodyMode2d::Dynamic {
+///         velocity: Velocity2d::default(),
+///         mass: MassProperties2d { mass: 1.0, bare_inertia: 1.0 },
+///     },
+/// })?;
+/// let mut disk = ColliderDesc2d::new(Shape2d::Circle { radius: 0.5 });
+/// disk.material.restitution = 0.8;
+/// world.attach_collider(ball, disk)?;
+/// for _ in 0..60 {
+///     world.step()?;
+/// }
+/// let state = world.body(ball)?;
+/// assert_eq!(world.completed_ticks(), 60);
+/// assert!(state.pose.position[1].is_finite());
+/// assert!(state.velocity.linear[1].is_finite());
+/// # Ok::<(), PhysicsError>(())
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StepConfig2d {
+    pub frequency_hz: u32,
+    pub gravity: [f64; 2],
+    pub velocity_iterations: usize,
+    pub position_iterations: usize,
+    pub warm_start: bool,
+}
+
+impl Default for StepConfig2d {
+    fn default() -> Self {
+        Self {
+            frequency_hz: 60,
+            gravity: [0.0, -9.81],
+            velocity_iterations: 8,
+            position_iterations: 3,
+            warm_start: true,
+        }
+    }
+}
+
+impl StepConfig2d {
+    fn validate(self) -> Result<(), PhysicsError> {
+        if !(30..=240).contains(&self.frequency_hz) {
+            return Err(PhysicsError::InvalidNumber("step frequency"));
+        }
+        if !(1..=16).contains(&self.velocity_iterations) || self.position_iterations > 3 {
+            return Err(PhysicsError::InvalidNumber("solver iterations"));
+        }
+        validate_gravity(self.gravity)
+    }
+
+    /// Seconds per step. The exact simulation clock is the tick divided by Hz.
+    pub fn interval_seconds(self) -> f64 {
+        1.0 / f64::from(self.frequency_hz)
+    }
+}
+
+/// Estimated vector bytes for the step's working records and retained storage.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct StepStorage {
+    pub rollback_live: usize,
+    pub rollback_reserved: usize,
+    pub constraint_live: usize,
+    pub constraint_reserved: usize,
+    pub cache_live: usize,
+    pub cache_reserved: usize,
+}
+
+/// Diagnostics for one successfully completed step.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct StepReport {
+    pub tick: u64,
+    pub interval_seconds: f64,
+    pub bodies: usize,
+    pub colliders: usize,
+    /// Pre-integration detection counts. Use collision-only detection for final poses.
+    pub detected: CollisionStats,
+    pub prepared_points: usize,
+    pub velocity_work: usize,
+    pub position_geometry_checks: usize,
+    pub correction_points: usize,
+    pub cache_geometry_checks: usize,
+    pub cache_hits: usize,
+    pub cache_misses: usize,
+    pub cache_rejected: usize,
+    pub cache_invalidated: usize,
+    pub storage: StepStorage,
+    pub scratch_grew: bool,
+}
+
+/// Opt-in CPU timings. Ordinary stepping does not read a clock.
+#[derive(Clone, Copy, Debug, Default)]
+#[non_exhaustive]
+pub struct StepTimings {
+    pub preflight: Duration,
+    pub forces: Duration,
+    pub detection: CollisionTimings,
+    pub prepare: Duration,
+    pub cache_matching: Duration,
+    pub warm_start: Duration,
+    pub velocity: Duration,
+    pub integration: Duration,
+    pub position: Duration,
+    pub cache_refresh: Duration,
+    pub publication: Duration,
+    pub total: Duration,
+}
+
+#[derive(Default)]
+pub(super) struct Simulation {
+    config: StepConfig2d,
+    tick: u64,
+    backup: Vec<(Pose2d, Velocity2d)>,
+    constraints: Constraints,
+    cache: Cache,
+}
+
+impl PhysicsWorld2d {
+    pub fn completed_ticks(&self) -> u64 {
+        self.simulation.tick
+    }
+    pub fn step_config(&self) -> StepConfig2d {
+        self.simulation.config
+    }
+
+    /// Update gravity for subsequent fixed steps.
+    pub fn set_gravity(&mut self, gravity: [f64; 2]) -> Result<(), PhysicsError> {
+        validate_gravity(gravity)?;
+        self.simulation.config.gravity = gravity;
+        Ok(())
+    }
+
+    /// Advance one fixed interval. A failed step preserves the previous state
+    /// and tick, and may discard derived collision and warm-start history.
+    pub fn step(&mut self) -> Result<StepReport, PhysicsError> {
+        self.step_internal(false, Budget::default())
+            .map(|(report, _)| report)
+    }
+
+    /// Advance one fixed interval and record the CPU timings of its stages.
+    #[cfg(feature = "profiling")]
+    pub fn step_profiled(&mut self) -> Result<(StepReport, StepTimings), PhysicsError> {
+        self.step_internal(true, Budget::default())
+    }
+
+    fn step_internal(
+        &mut self,
+        profile: bool,
+        budget: Budget,
+    ) -> Result<(StepReport, StepTimings), PhysicsError> {
+        let start = profile.then(Instant::now);
+        let mut simulation = std::mem::take(&mut self.simulation);
+        let result = simulation.advance(self, profile, budget);
+        self.simulation = simulation;
+        result.map(|(report, mut timings)| {
+            timings.total = elapsed(start);
+            (report, timings)
+        })
+    }
+}
+
+impl Simulation {
+    pub(super) fn new(config: StepConfig2d) -> Result<Self, PhysicsError> {
+        config.validate()?;
+        Ok(Self {
+            config,
+            ..Self::default()
+        })
+    }
+
+    fn advance(
+        &mut self,
+        world: &mut PhysicsWorld2d,
+        profile: bool,
+        budget: Budget,
+    ) -> Result<(StepReport, StepTimings), PhysicsError> {
+        let mut timings = StepTimings::default();
+        let t = profile.then(Instant::now);
+        let tick = self
+            .tick
+            .checked_add(1)
+            .ok_or(PhysicsError::SimulationTickExhausted)?;
+        let bodies = world.body_count();
+        let before = self.backup.capacity();
+        let constraint_before = self.constraints.reserved_bytes();
+        let cache_before = self.cache.reserved_bytes();
+        self.backup.clear();
+        reserve(
+            &mut self.backup,
+            bodies,
+            MAX_BODIES,
+            "live bodies and rollback records",
+        )?;
+        self.backup
+            .extend(world.bodies.iter().map(|(_, b)| (b.pose, b.velocity)));
+        timings.preflight = elapsed(t);
+        let mut report = StepReport {
+            tick,
+            bodies,
+            colliders: world.collider_count(),
+            interval_seconds: self.config.interval_seconds(),
+            ..StepReport::default()
+        };
+        if let Err(error) = self.run(world, &mut report, &mut timings, profile, budget) {
+            for (body, &(pose, velocity)) in world.bodies.values_mut().zip(&self.backup) {
+                body.pose = pose;
+                body.velocity = velocity;
+            }
+            world.detection = super::collision::Detection::default();
+            self.cache.clear();
+            self.constraints.groups.clear();
+            self.constraints.rows.clear();
+            return Err(error);
+        }
+        let t = profile.then(Instant::now);
+        world.detection.discard_output();
+        report.storage.rollback_live = self.backup.len() * size_of::<(Pose2d, Velocity2d)>();
+        report.storage.rollback_reserved =
+            self.backup.capacity() * size_of::<(Pose2d, Velocity2d)>();
+        (
+            report.storage.constraint_live,
+            report.storage.constraint_reserved,
+        ) = self.constraints.bytes();
+        (report.storage.cache_live, report.storage.cache_reserved) = self.cache.bytes();
+        report.scratch_grew = self.backup.capacity() > before
+            || report.detected.scratch_grew
+            || report.storage.constraint_reserved > constraint_before
+            || report.storage.cache_reserved > cache_before;
+        self.tick = tick;
+        timings.publication += elapsed(t);
+        Ok((report, timings))
+    }
+
+    fn run(
+        &mut self,
+        world: &mut PhysicsWorld2d,
+        report: &mut StepReport,
+        timings: &mut StepTimings,
+        profile: bool,
+        budget: Budget,
+    ) -> Result<(), PhysicsError> {
+        let dt = report.interval_seconds;
+        let t = profile.then(Instant::now);
+        for body in world.bodies.values_mut() {
+            apply_forces(body, self.config.gravity, dt)?;
+        }
+        timings.forces = elapsed(t);
+        (report.detected, timings.detection) = world.detect_for_step(profile)?;
+
+        let t = profile.then(Instant::now);
+        let work = self.constraints.prepare(world, self.config, budget)?;
+        report.prepared_points = self.constraints.rows.len();
+        report.velocity_work = work.velocity;
+        if self.config.warm_start {
+            self.cache.reserve_next(report.prepared_points)?;
+        }
+        timings.prepare = elapsed(t);
+
+        if self.config.warm_start {
+            let t = profile.then(Instant::now);
+            self.cache.match_previous(&mut self.constraints, report);
+            timings.cache_matching = elapsed(t);
+            let t = profile.then(Instant::now);
+            Cache::warm(&self.constraints, &mut world.bodies)?;
+            timings.warm_start = elapsed(t);
+        }
+        let t = profile.then(Instant::now);
+        for _ in 0..self.config.velocity_iterations {
+            self.constraints.sweep(&mut world.bodies)?;
+        }
+        timings.velocity = elapsed(t);
+        let t = profile.then(Instant::now);
+        for body in world.bodies.values_mut() {
+            integrate_pose(body, dt)?;
+        }
+        timings.integration = elapsed(t);
+
+        let t = profile.then(Instant::now);
+        for _ in 0..self.config.position_iterations {
+            position::sweep(&self.constraints, &mut world.bodies, report)?;
+        }
+        timings.position = elapsed(t);
+        if self.config.warm_start {
+            let t = profile.then(Instant::now);
+            self.cache
+                .refresh(&self.constraints, &world.bodies, report)?;
+            timings.cache_refresh = elapsed(t);
+        }
+        let t = profile.then(Instant::now);
+        for (_, body) in world.bodies.iter() {
+            validate_velocity(body.velocity)?;
+            validate_pose(body.pose)?;
+        }
+        timings.publication = elapsed(t);
+        Ok(())
+    }
+}
+
+fn validate_gravity(gravity: [f64; 2]) -> Result<(), PhysicsError> {
+    if gravity
+        .into_iter()
+        .all(|v| (-10_000.0..=10_000.0).contains(&v))
+    {
+        Ok(())
+    } else {
+        Err(PhysicsError::InvalidNumber("gravity"))
+    }
+}
+
+fn apply_forces(body: &mut Body, gravity: [f64; 2], dt: f64) -> Result<(), PhysicsError> {
+    if let Some(mass) = body.mass {
+        for (i, g) in gravity.into_iter().enumerate() {
+            body.velocity.linear[i] += (g + body.force.linear[i] * mass.mass.recip()) * dt;
+        }
+        body.velocity.angular += body.force.torque * body.inertia.recip() * dt;
+        validate_velocity(body.velocity)?;
+    }
+    Ok(())
+}
+
+fn integrate_pose(body: &mut Body, dt: f64) -> Result<(), PhysicsError> {
+    if body.kind != BodyKind::Static {
+        for (p, v) in body.pose.position.iter_mut().zip(body.velocity.linear) {
+            *p += v * dt;
+        }
+        body.pose.angle = wrap_angle(body.pose.angle + body.velocity.angular * dt);
+        validate_pose(body.pose)?;
+    }
+    Ok(())
+}
+
+fn wrap_angle(angle: f64) -> f64 {
+    if angle.abs() > TAU {
+        angle % TAU
+    } else {
+        angle
+    }
+}
+
+fn validate_velocity(velocity: Velocity2d) -> Result<(), PhysicsError> {
+    velocity
+        .validate()
+        .map_err(|_| PhysicsError::SimulationNumerical("velocity outside the admitted domain"))
+}
+
+fn validate_pose(pose: Pose2d) -> Result<(), PhysicsError> {
+    pose.validate()
+        .map_err(|_| PhysicsError::SimulationNumerical("pose outside the admitted domain"))
+}
+
+fn elapsed(start: Option<Instant>) -> Duration {
+    start.map_or(Duration::ZERO, |t| t.elapsed())
+}
+
+fn reserve<T>(
+    vec: &mut Vec<T>,
+    needed: usize,
+    limit: usize,
+    name: &'static str,
+) -> Result<(), PhysicsError> {
+    if needed > limit {
+        return Err(PhysicsError::SimulationLimit(name));
+    }
+    if needed > vec.capacity() {
+        let desired = needed.max(vec.capacity().saturating_mul(2)).min(limit);
+        vec.try_reserve_exact(desired - vec.len())?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

@@ -46,6 +46,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 mod collision;
 mod geometry;
+mod simulation;
 mod storage;
 mod types;
 #[cfg(feature = "profiling")]
@@ -55,6 +56,9 @@ pub use collision::{
     ContactManifold2d, ContactPoint2d,
 };
 pub use geometry::{Face as ContactFace, Feature as ContactFeature};
+#[cfg(feature = "profiling")]
+pub use simulation::StepTimings;
+pub use simulation::{StepConfig2d, StepReport, StepStorage};
 pub use types::*;
 
 use storage::{Dense, LocalId};
@@ -100,6 +104,9 @@ pub enum PhysicsError {
     CollisionLimit(&'static str),
     CollisionGeometry(&'static str),
     CollisionIntegrity(&'static str),
+    SimulationLimit(&'static str),
+    SimulationNumerical(&'static str),
+    SimulationTickExhausted,
 }
 
 impl fmt::Display for PhysicsError {
@@ -121,6 +128,11 @@ impl fmt::Display for PhysicsError {
             Self::CollisionIntegrity(reason) => {
                 write!(f, "collision index failed validation: {reason}")
             }
+            Self::SimulationLimit(resource) => write!(f, "physics step exceeded {resource}"),
+            Self::SimulationNumerical(reason) => {
+                write!(f, "physics step failed numerically: {reason}")
+            }
+            Self::SimulationTickExhausted => f.write_str("physics step counter exhausted"),
         }
     }
 }
@@ -194,25 +206,33 @@ struct Collider {
 
 /// Owns authoritative body and collider state for one 2D world.
 ///
-/// The world supports lifecycle and state editing. Simulation and collision
-/// detection are separate responsibilities. Keep handles on the application
-/// side, and read snapshots without exposing mutable storage.
+/// Holds authoritative state for fixed stepping, collision detection and
+/// lifecycle edits. Keep handles on the application side and read snapshots
+/// without exposing mutable storage.
 pub struct PhysicsWorld2d {
     token: NonZeroU64,
     bodies: Dense<Body>,
     colliders: Dense<Collider>,
     detection: collision::Detection,
+    simulation: simulation::Simulation,
 }
 
 impl PhysicsWorld2d {
     /// Create a distinct empty world.
     pub fn new() -> Result<Self, PhysicsError> {
+        Self::with_step_config(StepConfig2d::default())
+    }
+
+    /// Create an empty world with a validated fixed simulation interval.
+    pub fn with_step_config(config: StepConfig2d) -> Result<Self, PhysicsError> {
+        let simulation = simulation::Simulation::new(config)?;
         static NEXT_WORLD: AtomicU64 = AtomicU64::new(0);
         Ok(Self {
             token: issue_token(&NEXT_WORLD)?,
             bodies: Dense::new(),
             colliders: Dense::new(),
             detection: collision::Detection::default(),
+            simulation,
         })
     }
 
@@ -357,7 +377,8 @@ impl PhysicsWorld2d {
         Ok(())
     }
 
-    /// Set prescribed kinematic or current dynamic velocities.
+    /// Set prescribed kinematic or current dynamic velocities. A changed
+    /// value invalidates warm-start history at this endpoint.
     pub fn set_velocity(&mut self, id: BodyId, value: Velocity2d) -> Result<(), PhysicsError> {
         let row = self.body_index(id)?;
         let body = self.bodies.get_mut(row);
@@ -365,6 +386,7 @@ impl PhysicsWorld2d {
             return Err(PhysicsError::BodyKindMismatch);
         }
         value.validate()?;
+        body.motion_revision = next_revision(body.motion_revision, body.velocity != value)?;
         body.velocity = value;
         Ok(())
     }

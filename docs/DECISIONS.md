@@ -362,15 +362,25 @@ buffers. Deterministic work caps fail the pass before publishing a
 partial result. Brute force remains an independent verification path.
 [Production collision detection](PHYSICS_COLLISION.md)
 
+009B.2B adopts the owner-approved starting configuration of 60 Hz,
+warm starting, two scalar contact points, eight velocity sweeps and
+three bounded position sweeps. The production world advances one
+fixed interval per request and owns a checked tick. A compact physical
+snapshot makes numerical and budget errors recoverable while leaving
+identity allocators in place. Solver state uses dense indices for one
+exclusive step and full local generations with revision and geometric
+continuity checks across steps. Changed external velocities are treated
+as discontinuities. The default passes the ordinary resting and
+2/5/10-stack targets. Tall stacks, extreme ratios and mixed networks
+limit the initial supported stability claim. [Production simulation](PHYSICS_SIMULATION.md) ·
+[Solver evidence](PHYSICS_SOLVER.md)
+
 ## Future proposals
 
-009A.3 proposes fixed 60 Hz stepping with warm-started two-point scalar
-contacts, eight velocity sweeps and three bounded position sweeps for
-initial production verification. This configuration met the ordinary
-resting and 2/5/10-stack targets in the isolated research. Tall-stack,
-high-ratio and mixed-network results limit that recommendation.
-Production solver settings await owner approval. [Solver evidence](PHYSICS_SOLVER.md) ·
-[Broad-phase evaluation](PHYSICS_BROADPHASE_EVALUATION.md)
+A separate integer accumulator with bounded catch-up and explicit
+discarded-time accounting can feed completed production ticks to the
+application integration in 009B.3. The concrete scheduling API and
+publication policy remain open for that assignment.
 
 Future library selections, simulation timing policies, engine subsystem
 designs, and editor integration remain open. [Provisional roadmap](ROADMAP.md)

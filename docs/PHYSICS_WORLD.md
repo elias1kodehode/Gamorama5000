@@ -19,10 +19,11 @@ velocities, and dynamic bodies accept initial velocity, mass and a bare
 moment of inertia. The body kind is immutable. Dynamic configuration
 can edit mass and bare inertia, and only dynamic bodies accept changes
 to applied force and torque. The force/torque API sets a pair of values
-that remain until explicitly overwritten. Simulation consumption is a
-future contract. Teleport replaces pose as a discontinuity and preserves
-velocity and force. It applies to all kinds and advances a checked
-motion revision, including when the new pose equals the old pose.
+that remain until explicitly overwritten. Each successful simulation
+step applies the same stored force and torque. Teleport replaces pose
+as a discontinuity, preserves velocity and force, and advances a checked
+motion revision even when the pose matches. A changed external velocity
+advances that revision for dynamic and kinematic bodies.
 
 One centered collider can attach to a body. Attachment rejects an
 occupied body. Body, collider and center-of-mass origins coincide.
@@ -61,13 +62,14 @@ edit preserves its revision. Insertions preflight needed capacity.
 Reservation failures may change capacity while preserving logical
 objects, handles and relationships. Removal is allocation-free.
 Reservations are additional counts, and there is no bulk-transaction
-API. Dense row pairs can be borrowed internally through the checked
-disjoint slice mechanism when the next assignment needs it.
+API. The solver uses the checked disjoint slice mechanism to borrow
+dense row pairs during a step.
 
 Shapes carry dimensions and the centered-pose convention. 009B.2A
 uses those values to construct checked production geometry and
-maintain a dynamic AABB tree. The fixed-step pipeline remains for
-009B.2B. [Production collision detection](PHYSICS_COLLISION.md)
+maintain a dynamic AABB tree. 009B.2B integrates that detector with
+fixed stepping and response. [Production collision detection](PHYSICS_COLLISION.md) ·
+[Simulation contract](PHYSICS_SIMULATION.md)
 
 ## Public workflow
 
@@ -95,28 +97,17 @@ Descriptors are ordinary copyable Rust values. Their type-specific
 enum variants make contradictory static velocity or kinematic mass
 settings unrepresentable at construction. Changing a returned snapshot
 only changes that copy. Internally a generic dense store holds either
-body or collider records. Its private checked disjoint borrow is
-available to a future solver after it resolves the two body indices.
+body or collider records. The solver resolves the endpoints' dense
+indices during preparation and keeps them within the exclusive step.
 
-### Future step boundaries
+### Step boundaries
 
-Future geometry can construct a checked circle or oriented box from
-the authoritative pose and dimensions. Future prepared constraints
-can resolve opaque body IDs once and keep the private row indices
-while the world is exclusively borrowed. Cache keys should include
-full collider identities, shape and collider policy revisions,
-body mass and discontinuous-motion revisions, and later contact
-features. An attachment that changes inertia also changes the
-collider identity. Collider replacement is expressed as one
-in-place shape edit or as separate detach/attach operations when
-a fresh identity is needed.
-
-The module exposes a borrowed detection result and no step, independent
-spatial-query, synchronization, event delivery or pose interpolation
-API. Ordinary state access and editing use the current authoritative
-pose. Physics integration and completed-step publication remain for
-009B.2B. Body type conversion,
-compound mass, offsets, and serialization require later design.
+Use `step` to advance one configured interval. On error the last
+authoritative poses, velocities, ownership and completed tick remain
+readable. Successful reports are owned counts. Call `detect_collisions`
+for a borrowed contact result at the final poses. Body type conversion,
+compound mass, offsets, synchronization and serialization require later
+design. [Simulation contract](PHYSICS_SIMULATION.md)
 
 ## Release lifecycle baseline
 

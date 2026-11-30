@@ -82,8 +82,11 @@ final tolerances and solver integration.
 009B.1 adds the production headless physics world with generational
 body and collider identities, dense storage and checked lifecycle
 operations. 009B.2A adds production geometry, a dynamic AABB tree and
-bounded canonical contacts. Contact stepping and its publication
-contract remain for 009B.2B after review.
+bounded canonical contacts. 009B.2B adds fixed stepping, gravity and
+forces, scalar response, contact caching and bounded correction with
+logical rollback on failure. Headless correctness and the initial
+complete-step baseline are complete. Application scheduling and
+ECS/scene integration remain for 009B.3 after review.
 Milestones 10 through 13 describe planned work.
 [Proposed physics architecture](PHYSICS_ARCHITECTURE.md) ·
 [Collision geometry research](PHYSICS_GEOMETRY.md) ·
@@ -93,7 +96,8 @@ Milestones 10 through 13 describe planned work.
 [Final broad-phase evaluation](PHYSICS_BROADPHASE_EVALUATION.md) ·
 [Contact solver investigation](PHYSICS_SOLVER.md) ·
 [Production physics world](PHYSICS_WORLD.md) ·
-[Production collision detection](PHYSICS_COLLISION.md)
+[Production collision detection](PHYSICS_COLLISION.md) ·
+[Production simulation](PHYSICS_SIMULATION.md)
 
 [Windows smoke check](../README.md#manual-windows-smoke-check)
 

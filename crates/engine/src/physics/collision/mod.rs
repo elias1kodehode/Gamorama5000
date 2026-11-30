@@ -200,12 +200,7 @@ impl PhysicsWorld2d {
         profile: bool,
         limits: Limits,
     ) -> Result<(CollisionDetection<'_>, CollisionTimings), PhysicsError> {
-        let start = profile.then(Instant::now);
-        let mut detection = std::mem::take(&mut self.detection);
-        let result = detection.run(self, profile, limits);
-        self.detection = detection;
-        let (stats, mut timings) = result?;
-        timings.total = elapsed(start);
+        let (stats, timings) = self.detect_inner(profile, limits)?;
         Ok((
             CollisionDetection {
                 candidates: &self.detection.candidates,
@@ -215,6 +210,27 @@ impl PhysicsWorld2d {
             timings,
         ))
     }
+
+    pub(super) fn detect_for_step(
+        &mut self,
+        profile: bool,
+    ) -> Result<(CollisionStats, CollisionTimings), PhysicsError> {
+        self.detect_inner(profile, Limits::default())
+    }
+
+    fn detect_inner(
+        &mut self,
+        profile: bool,
+        limits: Limits,
+    ) -> Result<(CollisionStats, CollisionTimings), PhysicsError> {
+        let start = profile.then(Instant::now);
+        let mut detection = std::mem::take(&mut self.detection);
+        let result = detection.run(self, profile, limits);
+        self.detection = detection;
+        let (stats, mut timings) = result?;
+        timings.total = elapsed(start);
+        Ok((stats, timings))
+    }
 }
 
 fn elapsed(start: Option<Instant>) -> Duration {
@@ -222,6 +238,15 @@ fn elapsed(start: Option<Instant>) -> Duration {
 }
 
 impl Detection {
+    pub(super) fn contacts(&self) -> &[ContactManifold2d] {
+        &self.contacts
+    }
+
+    pub(super) fn discard_output(&mut self) {
+        self.candidates.clear();
+        self.contacts.clear();
+    }
+
     fn run(
         &mut self,
         world: &PhysicsWorld2d,

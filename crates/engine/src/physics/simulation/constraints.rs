@@ -1,0 +1,336 @@
+use std::mem::size_of;
+
+use super::{StepConfig2d, reserve};
+use crate::physics::geometry::{self, Manifold, Vec2};
+use crate::physics::storage::{Dense, LocalId};
+use crate::physics::{
+    Body, ContactFeature, ContactKind, PhysicsError, PhysicsWorld2d, Pose2d, Shape2d,
+};
+
+pub(super) const MAX_ROWS: usize = 65_536;
+
+#[derive(Clone, Copy)]
+pub(super) struct Budget {
+    pub rows: usize,
+    pub operations: usize,
+    pub geometry: usize,
+}
+
+impl Default for Budget {
+    fn default() -> Self {
+        Self {
+            rows: MAX_ROWS,
+            operations: 2_000_000,
+            geometry: 262_144,
+        }
+    }
+}
+
+pub(super) struct Work {
+    pub velocity: usize,
+}
+
+impl Budget {
+    fn check(self, pairs: usize, rows: usize, config: StepConfig2d) -> Result<Work, PhysicsError> {
+        if rows > self.rows || pairs > self.rows {
+            return Err(PhysicsError::SimulationLimit("prepared contact rows"));
+        }
+        let work = || PhysicsError::SimulationLimit("counted solver work");
+        let velocity = rows
+            .checked_mul(config.velocity_iterations)
+            .ok_or_else(work)?;
+        // Each refreshed pair can produce two position rows. Matching, warm
+        // application and persistence each examine prepared points once.
+        let position = pairs
+            .checked_mul(config.position_iterations * 2)
+            .ok_or_else(work)?;
+        let cache = rows
+            .checked_mul(if config.warm_start { 3 } else { 0 })
+            .ok_or_else(work)?;
+        let work_count = velocity
+            .checked_add(position)
+            .and_then(|v| v.checked_add(cache))
+            .ok_or_else(work)?;
+        if work_count > self.operations {
+            return Err(work());
+        }
+        let geometry = pairs
+            .checked_mul(config.position_iterations + usize::from(config.warm_start))
+            .ok_or(PhysicsError::SimulationLimit(
+                "position and cache geometry work",
+            ))?;
+        if geometry > self.geometry {
+            return Err(PhysicsError::SimulationLimit(
+                "position and cache geometry work",
+            ));
+        }
+        Ok(Work { velocity })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Impulse {
+    pub normal: f64,
+    pub tangent: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Stamp {
+    owner: LocalId,
+    shape: u32,
+    policy: u32,
+    mass: u32,
+    motion: u32,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Inverse {
+    pub mass: f64,
+    pub inertia: f64,
+}
+
+impl Inverse {
+    fn from_body(body: &Body) -> Self {
+        match body.mass {
+            Some(mass) => Self {
+                mass: mass.mass.recip(),
+                inertia: body.inertia.recip(),
+            },
+            None => Self::default(),
+        }
+    }
+}
+
+pub(super) struct Group {
+    pub ids: [LocalId; 2],
+    pub indices: [usize; 2],
+    pub stamps: [Stamp; 2],
+    pub shapes: [Shape2d; 2],
+    pub normal: Vec2,
+    pub friction: f64,
+    pub inverse: [Inverse; 2],
+    pub first: usize,
+    pub len: usize,
+}
+
+pub(super) struct Row {
+    pub features: [ContactFeature; 2],
+    pub anchors: [Vec2; 2],
+    pub arms: [Vec2; 2],
+    effective: [f64; 2],
+    pub target: f64,
+    pub impulse: Impulse,
+    pub matched: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Constraints {
+    pub groups: Vec<Group>,
+    pub rows: Vec<Row>,
+}
+
+impl Constraints {
+    pub fn prepare(
+        &mut self,
+        world: &PhysicsWorld2d,
+        config: StepConfig2d,
+        budget: Budget,
+    ) -> Result<Work, PhysicsError> {
+        self.groups.clear();
+        self.rows.clear();
+        let physical = || {
+            world
+                .detection
+                .contacts()
+                .iter()
+                .filter(|m| m.kind == ContactKind::Physical)
+        };
+        let mut rows = 0_usize;
+        let pairs = physical().try_fold(0_usize, |count, m| {
+            rows = rows
+                .checked_add(m.points().len())
+                .ok_or(PhysicsError::SimulationLimit("prepared contact rows"))?;
+            Ok::<_, PhysicsError>(count + 1)
+        })?;
+        let work = budget.check(pairs, rows, config)?;
+        reserve(
+            &mut self.groups,
+            pairs,
+            budget.rows,
+            "prepared contact pairs",
+        )?;
+        reserve(&mut self.rows, rows, budget.rows, "prepared contact rows")?;
+        for m in physical() {
+            let ids = [m.pair.a.local, m.pair.b.local];
+            let a = world.colliders.get(world.collider_index(m.pair.a)?);
+            let b = world.colliders.get(world.collider_index(m.pair.b)?);
+            let owners = [a.body, b.body];
+            let indices = [world.bodies.index(a.body)?, world.bodies.index(b.body)?];
+            if indices[0] == indices[1] {
+                return Err(PhysicsError::CollisionIntegrity("solver endpoints alias"));
+            }
+            let bodies = indices.map(|i| world.bodies.get(i));
+            let inverse = bodies.map(Inverse::from_body);
+            let normal = Vec2::from(m.normal);
+            let friction = (a.desc.material.friction * b.desc.material.friction).sqrt();
+            let restitution = a.desc.material.restitution.max(b.desc.material.restitution);
+            let stamps = std::array::from_fn(|i| {
+                let c = [a, b][i];
+                let body = bodies[i];
+                Stamp {
+                    owner: owners[i],
+                    shape: c.shape_revision,
+                    policy: c.policy_revision,
+                    mass: body.mass_revision,
+                    motion: body.motion_revision,
+                }
+            });
+            let first = self.rows.len();
+            for point in m.points() {
+                let witnesses = [point.witness_a.into(), point.witness_b.into()];
+                let common = witnesses[0] + (witnesses[1] - witnesses[0]) * 0.5;
+                let arms = bodies.map(|b| common - Vec2::from(b.pose.position));
+                let anchors = std::array::from_fn(|i| local_point(bodies[i].pose, witnesses[i]));
+                let kn = effective_inverse_mass(inverse, arms, normal)?;
+                let kt = effective_inverse_mass(inverse, arms, normal.perp())?;
+                let closing = -relative(bodies, arms).dot(normal);
+                let target = if closing > 1.0 {
+                    closing * restitution
+                } else {
+                    0.0
+                };
+                if !closing.is_finite() || !target.is_finite() {
+                    return Err(PhysicsError::SimulationNumerical("restitution target"));
+                }
+                self.rows.push(Row {
+                    features: point.features,
+                    anchors,
+                    arms,
+                    effective: [kn.recip(), kt.recip()],
+                    target,
+                    impulse: Impulse::default(),
+                    matched: false,
+                });
+            }
+            self.groups.push(Group {
+                ids,
+                indices,
+                stamps,
+                shapes: [a.desc.shape, b.desc.shape],
+                normal,
+                friction,
+                inverse,
+                first,
+                len: m.points().len(),
+            });
+        }
+        Ok(work)
+    }
+
+    pub fn sweep(&mut self, bodies: &mut Dense<Body>) -> Result<(), PhysicsError> {
+        for group in &self.groups {
+            let [a, b] = endpoints(bodies, group.indices)?;
+            let n = group.normal;
+            let t = n.perp();
+            for row in &mut self.rows[group.first..group.first + group.len] {
+                let vn = relative([a, b], row.arms).dot(n);
+                let accumulated = row.impulse.normal + (row.target - vn) * row.effective[0];
+                if !accumulated.is_finite() {
+                    return Err(PhysicsError::SimulationNumerical("normal impulse"));
+                }
+                let normal = accumulated.max(0.0);
+                apply(
+                    [a, b],
+                    group.inverse,
+                    row.arms,
+                    n * (normal - row.impulse.normal),
+                );
+
+                let vt = relative([a, b], row.arms).dot(t);
+                let accumulated = row.impulse.tangent - vt * row.effective[1];
+                let bound = group.friction * normal;
+                if !accumulated.is_finite() || !bound.is_finite() {
+                    return Err(PhysicsError::SimulationNumerical("tangent impulse"));
+                }
+                let tangent = accumulated.clamp(-bound, bound);
+                apply(
+                    [a, b],
+                    group.inverse,
+                    row.arms,
+                    t * (tangent - row.impulse.tangent),
+                );
+                row.impulse = Impulse { normal, tangent };
+            }
+        }
+        Ok(())
+    }
+
+    pub fn bytes(&self) -> (usize, usize) {
+        (
+            self.groups.len() * size_of::<Group>() + self.rows.len() * size_of::<Row>(),
+            self.reserved_bytes(),
+        )
+    }
+
+    pub fn reserved_bytes(&self) -> usize {
+        self.groups.capacity() * size_of::<Group>() + self.rows.capacity() * size_of::<Row>()
+    }
+}
+
+impl Group {
+    pub(super) fn manifold(&self, poses: [Pose2d; 2]) -> Result<Option<Manifold>, PhysicsError> {
+        let [sa, sb] = [
+            geometry::shape(poses[0], self.shapes[0])?,
+            geometry::shape(poses[1], self.shapes[1])?,
+        ];
+        Ok(geometry::contact(self.ids[0], sa, self.ids[1], sb)?)
+    }
+}
+
+pub(super) fn effective_inverse_mass(
+    inverse: [Inverse; 2],
+    arms: [Vec2; 2],
+    direction: Vec2,
+) -> Result<f64, PhysicsError> {
+    let [a, b] = arms.map(|arm| arm.cross(direction));
+    let k =
+        inverse[0].mass + inverse[1].mass + inverse[0].inertia * a * a + inverse[1].inertia * b * b;
+    if k.is_finite() && k > 1e-12 {
+        Ok(k)
+    } else {
+        Err(PhysicsError::SimulationNumerical("effective inverse mass"))
+    }
+}
+
+fn relative([a, b]: [&Body; 2], arms: [Vec2; 2]) -> Vec2 {
+    Vec2::from(b.velocity.linear) + arms[1].perp() * b.velocity.angular
+        - (Vec2::from(a.velocity.linear) + arms[0].perp() * a.velocity.angular)
+}
+
+pub(super) fn endpoints(
+    bodies: &mut Dense<Body>,
+    indices: [usize; 2],
+) -> Result<[&mut Body; 2], PhysicsError> {
+    bodies
+        .pair_mut(indices)
+        .ok_or(PhysicsError::CollisionIntegrity(
+            "invalid prepared body pair",
+        ))
+}
+
+pub(super) fn apply(bodies: [&mut Body; 2], inverse: [Inverse; 2], arms: [Vec2; 2], impulse: Vec2) {
+    for (i, body) in bodies.into_iter().enumerate() {
+        let mass = inverse[i];
+        if mass.mass > 0.0 {
+            let signed = if i == 0 { -impulse } else { impulse };
+            body.velocity.linear = (Vec2::from(body.velocity.linear) + signed * mass.mass).into();
+            body.velocity.angular += mass.inertia * arms[i].cross(signed);
+        }
+    }
+}
+
+pub(super) fn local_point(pose: Pose2d, point: Vec2) -> Vec2 {
+    let v = point - Vec2::from(pose.position);
+    let (sin, cos) = pose.angle.sin_cos();
+    Vec2::new(cos * v.x + sin * v.y, -sin * v.x + cos * v.y)
+}

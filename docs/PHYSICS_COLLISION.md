@@ -31,7 +31,7 @@ that private index. No tree node or cache entry uses authoritative dense
 locations as identities. Each pass refreshes cached geometry when the
 authoritative pose or shape revision changes, synchronizes filtering,
 removes obsolete full identities, then applies bound changes and inserts.
-Comparing the actual pose allows future simulation writes to participate
+Comparing the actual pose allows simulation writes to participate
 without needing a separate dirty-notification API. Policy-only edits
 need neither a geometry rebuild nor a tree topology change.
 
@@ -66,9 +66,10 @@ Tests keep an exhaustive reference independent of tree traversal. A
 separate test target may import historical geometry for regression
 comparison. Production builds depend only on production source.
 The benchmark uses optional phase timing, and records validation
-separately from the measurement. Contact rows are suitable for solver
-preparation after the caller resolves each contact's owners; step
-integration and response remain for 009B.2B.
+separately from the measurement. 009B.2B resolves manifold owners during solver preparation and uses
+only physical manifolds for scalar responses. The diagnostic detection
+API remains independent of the simulation clock and warm-start cache.
+[Production simulation](PHYSICS_SIMULATION.md)
 
 ## Production API and implementation
 
@@ -236,14 +237,11 @@ same sealed run. `benchmark-manifest.json`, `raw/` and the archived
 binary preserve the input identity, launch order and actual records.
 `benchmark-summary.csv`, `launch-summary.csv`, `samples.csv`,
 `coverage.csv` and `attempt-ledger.csv` preserve exact data and
-coverage. The implementation has no known ownership or correctness
-blocker for a solver consuming these manifolds. The next assignment
-can prepare dense solver constraints by resolving collider owners
-internally and then finish its own exclusive step. It must establish
-step timing and completed-state publication, and validate workload
-budgets. High-contact sorting/manifold costs and 100k scratch
-capacity are measured limitations. The collision pass does not
-advance time, integrate poses or velocities, or apply response.
+coverage. High-contact sorting and manifold costs and 100k scratch
+capacity are measured limitations. The collision pass reads current
+authoritative poses and leaves the simulation clock, velocity and
+warm-start history alone. The complete step has a separate release
+baseline. [Production simulation](PHYSICS_SIMULATION.md)
 
 ## Validation
 

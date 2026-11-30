@@ -22,6 +22,10 @@ impl Vec2 {
         self.x * other.x + self.y * other.y
     }
 
+    pub fn cross(self, other: Self) -> f64 {
+        self.x * other.y - self.y * other.x
+    }
+
     pub fn perp(self) -> Self {
         Self::new(-self.y, self.x)
     }
@@ -56,6 +60,18 @@ impl Vec2 {
         } else {
             Self::new(self.x, value)
         }
+    }
+}
+
+impl From<[f64; 2]> for Vec2 {
+    fn from([x, y]: [f64; 2]) -> Self {
+        Self::new(x, y)
+    }
+}
+
+impl From<Vec2> for [f64; 2] {
+    fn from(value: Vec2) -> Self {
+        [value.x, value.y]
     }
 }
 

@@ -117,7 +117,6 @@ impl<T> Dense<T> {
 
     /// Prepared solver indices can use this without repeating slot lookup.
     /// The exclusive borrow prevents any relocation until the pair is released.
-    #[allow(dead_code)] // The first production solver consumes this in 009B.2.
     pub(super) fn pair_mut(&mut self, rows: [usize; 2]) -> Option<[&mut T; 2]> {
         self.entries
             .get_disjoint_mut(rows)
@@ -145,6 +144,10 @@ impl<T> Dense<T> {
 
     pub(super) fn iter(&self) -> impl ExactSizeIterator<Item = (LocalId, &T)> {
         self.entries.iter().map(|entry| (entry.id, &entry.value))
+    }
+
+    pub(super) fn values_mut(&mut self) -> impl Iterator<Item = &mut T> {
+        self.entries.iter_mut().map(|entry| &mut entry.value)
     }
 
     pub(super) fn stats(&self) -> StorageStats {

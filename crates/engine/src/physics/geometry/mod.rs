@@ -10,8 +10,8 @@ mod shapes;
 use super::{PhysicsError, Pose2d, Shape2d};
 use shapes::{Box2, Circle};
 
-pub(super) use manifold::contact;
 pub use manifold::{Face, Feature};
+pub(super) use manifold::{Manifold, contact};
 pub(super) use math::Vec2;
 pub(super) use shapes::{Aabb, Shape};
 

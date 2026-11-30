@@ -95,12 +95,11 @@ values make static or kinematic endpoints immune to impulses.
 A kinematic body still contributes its prescribed contact velocity.
 A dynamic body must have finite positive mass and inertia.
 A future rotation lock may set effective inverse inertia to zero
-while keeping the body's mass and inertia valid. Define a sustained
-force as reapplied for each tick and a one-shot force/torque as
-consumed on the next successful tick. Applying force changes velocity
-by the tick duration times acceleration. Applying an impulse changes
-momentum immediately. These semantics belong at the fixed-step command
-boundary.
+while keeping the body's mass and inertia valid. The current production
+API applies the stored force and torque every step until overwritten.
+Applying force changes velocity by the tick duration times acceleration.
+Applying an impulse changes momentum immediately. A one-shot force
+command is a possible future extension.
 [David Baraff and Andrew Witkin, Physically Based Modeling course notes, SIGGRAPH 1997](https://www.cs.cmu.edu/~baraff/sigcourse/)
 
 ### Contact and impulse mathematics
@@ -507,9 +506,11 @@ belong to a later experiment.
 009B.2A implements checked production geometry, the spatially
 bulk-built dynamic AABB tree, deterministic pair ordering and
 bounded manifold generation. The world can detect and publish
-borrowed contact results without advancing time. The contact
-response and completed-step pipeline described below remain for
-009B.2B. [Production collision detection](PHYSICS_COLLISION.md)
+borrowed contact results without advancing time. 009B.2B adds headless
+fixed stepping, warm-started scalar response and bounded correction,
+with logical rollback on a failed step. The application still owns
+decisions about when to request a tick. [Production collision detection](PHYSICS_COLLISION.md) ·
+[Production simulation and baseline](PHYSICS_SIMULATION.md)
 
 A frictionless pair impulse is a good first correctness fixture.
 Resolving several pairs once, with independent corrections, can
@@ -906,7 +907,7 @@ review these decisions before the relevant follow-up proceeds.
 | 009A.3 — contact dynamics | Completed isolated semi-implicit stepping and sequential impulse measurements. Recommends 60 Hz, warm eight with two scalar points and three bounded position sweeps for initial verification. Tall stacks and high mass ratios remain limited. The proposal awaits review and owner approval. | Production code, CCD, sleeping, joints and multithreading. |
 | 009B.1 — world and shape ownership | Implemented headless authoritative state, generational handles, centered shapes, checked edits, lifecycle invariants and a release baseline. See the [production world contract](PHYSICS_WORLD.md). | Step budget, collision pipeline, ECS and rendering integration. |
 | 009B.2A — collision detection | Implemented production geometry, the approved dynamic tree, canonical and bounded candidates, and borrowed contacts. Verified against the historical geometry and an exhaustive pair oracle. [Contract and baseline](PHYSICS_COLLISION.md) | Time advancement, solver, contact persistence and events. |
-| 009B.2B — contact stepping | Integrate bounded fixed stepping and response with the production collision path. Verify circle impacts, angular/box floor and stack cases with approved tolerances and post-step state contracts. | CCD, caching beyond validated scope, sleeping and joints. |
+| 009B.2B — contact stepping | Implemented and verified fixed stepping, canonical response and rollback. The floor and 2/5/10 stacks met their research thresholds. The mixed holdout remains active, and tall stacks and high mass ratios have known limits. | CCD, caching beyond validated scope, sleeping and joints. |
 | 009B.3 — ECS/scene integration and queries | Add explicit application bridge and publish render snapshots. Test staged reset/failure, kinematic prescribed motion, filters, sensor overlaps and basic read-only queries as approved. | Automatic ECS synchronization, arbitrary game components, runtime saves and renderer-owned state. |
 | 009C.1 — demonstrations and baselines | Add a selectable demo for falling, bouncing, stacked, game-driven and trigger scenarios. Verify with native and headless tests, preserving old modes. Publish controlled CPU baselines with synchronized fixture descriptions. | New collision algorithms, 3D and unexplained tuning. |
 | Later scoped extensions | Propose CCD with measured tunneling fixtures, sleeping/waking with island and reactivation tests, then joints with constraint residuals. Order and public APIs require separate review. | Unapproved production changes. |
