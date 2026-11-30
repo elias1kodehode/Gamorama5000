@@ -393,4 +393,8 @@ Games must be able to run independently of the future editor. The sandbox is
 the development application for upcoming runtime work. System design and
 interfaces will be defined when their milestones are approved.
 
+The 2D physics investigation proposes a headless fixed-step subsystem
+and explicit scene, ECS and rendering integration boundaries.
+[Proposed physics architecture and feasibility](PHYSICS_ARCHITECTURE.md)
+
 See the [provisional roadmap](ROADMAP.md) and [decision log](DECISIONS.md).

@@ -63,7 +63,13 @@ reset and authored saving with reusable application textures. Milestone
 review and the owner's Windows smoke acceptance.
 [Scene architecture](SCENE_ARCHITECTURE.md)
 
-Milestones 9 through 13 describe planned work.
+Assignment 009A.0 proposes 2D physics architecture and records isolated
+feasibility results for fixed stepping, ECS access and circle impacts.
+The proposed sequence covers collision geometry, broad-phase comparison
+and iterative dynamics before production integration. It awaits owner
+review. Milestones 10 through 13 describe planned work.
+[Proposed physics architecture](PHYSICS_ARCHITECTURE.md)
+
 [Windows smoke check](../README.md#manual-windows-smoke-check)
 
 1. Project foundation
