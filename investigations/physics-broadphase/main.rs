@@ -18,6 +18,7 @@ mod store;
 mod sweep;
 mod timing;
 mod trace;
+mod tree;
 mod verify;
 
 #[cfg(test)]

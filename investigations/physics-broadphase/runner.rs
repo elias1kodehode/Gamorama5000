@@ -12,6 +12,7 @@ use crate::state::State;
 use crate::sweep::{AxisPolicy, Sweep, SweepSettings};
 use crate::timing::{STAGES, aggregate, measure_tick};
 use crate::trace::{Density, Family, Recipe, Trace};
+use crate::tree::{Tree, TreeSettings};
 use crate::verify::{self, Faults, MAX_NEIGHBOR_CHECKS, MAX_SAMPLED, compare, pair_digest};
 
 const DEFAULT_SEED: u64 = 12345;
@@ -29,6 +30,11 @@ pub enum Mode {
         seed: u64,
     },
     Observe(usize),
+    ObserveSampled {
+        repeats: usize,
+        count: usize,
+        seed: u64,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -36,6 +42,7 @@ pub enum Algorithm {
     Reference,
     Grid(GridSettings),
     Sweep(SweepSettings),
+    Tree(TreeSettings),
 }
 
 impl Algorithm {
@@ -48,6 +55,10 @@ impl Algorithm {
                 s.axis.name(),
                 s.repair
             ),
+            Self::Tree(s) => format!(
+                "--candidate tree --margin {} --relative {}",
+                s.margin, s.relative
+            ),
         }
     }
 }
@@ -59,13 +70,15 @@ pub struct Config {
     pub algorithm: Algorithm,
 }
 
-pub const USAGE: &str = "broadphase [inspect|verify|sample|observe] [WORKLOAD COUNT TICKS SEED [fixed|expanding [CONTROL]]] [FLAGS]\n\
+pub const USAGE: &str = "broadphase [inspect|verify|sample|observe|observe-sampled] [WORKLOAD COUNT TICKS SEED [fixed|expanding [CONTROL]]] [FLAGS]\n\
     Default: verify sparse-still 100 4 12345 expanding\n\
     verify/sample CONTROL selects one tick (0 is a separate initial check); default checks all.\n\
-    observe CONTROL sets measurement passes (1-12, default 3) after one warm-up.\n\
+    observe/observe-sampled CONTROL sets passes (1-12, default 3) after one warm-up.\n\
     inspect replays state without pairs and accepts no CONTROL.\n\
-    --candidate reference|grid|sweep  [grid: --cell M --large N] [sweep: --axis x|y|adaptive --repair N]\n\
-    sample requires grid or sweep; optional --samples N (1-128), --audit-seed U64.";
+    --candidate reference|grid|sweep|tree  [grid: --cell M --large N] [sweep: --axis x|y|adaptive --repair N]\n\
+    tree: --margin M (absolute padding) --relative F (fraction of side length).\n\
+    sample/observe-sampled require an optimized candidate; --samples N (1-128), --audit-seed U64.\n\
+    observe-sampled checks neighborhoods at the first and last normal ticks of each pass.";
 
 impl Config {
     pub fn parse(args: &[String]) -> Result<Self, Error> {
@@ -139,9 +152,20 @@ impl Config {
             ("observe", repeats) if repeats.is_none_or(|n| (1..=MAX_REPEATS).contains(&n)) => {
                 Mode::Observe(repeats.unwrap_or(3))
             }
+            ("observe-sampled", repeats)
+                if !matches!(algorithm, Algorithm::Reference)
+                    && repeats.is_none_or(|n| (1..=MAX_REPEATS).contains(&n)) =>
+            {
+                Mode::ObserveSampled {
+                    repeats: repeats.unwrap_or(3),
+                    count: samples.unwrap_or(24),
+                    seed: audit_seed.unwrap_or(DEFAULT_SEED),
+                }
+            }
             _ => return Err(invalid),
         };
-        if (samples.is_some() || audit_seed.is_some()) && !matches!(mode, Mode::Sample { .. })
+        if (samples.is_some() || audit_seed.is_some())
+            && !matches!(mode, Mode::Sample { .. } | Mode::ObserveSampled { .. })
             || mode == Mode::Inspect && !matches!(algorithm, Algorithm::Reference)
         {
             return Err(invalid);
@@ -155,6 +179,22 @@ impl Config {
 
     pub fn reproduction(self, tick: usize) -> String {
         let recipe = self.recipe;
+        if let Mode::ObserveSampled {
+            repeats,
+            count,
+            seed,
+        } = self.mode
+        {
+            return format!(
+                "observe-sampled {} {} {} {} {} {repeats} {} --samples {count} --audit-seed {seed}",
+                recipe.family.name(),
+                recipe.count,
+                recipe.ticks,
+                recipe.seed,
+                recipe.density.name(),
+                self.algorithm.flags()
+            );
+        }
         let (mode, audit) = match self.mode {
             Mode::Sample { count, seed, .. } => {
                 ("sample", format!(" --samples {count} --audit-seed {seed}"))
@@ -188,9 +228,10 @@ fn parse_flags(flags: &[String]) -> Result<FlagOptions, Error> {
     let mut chosen = "reference";
     let mut grid = GridSettings::default();
     let mut sweep = SweepSettings::default();
+    let mut tree = TreeSettings::default();
     let mut samples = None;
     let mut audit_seed = None;
-    let (mut grid_flags, mut sweep_flags) = (false, false);
+    let (mut grid_flags, mut sweep_flags, mut tree_flags) = (false, false, false);
     for (index, pair) in flags.iter().enumerate() {
         if flags[..index].iter().any(|prev| prev[0] == pair[0]) {
             return Err(invalid);
@@ -219,6 +260,14 @@ fn parse_flags(flags: &[String]) -> Result<FlagOptions, Error> {
                 sweep_flags = true;
                 sweep.repair = v.parse().map_err(|_| invalid)?;
             }
+            "--margin" => {
+                tree_flags = true;
+                tree.margin = v.parse().map_err(|_| invalid)?;
+            }
+            "--relative" => {
+                tree_flags = true;
+                tree.relative = v.parse().map_err(|_| invalid)?;
+            }
             "--samples" => {
                 let value = v.parse().map_err(|_| invalid)?;
                 if !(1..=MAX_SAMPLED).contains(&value) {
@@ -231,14 +280,18 @@ fn parse_flags(flags: &[String]) -> Result<FlagOptions, Error> {
         }
     }
     let algorithm = match chosen {
-        "reference" if !grid_flags && !sweep_flags => Algorithm::Reference,
-        "grid" if !sweep_flags => {
+        "reference" if !grid_flags && !sweep_flags && !tree_flags => Algorithm::Reference,
+        "grid" if !sweep_flags && !tree_flags => {
             grid.validate()?;
             Algorithm::Grid(grid)
         }
-        "sweep" if !grid_flags => {
+        "sweep" if !grid_flags && !tree_flags => {
             sweep.validate()?;
             Algorithm::Sweep(sweep)
+        }
+        "tree" if !grid_flags && !sweep_flags => {
+            tree.validate()?;
+            Algorithm::Tree(tree)
         }
         _ => return Err(invalid),
     };
@@ -331,6 +384,9 @@ pub fn run(config: Config) -> Result<(), Failure> {
             Algorithm::Sweep(settings) => {
                 run_candidate::<Sweep>(&trace, config.mode, settings, &deadline)?
             }
+            Algorithm::Tree(settings) => {
+                run_candidate::<Tree>(&trace, config.mode, settings, &deadline)?
+            }
         }
     }
     deadline.check()?;
@@ -345,7 +401,9 @@ fn run_candidate<C: Candidate>(
     deadline: &Deadline,
 ) -> Result<(), Failure> {
     match mode {
-        Mode::Observe(repeats) => observe::<C>(trace, repeats, settings, deadline),
+        Mode::Observe(_) | Mode::ObserveSampled { .. } => {
+            observe::<C>(trace, mode, settings, deadline)
+        }
         Mode::Verify(_) | Mode::Sample { .. } => verify_run::<C>(trace, mode, settings, deadline),
         Mode::Inspect => unreachable!(),
     }
@@ -361,7 +419,7 @@ pub fn reference_work(
     let mut total = 0_u64;
     for (i, n) in populations.enumerate() {
         let passes = match mode {
-            Mode::Inspect | Mode::Sample { .. } => 0,
+            Mode::Inspect | Mode::Sample { .. } | Mode::ObserveSampled { .. } => 0,
             Mode::Verify(pick) => {
                 let oracle = u64::from(pick.is_none_or(|tick| i == tick));
                 let actual = reference && pick.is_none_or(|tick| i == tick || i > 0 && i < tick);
@@ -393,19 +451,31 @@ pub fn neighborhood_work(
     mode: Mode,
     populations: impl Iterator<Item = usize>,
 ) -> Result<u64, Error> {
-    let Mode::Sample { tick, count, .. } = mode else {
-        return Ok(0);
+    let (count, passes) = match mode {
+        Mode::Sample { count, .. } => (count, 1),
+        Mode::ObserveSampled { repeats, count, .. } => (
+            count,
+            (repeats as u64)
+                .checked_add(WARMUP_PASSES as u64)
+                .ok_or(Error::Limit("sampled passes"))?,
+        ),
+        _ => return Ok(0),
     };
     let mut total = 0_u64;
-    for (_, n) in populations
-        .enumerate()
-        .filter(|(i, _)| tick.is_none_or(|tick| *i == tick))
-    {
-        total = (count.min(n) as u64)
-            .checked_mul(n.saturating_sub(1) as u64)
-            .and_then(|work| total.checked_add(work))
-            .filter(|&work| work <= MAX_NEIGHBOR_CHECKS)
-            .ok_or(Error::Limit("sampled neighborhood comparisons"))?;
+    let mut populations = populations.enumerate().peekable();
+    while let Some((i, n)) = populations.next() {
+        let checked = match mode {
+            Mode::Sample { tick, .. } => tick.is_none_or(|tick| i == tick),
+            _ => i == 1 || i > 0 && populations.peek().is_none(),
+        };
+        if checked {
+            total = (count.min(n) as u64)
+                .checked_mul(n.saturating_sub(1) as u64)
+                .and_then(|work| work.checked_mul(passes))
+                .and_then(|work| total.checked_add(work))
+                .filter(|&work| work <= MAX_NEIGHBOR_CHECKS)
+                .ok_or(Error::Limit("sampled neighborhood comparisons"))?;
+        }
     }
     Ok(total)
 }
@@ -494,25 +564,9 @@ pub(crate) fn verify_run<C: Candidate>(
             if let Mode::Sample { count, seed, .. } = mode
                 && selected_here
             {
-                let seed = seed ^ (index as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-                let ids = verify::select(&state, count, seed);
-                let (comparisons, covered, faults) =
-                    verify::check_neighborhoods(&state, &ids, &keys, deadline)
-                        .map_err(|e| Failure::AtTick(index, e))?;
-                require_clean(faults, index)?;
-                let labels = ids
-                    .iter()
-                    .map(|id| format!("{}:{}", id.slot, id.generation))
-                    .collect::<Vec<_>>()
-                    .join("|");
+                let audit = audit_neighborhoods(&state, &keys, (count, seed), index, deadline)?;
                 snapshot(&state, trace, index);
-                println!(
-                    "sampled,tick={index},live={},seed={seed},ids={},comparisons={comparisons},covered_pairs={covered},final_pairs={},pair_digest={:#018x},selection={labels}",
-                    state.len(),
-                    ids.len(),
-                    keys.len(),
-                    pair_digest(&keys)
-                );
+                println!("sampled,tick={index},{audit}");
             } else {
                 println!("replayed,tick={index},coverage=soundness");
             }
@@ -527,12 +581,38 @@ pub(crate) fn verify_run<C: Candidate>(
     Ok(())
 }
 
+fn audit_neighborhoods(
+    state: &State,
+    keys: &[Pair],
+    (count, seed): (usize, u64),
+    index: usize,
+    deadline: &Deadline,
+) -> Result<String, Failure> {
+    let seed = seed ^ (index as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let ids = verify::select(state, count, seed);
+    let (comparisons, covered, faults) = verify::check_neighborhoods(state, &ids, keys, deadline)
+        .map_err(|e| Failure::AtTick(index, e))?;
+    require_clean(faults, index)?;
+    let labels = ids
+        .iter()
+        .map(|id| format!("{}:{}", id.slot, id.generation))
+        .collect::<Vec<_>>()
+        .join("|");
+    Ok(format!(
+        "live={},seed={seed},ids={},comparisons={comparisons},covered_pairs={covered},final_pairs={},pair_digest={:#018x},selection={labels}",
+        state.len(),
+        ids.len(),
+        keys.len(),
+        pair_digest(keys)
+    ))
+}
+
 struct Expected {
     pairs: Vec<Pair>,
     digest: u64,
 }
 
-fn prepare(trace: &Trace, deadline: &Deadline) -> Result<Vec<Expected>, Failure> {
+fn prepare(trace: &Trace, deadline: &Deadline, exact: bool) -> Result<Vec<Expected>, Failure> {
     let mut state = initial(trace)?;
     let mut expected = Vec::with_capacity(trace.ticks.len());
     let mut output = Output::default();
@@ -540,6 +620,10 @@ fn prepare(trace: &Trace, deadline: &Deadline) -> Result<Vec<Expected>, Failure>
     snapshot(&state, trace, 0);
     for index in 1..=trace.ticks.len() {
         apply_state(trace, &mut state, index, deadline)?;
+        snapshot(&state, trace, index);
+        if !exact {
+            continue;
+        }
         expected_pairs(&state, &mut output, deadline, index)?;
         kept += output.as_slice().len();
         if kept > MAX_EXPECTED_PAIRS {
@@ -552,7 +636,6 @@ fn prepare(trace: &Trace, deadline: &Deadline) -> Result<Vec<Expected>, Failure>
             pairs: output.as_slice().to_vec(),
             digest: pair_digest(output.as_slice()),
         });
-        snapshot(&state, trace, index);
     }
     println!(
         "oracle_storage,exact_pairs_retained={kept},pair_bytes={}",
@@ -563,18 +646,36 @@ fn prepare(trace: &Trace, deadline: &Deadline) -> Result<Vec<Expected>, Failure>
 
 fn observe<C: Candidate>(
     trace: &Trace,
-    repeats: usize,
+    mode: Mode,
     settings: C::Settings,
     deadline: &Deadline,
 ) -> Result<(), Failure> {
-    let expected = prepare(trace, deadline)?;
-    println!("coverage,exact_ticks=1..{}", trace.ticks.len());
+    let (repeats, sampling) = match mode {
+        Mode::Observe(repeats) => (repeats, None),
+        Mode::ObserveSampled {
+            repeats,
+            count,
+            seed,
+        } => (repeats, Some((count, seed))),
+        _ => unreachable!(),
+    };
+    let expected = prepare(trace, deadline, sampling.is_none())?;
+    if sampling.is_some() {
+        println!(
+            "coverage,sampled_ticks=1|{},soundness_and_integrity=all,exact_ticks=none",
+            trace.ticks.len()
+        );
+    } else {
+        println!("coverage,exact_ticks=1..{}", trace.ticks.len());
+    }
     println!(
         "sample_columns,pass,tick,live,remove_ops,insert_ops,bounds_ops,policy_ops,remove_ns,insert_ns,bounds_ns,policy_ns,pairs_ns,tick_ns,considered,ineligible,disjoint,raw,accepted,raw_density,accepted_density,proxy_live_bytes,proxy_reserved_bytes,index_reserved_bytes,scratch_reserved_bytes,output_live_bytes,output_reserved_bytes,trace_reserved_bytes,state_digest,pair_digest,index_live_bytes,scratch_live_bytes"
     );
     let mut samples: [Vec<u128>; 6] =
         std::array::from_fn(|_| Vec::with_capacity(repeats * trace.ticks.len()));
     let mut builds = Vec::with_capacity(repeats);
+    let mut first_ticks = Vec::with_capacity(repeats);
+    let mut startups = Vec::with_capacity(repeats);
     for pass in 0..repeats + WARMUP_PASSES {
         deadline.check()?;
         let mut state = initial(trace)?;
@@ -597,8 +698,9 @@ fn observe<C: Candidate>(
                 memory.scratch_live_bytes,
                 memory.scratch_bytes
             );
+            report_diagnostics(&candidate, pass + 1 - WARMUP_PASSES, 0);
         }
-        for (i, (tick, oracle)) in trace.ticks.iter().zip(&expected).enumerate() {
+        for (i, tick) in trace.ticks.iter().enumerate() {
             let index = i + 1;
             apply_state(trace, &mut state, index, deadline)?;
             let (elapsed, counts) = measure_tick(&mut candidate, tick, &mut output, deadline)
@@ -606,7 +708,23 @@ fn observe<C: Candidate>(
             candidate
                 .validate(&state)
                 .map_err(|e| Failure::AtTick(index, e))?;
-            require_exact(&state, &oracle.pairs, &output, counts, index)?;
+            let digest = if let Some(oracle) = expected.get(i) {
+                require_exact(&state, &oracle.pairs, &output, counts, index)?;
+                oracle.digest
+            } else {
+                let (keys, faults) = verify::inspect(&state, output.as_slice(), counts);
+                require_clean(faults, index)?;
+                if let Some(selection) = sampling
+                    && (index == 1 || index == trace.ticks.len())
+                {
+                    let audit = audit_neighborhoods(&state, &keys, selection, index, deadline)?;
+                    println!(
+                        "sampled_observation,pass={},tick={index},{audit}",
+                        pass + 1 - WARMUP_PASSES
+                    );
+                }
+                pair_digest(&keys)
+            };
             if measuring {
                 for (samples, elapsed) in samples.iter_mut().zip(elapsed) {
                     samples.push(elapsed);
@@ -615,6 +733,14 @@ fn observe<C: Candidate>(
                 let memory = candidate.memory();
                 let [remove, insert, bounds, policy] = tick.groups;
                 let [t0, t1, t2, t3, t4, t5] = elapsed;
+                if index == 1 {
+                    first_ticks.push(t5);
+                    startups.push(build + t5);
+                    println!(
+                        "startup,pass={pass},build_ns={build},first_tick_ns={t5},combined_ns={}",
+                        build + t5
+                    );
+                }
                 let total = unordered_pairs(tick.live as u64).unwrap();
                 let density = |count| {
                     if total == 0 {
@@ -641,24 +767,32 @@ fn observe<C: Candidate>(
                     output.reserved_bytes(),
                     trace.reserved_bytes(),
                     tick.digest,
-                    oracle.digest,
+                    digest,
                     memory.index_live_bytes,
                     memory.scratch_live_bytes,
                 );
-                for (name, count) in candidate.diagnostics() {
-                    println!("diagnostic,{pass},{index},{name},{count}");
-                }
+                report_diagnostics(&candidate, pass, index);
             }
         }
     }
     println!("stats_columns,phase,samples,min_ns,max_ns,mean_ns,median_ns,p95_ns,p99_ns");
     report_stats("build", &mut builds);
+    report_stats("first_tick", &mut first_ticks);
+    report_stats("build_plus_first", &mut startups);
     for (stage, data) in STAGES.into_iter().zip(&mut samples) {
         report_stats(stage, data);
     }
     Ok(())
 }
 
+fn report_diagnostics<C: Candidate>(candidate: &C, pass: usize, index: usize) {
+    for (name, count) in candidate.diagnostics() {
+        println!("diagnostic,{pass},{index},{name},{count}");
+    }
+    for (name, value) in candidate.quality() {
+        println!("quality,{pass},{index},{name},{value:.9}");
+    }
+}
 fn expected_pairs(
     state: &State,
     output: &mut Output,

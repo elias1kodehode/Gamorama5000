@@ -477,13 +477,15 @@ collider IDs. Sensor events and production policy await later review.
 | Dynamic AABB tree | A candidate where dynamic/static mixes, large size differences and sparse moving bodies matter. Fat bounds avoid some reinsertion. Bounds, balancing, moves, tree queries and rebuild policy add complexity. Track proxy inflation, updates, tall/degenerate trees, false candidates and memory after churn or dense overlap. |
 
 009A.2B implements and pilots the grid and sweep candidates.
-009A.2C is the proposed dynamic AABB tree implementation and pilot.
+009A.2C implements and pilots an incrementally maintained dynamic
+AABB tree with balanced topology, retained fat volumes and tight
+final filtering.
 009A.2D is the proposed controlled comparison, after the owner
 reviews the matrix and candidate tuning policy. Use shared motion traces and report
 maintenance, exact filtering, pair generation, duplicate traffic and
 complete tick costs. Update teleported proxies from the new pose.
 Swept bounds for CCD belong to a later experiment.
-[Grid and sweep candidates](PHYSICS_BROADPHASE_CANDIDATES.md) ·
+[Grid, sweep and tree candidates](PHYSICS_BROADPHASE_CANDIDATES.md) ·
 [Scott Le Grand, GPU Gems 3, chapter 32, 2007](https://developer.nvidia.com/gpugems/gpugems3/part-v-physics-simulation/chapter-32-broad-phase-collision-detection-cuda) ·
 [Box2D 3.2 dynamic tree](https://box2d.org/documentation/group__tree.html)
 
@@ -862,7 +864,7 @@ review these decisions before the relevant follow-up proceeds.
 | 009A.1 — collision geometry | Isolated circle, circle–box and oriented box–box routines, checked local/world transforms, conservative AABBs and deterministic feature keys. Analytical, independent and generated checks verified. [Results](PHYSICS_GEOMETRY.md#correctness-results) | Dynamics, production API, specialized general-convex support. |
 | 009A.2A — broad-phase protocol | Completed isolated proxy contract, deterministic workloads, brute-force oracle, exact verifier and bounded reference observations. [Protocol](PHYSICS_BROADPHASE_PROTOCOL.md) | Optimized candidates and production policy. |
 | 009A.2B — grid and sweep | Implemented isolated candidates, exact shared-trace validation, independent neighborhood audits, index integrity and bounded tuning pilots. | Dynamic tree, final evaluation and production selection. |
-| 009A.2C — dynamic AABB tree | Proposed isolated tree, integrity and exactness checks, bounded work and matched pilot tuning. | Final comparison and production selection. |
+| 009A.2C — dynamic AABB tree | Implemented balanced fat-bound tree, full integrity checks, exact and sampled verification, bounded pilot tuning and startup reporting. | Final comparison and production selection. |
 | 009A.2D — controlled comparison | Proposed frozen matrix comparison with matched correctness coverage, latency, work and memory accounting. | Native integration and solver. |
 | 009A.3 — contact dynamics | Isolated semi-implicit stepping and sequential impulse comparisons. Exercise resting contact, stacking, angular response, friction, restitution and multiple budget/order variants. Record penetration and energy, validate warm-start and invalidation with fixed traces. | Production code, CCD, sleeping, joints and multithreading. |
 | 009B.1 — world and shape ownership | After design approval, implement headless dedicated ownership and the approved shape/handle contract. Test construction, stale and foreign handles, mutation boundaries, teleports and step budget. | ECS internals, renderer and broad features beyond the approved vertical slice. |

@@ -206,6 +206,11 @@ pub trait Candidate: Sized {
     fn diagnostics(&self) -> &[(&'static str, u64)] {
         &[]
     }
+
+    // Spatial quality costs belong to research reporting, outside the timers.
+    fn quality(&self) -> impl Iterator<Item = (&'static str, f64)> {
+        std::iter::empty()
+    }
 }
 
 pub fn reserve_bounded<T>(

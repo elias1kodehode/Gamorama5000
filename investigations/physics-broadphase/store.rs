@@ -50,7 +50,7 @@ impl Store {
         Ok(())
     }
 
-    fn index(&self, id: ColliderId) -> Result<usize, Error> {
+    pub(crate) fn index(&self, id: ColliderId) -> Result<usize, Error> {
         self.slots
             .get(id.slot as usize)
             .copied()

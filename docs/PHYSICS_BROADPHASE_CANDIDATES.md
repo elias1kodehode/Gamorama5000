@@ -1,20 +1,20 @@
-# Broad-phase grid and sweep candidates
+# Broad-phase grid, sweep and tree candidates
 
-Assignment 009A.2B implements two isolated candidates, checks their
-live state and indices, and measures their behavior on development
-and pilot workloads. The 009A.1 bounds and the 009A.2A exhaustive
-oracle define correctness. Production algorithm selection remains
-open. [Shared broad-phase protocol](PHYSICS_BROADPHASE_PROTOCOL.md)
+Assignment 009A.2B implemented the isolated grid and sweep candidates.
+009A.2C adds the dynamic tree and shared sampled observation.
+The 009A.1 bounds and the 009A.2A exhaustive oracle define correctness.
+Production algorithm selection remains open.
+[Shared broad-phase protocol](PHYSICS_BROADPHASE_PROTOCOL.md)
 
 ## Common lifecycle and runner
 
 From the workspace root in PowerShell:
 
 ```powershell
-New-Item -ItemType Directory -Force target/009a2b | Out-Null
+New-Item -ItemType Directory -Force target/009a2c | Out-Null
 $entry = 'investigations/physics-broadphase/main.rs'
-rustc --edition 2024 -C opt-level=3 -D warnings $entry -o target/009a2b/broadphase.exe
-$exe = 'target/009a2b/broadphase.exe'
+rustc --edition 2024 -C opt-level=3 -D warnings $entry -o target/009a2c/broadphase.exe
+$exe = 'target/009a2c/broadphase.exe'
 & $exe --help
 & $exe verify boundaries 100 2 12345 expanding 0 --candidate grid --cell 3 --large 64
 & $exe verify axis-transition 512 16 12345 expanding 10 --candidate sweep --axis adaptive --repair 4
@@ -340,23 +340,450 @@ regrowth, axis switches, no-change ticks and the teleport burst.
 This describes capacity retention across the trace. It does not
 estimate allocator fragmentation or service-level latency.
 
-## Remaining work
+## Dynamic AABB tree
 
-**009A.2C** implements a dynamic AABB tree under the same contract
-and tuning opportunity. It must validate tree shape, parent/child
-and live/free relationships, location lookup, height, fat-bound
-containment and tight metadata. Test omission of isolated colliders,
-stale generations, removals, reinsertion, fat-to-tight filtering and
-contracting/regrowing workloads. Budget node storage and traversal,
-and record raw traversal, reinsertions, scratch and capacity.
-Run the shared exact/sampled development suite and comparable
-pilot-only configurations. Keep oracle, reference accounting and
-tight final pairs independent of tree maintenance.
+009A.2C implements an eager, incrementally maintained hierarchy.
+It keeps a checked current tight AABB in each live proxy and
+separate internal bounds for traversal. The 009A.1 geometry, the
+shared eligibility predicate and the exhaustive oracle retain their
+previous implementations. [Box2D dynamic tree reference](https://box2d.org/documentation/group__tree.html)
 
-**009A.2D** is the controlled comparison. Freeze owner-reviewed
-candidate settings, matrix, fairness rules and correctness coverage.
-Run matched measurements and approved holdouts. Document interrupted
-attempts and exact versus sampled guarantees. Compare throughput,
-tails, construction, structural work, tuning sensitivity, memory
-and complexity before proposing a production default. No candidate
-has been selected for production.
+### Node storage and identities
+
+The tree uses a bounded `Vec<Node>`. A node has a two-corner
+`Bounds`, a parent index, a height and a tagged `Kind`. A leaf
+stores the dense proxy index. A branch has two child indices.
+A free record stores its next free index in the same slot.
+Indices are u32 with a reserved invalid value. Node indices are
+private pool positions. The collider ID retains its authoritative
+slot and generation and is resolved before a change can mutate
+the hierarchy. The existing dense store handles generation
+checks. A separate slot-to-leaf vector finds the node. Removal
+revises the dense index in the leaf of a swap-moved proxy.
+
+```text
+                 root = union(left, right)
+                       /               \
+             branch = union(A,B)      leaf C
+                  /       \             fat C contains tight C
+                leaf A   leaf B
+                   \___ each leaf references one live proxy
+```
+
+The MSVC pilot measured a 56-byte node, a 56-byte proxy and a
+16-byte output pair. Tree bounds occupy 32 bytes, each tree
+lookup entry uses a 4-byte index, the shared dense lookup uses
+8-byte entries on this target, and a traversal task uses two
+u32 indices (8 bytes). Node counts obey `2N - 1` for N > 0.
+Removing a leaf and its parent makes both reusable. Free slots
+retain initialized records until reused. They are measured
+separately from live nodes and unused reserve capacity.
+Parent and child links are indices, so allocation or rotation
+retains no Rust references into the vector.
+
+### Insertion, balancing and removal
+
+Starting at the root, greedily descend to one leaf sibling.
+A branch child costs the increase in its perimeter after a union
+with the incoming bounds. A leaf costs the full union perimeter,
+accounting for the parent the insertion would add. Expansion of
+the current common ancestor is shared by both choices. Prefer
+the lower cost, then smaller height and smaller node index.
+Descending to a leaf bounds the insertion to one path and keeps
+the change in subtree height suitable for height balancing.
+The heuristic makes local choices and can place spatially distant
+objects together, especially when one large bound contains many
+candidates.
+
+```text
+insert F beside S                   promote the right child P
+      parent        parent                Q              P
+         |             |                 / \            / \
+         S       new parent             A   P    ->    Q   C
+                    /   \                  / \        / \
+                   S     F                B   C      A   B
+```
+
+On ascent each branch recomputes the exact child union and
+`1 + max(child heights)`. If the difference in child heights
+exceeds one, promote the taller child. If its inner subtree is
+taller than its outer subtree, rotate that child first so the second
+rotation can restore the height bound. The mirrored cases use the
+same updates. The root link or the old parent's child link is
+replaced before reconnecting the pivot, inner subtree and old
+root. Refit the old root then the pivot. Unlike spatial quality,
+height balance has a strict invariant of one between siblings.
+The minimum number of leaves at height h follows 1, 2, then the
+sum of the two preceding minima, giving a maximum height of
+23 with 100,000 leaves. The explicit 32-level path guard leaves
+room above the supported size bound and reports an error on
+overrun.
+
+To remove a leaf, reconnect its sibling to the grandparent or
+make that sibling the root. Release the old parent, fix bounds
+and balance upward, and release the removed leaf. Removing the
+sole leaf clears the root. A geometric reinsertion detaches
+the same leaf and reuses the released parent slot when needed.
+There is no per-tick rebuild or persistent pair cache.
+
+### Fat bounds and incremental updates
+
+Set absolute expansion with `--margin` (0 to 32 m) and relative
+expansion with `--relative` (0 to 1). For each axis compute
+`padding = absolute + relative * tight_side_length`. Positive
+padding is applied on both sides, stepping the resulting lower
+coordinate downward and upper coordinate upward by one
+representable value. Zero padding copies the tight corners
+exactly. Both settings and results are checked. With the existing
+shape limits, the largest tight half-span is about 14,143 m
+and the largest permitted padding is under 28,318 m. This fits
+within the checked ±1,100,000 m internal range even for a center
+at the geometry limit.
+
+```text
+retained fat box
++-----------------------+
+| tight before -> after |   contained movement keeps the leaf
++-----------------------+
+
++-----------+     +------------+
+| old fat   |     | escaped    |    detach the existing leaf,
++-----------+     | tight      |    expand at its new pose,
+                  +------------+    place under a new parent
+```
+
+A changed tight box that still fits normally updates only its
+proxy. If either retained fat side exceeds four times the
+currently requested nominal expanded side, reinsert to shrink it.
+This check limits retention after a large size reduction.
+Escaped tight bounds always get a fresh expansion. Teleports use
+only current geometry; displacement never inflates the next box.
+Identical bounds and policy changes need no geometric work.
+All geometric maintenance occurs during ordered `apply` operations
+and is charged to the corresponding timing group.
+
+### Complete traversal and integrity
+
+The explicit stack begins with (root, root). A branch paired
+with itself yields (left, left), (left, right) and (right, right).
+A leaf paired with itself is ignored. Two distinct subtrees are
+pruned if their fat volumes are disjoint. Otherwise split the
+taller subtree (the first on a height tie), pairing each child
+with the unchanged subtree. At two leaves, run exact shared
+eligibility and tight overlap before emitting the canonical ID pair.
+
+```text
+                       (root,root)
+      within L             cross L/R             within R
+       (L,L)                 (L,R)                   (R,R)
+                           /       \
+                  product A/R       product B/R
+                  prune disjoint    descend or filter leaves
+```
+
+The self case partitions all unordered pairs into the two
+within-child sets and the cross set. Each later split partitions
+a cross product into disjoint subsets. Every tight overlap also
+overlaps the two fat leaf bounds and every ancestor combination
+on its route. This proves completeness and uniqueness for an
+intact index. No final sorting is required by the experiment.
+Canonical identities alone do not determine the iteration order
+for a future sequential impulse solver. If ordered output is
+evaluated, sort all three candidates' final output by full IDs
+inside the common timing and retain separate unordered results.
+
+The independent validator checks candidate proxy metadata against
+authority. It walks the tree and free chain, ensuring each node
+belongs to exactly one, that links agree in both directions,
+and that node counts balance. Each live leaf maps back to its
+full collider ID and contains the current tight AABB. Branches
+require two distinct children, exact unions, derived heights
+and the local height bound. Leaf heights are zero, so the
+validated acyclic tree makes the local height checks recursive
+in meaning. Fault injections include isolated-leaf omission,
+bad links or lookup, duplicate children, bad union or height,
+changed metadata, undersized fat bounds and a free-list cycle.
+
+### Work limits and diagnostics
+
+| Tree restriction | Limit |
+| --- | ---: |
+| Live colliders and lookup slots | 100,000 |
+| Node pool slots | 199,999 |
+| Sibling descent and repair depth guard | 32-level supported height |
+| Bounded pending stack | 136 node pairs |
+| Node-pair visits | 20,000,000 per tick |
+| Raw fat-overlapping leaf proposals | 5,000,000 per tick |
+| Final tight pairs | 262,144 per tick |
+
+Each cross-product descent decreases the sum of heights. A
+self split adds at most two pending siblings, giving a
+conservative stack bound below four times the height plus eight.
+The 20 s cooperative deadline is checked during traversal and
+outside construction. Eager construction is bounded by the node
+cap and per-operation depth limits. Work, output and allocation
+errors end the run with an incomplete result. Untimed validators
+use separate temporary storage. Raw tree encounters count
+fat-overlapping leaf proposals, while node visits include self
+tasks, branch work and pruning. Neither raw count is equivalent
+to grid cell encounters or sweep projected intervals.
+
+Tree snapshots expose live leaf/internal counts, height, node
+size, initialized/free/reserved slots and lookup capacities.
+Traversal visits, prunes, leaf proposals, rejects, accepted pairs
+and stack peak describe one tick. Insertions, removals, retained
+updates, escaped and shrinking reinsertions, rotations, refits and
+sibling selection visits accumulate per pass, including eager
+construction. Perimeter ratio (sum of all live node perimeters
+divided by root perimeter), mean/max leaf fat-to-tight perimeter
+and max balance difference are calculated **outside** timing.
+They are absent on an empty tree. The ratios describe hierarchy
+quality, not runtime complexity guarantees.
+
+Live memory is separate from retained capacity. The tree index
+accounts for live nodes, allocated node records including free
+slots, both lookup arrays, and reserved capacity. The stack
+has 1,088 reserved bytes on the pilot target and its measured peak
+entries are reported separately. Pair output, authoritative
+traces, verification allocations and OS/allocator overhead are
+separate from tree-owned storage.
+
+### Correctness and sampled observation
+
+All 37 standalone tests passed. The tree exact suite covers
+18 workloads, two existing development seed/density combinations,
+three expansion settings, 16 normal ticks and independent initial
+checks. Four additional 96-tick traces exercise coherent and
+static-preserving movement, teleports and churn. The rotation
+fixtures explicitly exercise both single and both double cases at
+and below the root. Seven adversarial insertion orders with 4,096
+leaves reached these bounds:
+
+| Order | Height | Rotations from empty | Perimeter ratio |
+| --- | ---: | ---: | ---: |
+| Ascending X | 12 | 4,083 | 12.734 |
+| Ascending Y | 12 | 4,083 | 12.734 |
+| Reverse | 12 | 4,083 | 12.734 |
+| Permuted | 14 | 1,732 | 14.573 |
+| Identical | 16 | 3,532 | 8,191.000 |
+| Clustered | 15 | 3,194 | 271.843 |
+| Unequal sizes | 15 | 2,755 | 44.822 |
+
+The population height limit is 16. The identical-bounds ratio
+illustrates that strict height balance can coexist with poor pruning.
+The removal test emptied all 8,191 allocated nodes, then regrew
+without adding a new slot. Analytical tests verified tight contact
+beginning and ending within unchanged fat bounds, equal endpoint
+touches and immediately adjacent gaps, static edits, large-to-small
+shrink, small-to-large expansion, rotations, policy changes and
+stale IDs. Injected lower budgets tested separate traversal, raw and
+stack failures; the real output cap also returned an incomplete result.
+
+| Development audit | Tick | Sampled IDs | Comparisons | Covered pairs | Sound final pairs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Realistic 25k | 4 | 96 | 2,399,904 | 17 | 1,469 |
+| Horizontal 100k | 1 | 32 | 3,199,968 | 0 | 0 |
+| Sparse moving 100k | 2 | 96 | 9,599,904 | 13 | 5,859 |
+| Mixed 25k | 4 | 96 | 2,399,904 | 1,013 | 33,967 |
+
+The 25k realistic and 100k horizontal results match the 009A.2B
+pair digests. These were independent neighborhood audits, not
+exhaustive completeness checks. Full 100k exact verification and
+an oversized repeated sampled audit correctly failed preflight.
+
+The shared `observe-sampled` mode also times large cases for
+grid, sweep and tree. It checks soundness and index integrity
+on every tick, and exhaustively checks sampled neighborhoods
+on the first and last normal tick of each pass. Every audit uses
+predetermined indices and deterministic, independently selected
+IDs. The work planner bills each sampled comparison including
+warm-up. At other ticks pair completeness is not audited.
+The exact `observe` mode remains unchanged in coverage.
+
+```powershell
+$exe = 'target/009a2c/broadphase.exe'
+& $exe verify boundaries 100 2 12345 expanding 0 --candidate tree --margin 0.1 --relative 0.05
+& $exe sample mixed 25000 4 77123 expanding 4 --candidate tree --margin 0.1 --relative 0.05 --samples 96 --audit-seed 77219
+& $exe observe-sampled realistic 25000 4 730201 expanding 3 --candidate tree --margin 0.1 --relative 0.05 --samples 48 --audit-seed 77219
+```
+
+### Tuning and representative observations
+
+The 56 fresh pilot launches used seed 730201, one warm-up and
+three measured passes, fixed optimized rustc 1.100.1 MSVC
+(edition 2024 and `-C opt-level=3`), Windows 10.0.26300 and
+Intel Core i9-12900KF. They ran sequentially with inherited
+scheduling. The parent mask was 0xFFFFFF and no affinity or
+power plan was overridden. The campaign has 2,646 exactly
+verified timed ticks and 42 timed ticks under sampled
+coverage. Full phase rows, counters, IDs, binaries' recorded
+hash, capacity and deterministic plan files are in
+`evidence/009a2c/`. Timed work excludes fixture construction,
+independent verification and quality reporting.
+
+| Fat setting (meters + relative side fraction) | Coherent 1k | Mixed 1k | Teleports 1k | Vertical 1k |
+| --- | ---: | ---: | ---: | ---: |
+| 0 + 0 | 178.20 | 272.85 | 203.45 | 7.00 |
+| 0.025 + 0 | 160.30 | 286.25 | 238.90 | 6.85 |
+| 0.10 + 0.05 | 104.40 | 273.60 | 148.45 | 6.50 |
+| 0.30 + 0.10 | 115.75 | 230.70 | 135.15 | 6.50 |
+| 0 + 0.12 | 117.15 | 277.10 | 145.95 | 7.10 |
+
+Times are median complete ticks in µs. Zero padding still retained
+38 coherent updates within unchanged envelopes, but 3,212 escaped.
+Combined and wide retained all 3,250 coherent bounds operations
+that changed. Wide retained more updates in mixed and teleports.
+Packing geometry also changes insertion choices, so wider expansion
+can change visits in either direction.
+
+| Combined tree case | Samples | Build median µs | Build + first median µs | Tick median µs | Final pairs/tick |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Sparse still 1k | 24 | 237.00 | 370.60 | 103.70 | 52 |
+| Sparse moving 10k | 12 | 2,933.00 | 5,926.50 | 2,638.80 | 545–562 |
+| Coherent 1k | 24 | 232.80 | 354.90 | 105.60 | 49–52 |
+| Mixed 1k | 24 | 234.40 | 509.40 | 261.45 | 1,357–1,430 |
+| Clusters 1k | 24 | 238.00 | 425.40 | 173.85 | 1,079–1,561 |
+| Static-heavy 10k | 6 | 2,811.20 | 5,444.40 | 2,549.55 | 66 |
+| Teleports 1k | 24 | 227.90 | 359.10 | 153.25 | 44–54 |
+| Churn stable 1k | 24 | 238.30 | 381.80 | 140.70 | 47–53 |
+| Horizontal 1k | 24 | 147.90 | 156.90 | 9.70 | 0 |
+| Vertical 1k | 24 | 143.10 | 151.20 | 6.85 | 0 |
+| Dense 250 | 24 | 44.60 | 539.10 | 383.65 | 31,125 |
+| Extremes 192 | 24 | 41.20 | 68.00 | 14.05 | 63 |
+| Crowded 512 | 24 | 107.80 | 294.30 | 147.30 | 6,582 |
+| Realistic 1k / 64 | 192 | 229.00 | 348.40 | 115.65 | 41–52 |
+| Long churn 1k / 64 | 192 | 246.10 | 379.50 | 156.90 | 19–57 |
+| Axis transition 512 / 64 | 192 | 82.70 | 86.60 | 10.85 | 0–127 |
+| Teleports 1k / 64 | 192 | 242.70 | 397.40 | 161.20 | 34–69 |
+
+Startup combines each pass's constructor and first complete tick
+before aggregation. The tree constructs eagerly while grid and
+sweep allocate and build their indices on first enumeration.
+Use matched startup cost alongside the component timings.
+Fresh selected exact context used the owner-accepted grid
+6 m/64 and adaptive/4 settings:
+
+| Scenario | Grid tick / startup µs | Sweep tick / startup µs | Tree tick / startup µs |
+| --- | ---: | ---: | ---: |
+| Sparse moving 10k | 781.85 / 947.40 | 1,371.25 / 1,712.90 | 2,638.80 / 5,926.50 |
+| Crowded 512 | 74.35 / 161.20 | 157.75 / 221.50 | 147.30 / 294.30 |
+| Long churn 1k | 67.70 / 106.70 | 48.60 / 89.90 | 156.90 / 379.50 |
+
+At 25k realistic, sampled observations on matching input gave
+grid/sweep/tree median ticks of 2.105/5.643/9.912 ms. At each
+audited boundary, all three agreed on 48 selected IDs, pair
+digest and sampled completeness. At the 100k sparse-moving
+pilot, the tree had height 20 and used 199,999 live nodes.
+It visited 6,643,558 node pairs at each of the two ticks and
+reported 5,928–5,939 pairs. Median build, tick and combined
+startup were 39.553, 59.085 and 99.700 ms. Thirty-two IDs per
+audited boundary required 3,199,968 comparisons and covered
+four and three pairs. These are sampled pilot observations
+under inherited scheduling, not a controlled ranking.
+
+| Confirmation case | Combined median µs | Wide median µs |
+| --- | ---: | ---: |
+| Sparse moving 10k | 2,672.40 | 2,711.80 |
+| Static-heavy 10k | 2,628.00 | 2,740.90 |
+| Extremes 192 | 18.75 | 16.85 |
+| Realistic / 64 | 115.65 | 113.25 |
+| Long churn / 64 | 156.90 | 142.35 |
+| Teleports / 64 | 161.20 | 152.95 |
+
+Propose **0.10 m + 5% per axis** as the initial tree setting
+for the later comparison. It limited visits at 10k where both
+settings retained all changes, and performed well in short
+coherence tests. Keep **0.30 m + 10%** for sensitivity. Wider
+padding reduced 64-tick churn escapes from 4,840 to 1,692 and
+post-build rotations from 8,683 to 4,533, at a mean final fat
+ratio of 1.624 versus 1.241. Its higher p99 on some longer
+runs illustrates variance. These capacities and timings do
+not establish a production tuning policy.
+
+### Behavior over longer traces
+
+At combined long-churn contraction, pool live node bytes fell
+from 111,944 to 83,944. The 28,000-byte difference remained as
+500 initialized free nodes and was reused after regrowth.
+Unused node capacity was 2,744 bytes throughout those
+checkpoints. The index retained 126,976 bytes. Proxy
+payload fell from 56,000 to 42,000 bytes with 57,344 bytes still
+reserved. Reuse avoids reallocating on cyclic growth, at the
+cost of preserving the prior high-water reservation.
+
+In long teleports, the combined tree stayed at height 12
+while the pass-one perimeter ratio rose from 116.543 to
+133.806. The first quiet update had 16,064 visits, the
+first teleport burst 18,016, and the final idle boundary
+21,772. This is quality drift even with height balance.
+No rebuild was triggered. In long churn, unchanged/partial/
+full/structural medians were 151.7/142.9/202.4/215.15 µs.
+The 192-sample p95/p99 were 305.4/429.1 µs. Distinct phase
+groups and per-tick changes remain in the evidence. There
+are no p95 values below 20 samples or p99 below 100.
+
+The tree can later prune AABB or point queries against subtrees,
+clip ray intervals against bounds, and widen coarse tests for a
+shape cast. Fat bounds still require tight checks or shape tests.
+A grid can exploit locality for compact queries and regular
+cells, and sweep can exploit its sorted axis for interval searches.
+These are architectural possibilities. No query performance
+was measured and no production query APIs were implemented.
+
+## Proposed 009A.2D comparison
+
+The owner approved grid 6 m / 64 memberships and sweep adaptive / 4
+for comparison. The proposed third setting is tree 0.10 m / 0.05
+relative. The grid and sweep each received five primary tuning
+settings on coherent, mixed, teleports and vertical in 009A.2B.
+The tree received five settings on the same four workloads in
+009A.2C. Each received bounded confirmation work. Freeze candidate
+source hashes and settings before the final trials. Retain grid 3 m,
+sweep adaptive / 1 and tree 0.30 m / 0.10 for separately labeled
+sensitivity if the owner approves it in advance. Cell crowding
+and large fallback, wrong-axis encounters, and loose or drifting
+tree bounds are distinct risks and deserve distinct diagnostics.
+
+Use the existing proposed matrix and the same two proposed final
+seeds, 20261130 and 416993, after review. Use 100 for analytical
+boundaries and small cold cost, 1k for regular and churn,
+10k for selected expanding sparse, static-heavy and fixed-density
+stress, and 100k only as an explicitly bounded supplementary tier.
+Density-insensitive lane and dense fixtures retain their documented
+placement. Retain the provisional independent holdouts mixed 1k
+fixed (seed 9191829), teleports 10k expanding (724151), and the
+mirrored 100k lane. Use the same trace and counts for every
+candidate. Preflight output, oracle, per-candidate work and memory.
+Use the already documented smaller dense limits and report all
+larger cases that exit incomplete. [Evaluation matrix](PHYSICS_BROADPHASE_PROTOCOL.md#candidate-design-and-configuration)
+
+Use full exact and integrity coverage where the budgets permit.
+For large timed cases require exact smaller companions, an
+independent lane check where applicable, and the same predetermined
+first/last sampled neighborhoods at the same seed and population.
+Capture completeness scope separately from soundness, and never
+treat an incomplete run or an unsampled neighborhood as exact.
+
+Use matched cold constructor, first complete tick and their
+per-pass sum, changed and unchanged ticks, and phase-separated
+lifecycle costs. Propose one complete warm-up trace and three
+timed traces per fresh process, three fresh repetitions per case,
+and cyclic candidate launch order across repeats. For long traces,
+report per-workload and per-phase latencies with sample counts,
+min/max/mean/median and the existing tail minimum counts. Choose
+one shared verified CPU affinity mask and record power plan and
+background-load conditions where available. If pinning is
+unavailable, keep inherited runs separate and record the condition.
+Retain every attempt, including clock, memory and incomplete exits.
+For fast cases whose results fall near clock resolution, report
+that limitation or freeze a common batching experiment first.
+
+Keep unordered output as the primary contract. A separate common
+globally ordered run could sort every result by full IDs inside the
+timed candidate boundary. Use the same sort for every candidate.
+Show live and reserved capacity at build, first tick, sustained
+movement, contraction and growth. Compare startup, sustained
+throughput, tails, robustness to sizes and density, retained memory,
+model complexity and future queries. Keep budget outcomes visible
+as incomplete rather than latencies. No aggregate weights,
+production ranking or final execution is approved by this handoff.

@@ -2,7 +2,8 @@
 
 Assignment 009A.2A establishes the shared contract, deterministic traces,
 exact brute-force oracle and reference measurements. Assignment 009A.2B
-adds the grid, sweep and an integrity-checked runner. The protocol uses
+adds the grid, sweep and an integrity-checked runner. Assignment
+009A.2C adds the dynamic tree and sampled observation. The protocol uses
 the existing checked circle and oriented-box shapes.
 Production filtering and algorithm selection remain open.
 [Physics architecture](PHYSICS_ARCHITECTURE.md) ·
@@ -295,6 +296,7 @@ output as the numerator. A zero-pair universe reports zero.
 | Analytical pair examinations across complete reference run | 600,000,000 including oracle, warm-up and measured passes |
 | Optimized candidate raw encounters | 5,000,000 per tick, plus separate candidate index and maintenance limits |
 | Sampled neighborhoods | 128 live identities per audited tick, 60,000,000 comparisons per run |
+| Tree-specific limits | 199,999 node slots, 136 pending tasks, 20,000,000 node-pair visits per tick |
 | Observation passes and samples | One warm-up, at most 12 measured passes, at most 1,440 raw timed rows |
 | Wall-clock guard | 20 s, cooperative checks at trace ticks and each oracle outer row |
 
@@ -389,22 +391,22 @@ metadata, reproduction commands and the frozen pilot matrix are under
 ## Reproduction
 
 Run from the workspace root in PowerShell. The 009A.2A observations
-above use the historical reference binary. Use a fresh 009A.2B output
+above use the historical reference binary. Use a fresh output
 directory when reproducing with the current runner.
 
 ```powershell
-New-Item -ItemType Directory -Force target/009a2b | Out-Null
+New-Item -ItemType Directory -Force target/009a2c | Out-Null
 $entry = 'investigations/physics-broadphase/main.rs'
 rustfmt --edition 2024 --check $entry
-rustc --edition 2024 -C opt-level=3 -D warnings --test $entry -o target/009a2b/broadphase-tests.exe
-rustc --edition 2024 -C opt-level=3 -D warnings $entry -o target/009a2b/broadphase.exe
-clippy-driver --edition 2024 --emit=metadata -D warnings --test $entry -o target/009a2b/broadphase-tests.rmeta
-clippy-driver --edition 2024 --emit=metadata -D warnings $entry -o target/009a2b/broadphase.rmeta
-& target/009a2b/broadphase-tests.exe
-& target/009a2b/broadphase.exe --help
-& target/009a2b/broadphase.exe verify boundaries 100 2 730201 expanding 0
-& target/009a2b/broadphase.exe observe churn-pulse 1000 8 730201 expanding 3
-& target/009a2b/broadphase.exe inspect coherent 100000 1 730201 expanding
+rustc --edition 2024 -C opt-level=3 -D warnings --test $entry -o target/009a2c/broadphase-tests.exe
+rustc --edition 2024 -C opt-level=3 -D warnings $entry -o target/009a2c/broadphase.exe
+clippy-driver --edition 2024 --emit=metadata -D warnings --test $entry -o target/009a2c/broadphase-tests.rmeta
+clippy-driver --edition 2024 --emit=metadata -D warnings $entry -o target/009a2c/broadphase.rmeta
+& target/009a2c/broadphase-tests.exe
+& target/009a2c/broadphase.exe --help
+& target/009a2c/broadphase.exe verify boundaries 100 2 730201 expanding 0
+& target/009a2c/broadphase.exe observe churn-pulse 1000 8 730201 expanding 3
+& target/009a2c/broadphase.exe inspect coherent 100000 1 730201 expanding
 ```
 
 Invoke without arguments for a small exact smoke. To reproduce a
@@ -412,22 +414,25 @@ failure, use the logged family, population, total trace ticks, seed
 and density. Add the failing tick as the final control argument to
 `verify`. Control zero inspects the initial pair set. The program
 replays through the selected tick. Append the logged candidate flags
-for a grid or sweep reproduction. The default candidate remains
+for a grid, sweep or tree reproduction. The default candidate remains
 reference. Measurement logs use tagged comma-separated rows. Read
 each tag's accompanying `*_columns` row for field order. The 009A.2B
 chapter lists supplemental recipes, audit flags, index limits and
-observed configuration sensitivity. [Grid and sweep candidates](PHYSICS_BROADPHASE_CANDIDATES.md)
+observed configuration sensitivity. `observe-sampled` audits first
+and last normal boundaries and checks soundness and integrity
+throughout. Its comparison budget includes every warm-up and
+timed pass. Exact observation remains available. Because the tree
+builds eagerly and other candidates defer their indices, measure
+constructor, first complete tick and their matched sum. [Candidate details](PHYSICS_BROADPHASE_CANDIDATES.md)
 
 ## Requirements for the next assignments
 
 - **009A.2A** established the contract, reference and workload seeds.
 - **009A.2B** implemented and piloted the isolated grid and sweep.
-- **009A.2C** implements the isolated dynamic AABB tree under the same
-  candidate contract. Validate parent/child and free-list structure,
-  full identity, current tight bounds, fat containment and reinsertion.
-  Preserve exact final filtering, bounded work, state verification and
-  the original workload recipes. Give the tree comparable tuning
-  opportunity using development and pilot seeds.
+- **009A.2C** implemented and piloted the isolated dynamic AABB tree
+  and verified its structure, fat bounds, complete traversal and
+  lifecycle. Shared sampled observations and startup reporting are
+  available to the optimized candidates.
 - **009A.2D** uses the owner-reviewed frozen matrix and configurations.
   Preflight resources and correctness for every interpreted case.
   Preserve raw attempts and actual coverage. Evaluate exactness
