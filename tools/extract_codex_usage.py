@@ -12,8 +12,8 @@ from pathlib import Path
 FIELDS = ("input_tokens", "cached_input_tokens", "output_tokens",
           "reasoning_output_tokens", "total_tokens")
 TOKEN_FIELDS = (*FIELDS, "uncached_input_tokens")
-IDENT = r"(?:00[1-9][A-Z]?(?:\.\d+[A-Z]?)*|H\d{3})"
-HEADING = re.compile(r"\bassignment\s+(" + IDENT + r")(?![\w]|\.\d)", re.I)
+IDENT = r"(?:(?!000)[0-9]{3}[A-Z]?(?:\.[0-9]+[A-Z]?)*|H[0-9]{3})"
+HEADING = re.compile(r"\bassignment\s+(" + IDENT + r")(?![\w-]|\.[\w.])", re.I)
 RESUME = re.compile(r"^\s*#*\s*(?:resume|continue)\s+(?:the\s+)?(?:current\s+)?assignment\b", re.I)
 CORRECTIONS = re.compile(r"^\s*#*\s*009B\.2B\s+[—–-]\s+Minor external review corrections\b", re.I)
 
