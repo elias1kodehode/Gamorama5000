@@ -8,6 +8,7 @@ use gamorama5000_engine::{
 
 mod ecs_demo;
 mod physics_demo;
+mod physics_lab;
 mod physics_scene_demo;
 mod scene_demo;
 mod sprites;
@@ -32,12 +33,14 @@ fn main() -> ExitCode {
             | "--scene"
             | "--physics"
             | "--physics-scene"
-            | "--physics-interaction",
+            | "--physics-interaction"
+            | "--physics-lab",
         ) => {}
         Some("-h" | "--help") => {
             println!(
                 "Run the world camera demo, --sprites for textured drawing, --primitives for the original scene, --ecs for particles, --scene [--scene-file PATH] for the authored arena, --physics for rigid bodies, or --physics-scene [--scene-file PATH] [--save-file PATH] for authored rigid bodies. --physics-interaction adds event and mouse query overlays to the authored scene."
             );
+            println!("--physics-lab opens the interactive 2D physics laboratory.");
             return ExitCode::SUCCESS;
         }
         _ => {
@@ -57,6 +60,7 @@ fn main() -> ExitCode {
         Some("--scene") => return scene_demo::run(config, arguments),
         Some("--ecs") => return ecs_demo::run(config),
         Some("--physics") => return physics_demo::run(config),
+        Some("--physics-lab") => return physics_lab::run(config, arguments),
         Some("--physics-scene" | "--physics-interaction") => {
             return physics_scene_demo::run(
                 config,

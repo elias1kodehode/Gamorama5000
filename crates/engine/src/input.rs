@@ -50,6 +50,7 @@ pub enum Key {
     Enter,
     Tab,
     Backspace,
+    Delete,
     ShiftLeft,
     ShiftRight,
     ControlLeft,
@@ -96,6 +97,7 @@ pub struct InputState {
     mouse_buttons: DigitalInput<MouseButton>,
     cursor_position: Option<(f64, f64)>,
     focused: bool,
+    focus_lost: bool,
 }
 
 impl InputState {
@@ -136,7 +138,18 @@ impl InputState {
         self.cursor_position
     }
 
+    /// Whether the window currently accepts focused input.
+    pub fn is_focused(&self) -> bool {
+        self.focused
+    }
+
+    /// Whether focus was lost since the previous update, even if it returned.
+    pub fn focus_lost(&self) -> bool {
+        self.focus_lost
+    }
+
     pub(crate) fn set_focused(&mut self, focused: bool) {
+        self.focus_lost |= self.focused && !focused;
         self.focused = focused;
         if !focused {
             self.keys.release_all();
@@ -161,6 +174,7 @@ impl InputState {
     }
 
     pub(crate) fn finish_update(&mut self) {
+        self.focus_lost = false;
         self.keys.clear_transitions();
         self.mouse_buttons.clear_transitions();
     }
@@ -211,6 +225,17 @@ mod tests {
         let mut input = InputState::default();
         input.set_focused(true);
         input
+    }
+
+    #[test]
+    fn focus_loss_edge_survives_quick_refocus_until_update_consumes_it() {
+        let mut input = focused_input();
+        assert!(input.is_focused());
+        input.set_focused(false);
+        input.set_focused(true);
+        assert!(input.is_focused() && input.focus_lost());
+        input.finish_update();
+        assert!(!input.focus_lost());
     }
 
     #[test]

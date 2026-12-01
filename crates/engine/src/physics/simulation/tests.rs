@@ -70,6 +70,53 @@ fn resting_disk(
 }
 
 #[test]
+fn live_solver_edits_validate_atomically_and_clear_only_impulse_history() {
+    let mut world = PhysicsWorld2d::new().unwrap();
+    let (_, _, disk, collider) = resting_disk(&mut world, BodyMode2d::Static);
+    world.set_contact_tracking(true);
+    world.step().unwrap();
+    assert_eq!(world.step().unwrap().cache_hits, 1);
+    let config = world.step_config();
+    let pose = world.body(disk).unwrap().pose;
+    assert!(world.set_solver_iterations(0, 2).is_err());
+    assert!(world.set_solver_iterations(4, 4).is_err());
+    assert_eq!(world.step_config(), config);
+    assert_eq!(world.body(disk).unwrap().pose, pose);
+    world
+        .set_solver_iterations(config.velocity_iterations, config.position_iterations)
+        .unwrap();
+    assert_eq!(world.step().unwrap().cache_hits, 1);
+    world.set_solver_iterations(4, 1).unwrap();
+    assert_eq!(world.step_config().frequency_hz, config.frequency_hz);
+    assert_eq!(world.step_config().gravity, config.gravity);
+    assert_eq!(world.step().unwrap().cache_hits, 0);
+    assert!(world.contact_batches().next().unwrap().events.is_empty());
+    assert_eq!(world.step().unwrap().cache_hits, 1);
+    let bounds = world.collider_bounds(collider).unwrap();
+    near(bounds.min[0], -0.5);
+    world
+        .teleport(
+            disk,
+            Pose2d {
+                position: [4.0, 2.0],
+                angle: 0.0,
+            },
+        )
+        .unwrap();
+    near(world.collider_bounds(collider).unwrap().min[0], 3.5);
+    let foreign = PhysicsWorld2d::new().unwrap();
+    assert!(matches!(
+        foreign.collider_bounds(collider),
+        Err(PhysicsError::ForeignWorld)
+    ));
+    world.destroy_body(disk).unwrap();
+    assert!(matches!(
+        world.collider_bounds(collider),
+        Err(PhysicsError::StaleIdentity)
+    ));
+}
+
+#[test]
 fn diagnostic_detection_does_not_age_cache_and_teleport_and_velocity_edits_reject_it() {
     let mut world = PhysicsWorld2d::new().unwrap();
     let (floor, _, disk, _) = resting_disk(

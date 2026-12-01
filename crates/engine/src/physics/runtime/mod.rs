@@ -279,6 +279,18 @@ impl PhysicsRuntime2d {
         &self.physics
     }
 
+    pub fn set_gravity(&mut self, gravity: [f64; 2]) -> Result<(), PhysicsError> {
+        self.physics.set_gravity(gravity)
+    }
+
+    pub fn set_solver_iterations(
+        &mut self,
+        velocity: usize,
+        position: usize,
+    ) -> Result<(), PhysicsError> {
+        self.physics.set_solver_iterations(velocity, position)
+    }
+
     pub fn set_contact_tracking(&mut self, enabled: bool) {
         self.physics.set_contact_tracking(enabled);
     }

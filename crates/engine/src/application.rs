@@ -560,6 +560,7 @@ fn translate_key(physical_key: PhysicalKey) -> Option<Key> {
         KeyCode::Enter => Key::Enter,
         KeyCode::Tab => Key::Tab,
         KeyCode::Backspace => Key::Backspace,
+        KeyCode::Delete => Key::Delete,
         KeyCode::ShiftLeft => Key::ShiftLeft,
         KeyCode::ShiftRight => Key::ShiftRight,
         KeyCode::ControlLeft => Key::ControlLeft,

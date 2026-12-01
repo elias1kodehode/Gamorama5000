@@ -400,6 +400,13 @@ pairs. These choices preserve numerical ownership and keep contact
 observations distinct from current-pose queries.
 [Events and spatial queries](PHYSICS_INTERACTION.md)
 
+009C implements the laboratory entirely through the existing runtime
+and renderer. Positioning uses explicit teleports. Center-of-mass
+impulses use validated velocity edits, and live iteration edits retain
+the scheduler frequency and clear only warm-start impulses. Bounded
+deterministic sandbox presets distinguish contact load from separated
+geometry. [Interactive laboratory](PHYSICS_LAB.md)
+
 ## Future proposals
 
 Render interpolation requires a separate decision. Viewport policy,

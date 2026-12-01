@@ -923,7 +923,9 @@ review these decisions before the relevant follow-up proceeds.
 | 009B.3A — runtime integration | Optional ECS owner, bounded integer scheduling, latest-pose publication and a native physics sandbox. | Authored physics, collision events, spatial queries and interpolation. |
 | 009B.3B.1 — authored physics | Stage physical bodies on existing authored scene entities, preserve persistent references, and expose checked live edits. | Collision and sensor events, spatial queries and interpolation. |
 | 009B.3B.2 — gameplay interaction | Publish per-tick pair transitions and exact point, region and ray results through the authoritative runtime. | Swept shapes, CCD and the full interactive laboratory. |
-| 009C.1 — demonstrations and baselines | Add a selectable demo for falling, bouncing, stacked, game-driven and trigger scenarios. Verify with native and headless tests, preserving old modes. Publish controlled CPU baselines with synchronized fixture descriptions. | New collision algorithms, 3D and unexplained tuning. |
+| 009C — interactive laboratory | Implements spawning, selection, explicit repositioning, center-of-mass impulses, live solver controls, stress presets and bounded diagnostics. The initial 2D milestone is ready for owner review. | New collision algorithms, constraint-based dragging and 3D. |
+
+[Interactive laboratory](PHYSICS_LAB.md)
 | Later scoped extensions | Propose CCD with measured tunneling fixtures, sleeping/waking with island and reactivation tests, then joints with constraint residuals. Order and public APIs require separate review. | Unapproved production changes. |
 
 ## Source map

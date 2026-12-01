@@ -92,6 +92,13 @@ pub struct ColliderId {
     local: LocalId,
 }
 
+/// Tight, conservatively rounded bounds in physical coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ColliderBounds2d {
+    pub min: [f64; 2],
+    pub max: [f64; 2],
+}
+
 /// Failure to create, resolve or edit authoritative physics state.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -340,6 +347,17 @@ impl PhysicsWorld2d {
                 local: collider.body,
             },
             desc: collider.desc,
+        })
+    }
+
+    /// Read current bounds from the same checked geometry used by the detector.
+    pub fn collider_bounds(&self, id: ColliderId) -> Result<ColliderBounds2d, PhysicsError> {
+        let collider = self.colliders.get(self.collider_index(id)?);
+        let owner = self.bodies.get(self.bodies.index(collider.body)?);
+        let bounds = geometry::shape(owner.pose, collider.desc.shape)?.aabb();
+        Ok(ColliderBounds2d {
+            min: bounds.min().into(),
+            max: bounds.max().into(),
         })
     }
 

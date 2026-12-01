@@ -391,6 +391,19 @@ Space to pause, N to step once and R to reset. Try moving the mouse while
 paused, then pan and zoom with the existing camera keys.
 [Event, query and evidence reference](docs/PHYSICS_INTERACTION.md)
 
+## Interactive physics laboratory
+
+```powershell
+cargo run --offline --locked --release -p gamorama5000-sandbox --features profiling -- --physics-lab
+```
+
+Use 1/2 to spawn circles and boxes, 3 to select and reposition, 4 to aim
+and release a center-of-mass impulse, and 5 to raycast. Space pauses, N
+steps, Delete removes the selection, P changes preset and R resets it.
+Use H to cycle collider, velocity and bounds overlays. The console
+reports tool settings, selected bodies, sensor counts and CPU timings.
+[Full controls, stress presets, and native evidence](docs/PHYSICS_LAB.md)
+
 ## Manual Windows smoke check
 
 In `--sprites`, inspect the red, green, blue, and transparent cells.

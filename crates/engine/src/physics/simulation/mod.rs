@@ -169,6 +169,27 @@ impl PhysicsWorld2d {
         Ok(())
     }
 
+    /// Edit iteration counts between steps. Frequency, gravity and contact
+    /// history are preserved. A real change clears warm-start impulses.
+    pub fn set_solver_iterations(
+        &mut self,
+        velocity: usize,
+        position: usize,
+    ) -> Result<(), PhysicsError> {
+        let current = self.simulation.config;
+        let next = StepConfig2d {
+            velocity_iterations: velocity,
+            position_iterations: position,
+            ..current
+        };
+        next.validate()?;
+        if next != current {
+            self.simulation.config = next;
+            self.simulation.cache.clear();
+        }
+        Ok(())
+    }
+
     /// Advance one fixed interval. A failed step preserves the previous state
     /// and tick, and may discard derived collision and warm-start history.
     pub fn step(&mut self) -> Result<StepReport, PhysicsError> {

@@ -90,8 +90,10 @@ ECS synchronization are implemented in 009B.3A, together with the
 first native rigid-body sandbox. 009B.3B.1 implements authored physics
 scene staging, controlled live edits and a native file reload/save
 demonstration. 009B.3B.2 adds discrete collision and sensor transitions,
-current-pose spatial queries and a separate interaction view. The next
-physics laboratory remains a separate assignment.
+current-pose spatial queries and a separate interaction view. 009C adds
+the interactive laboratory, validated tools, deterministic stress
+presets and a short native CPU baseline. The initial 2D physics scope is
+implemented and validated, ready for external closure review.
 Before UltraMegaPang, define independently configurable developer
 policies for viewports, rendering resolution and UI scaling.
 Milestones 10 through 13 describe planned work.
@@ -107,7 +109,8 @@ Milestones 10 through 13 describe planned work.
 [Production simulation](PHYSICS_SIMULATION.md) ·
 [Runtime integration](PHYSICS_INTEGRATION.md) ·
 [Authored physics scenes](PHYSICS_SCENES.md) ·
-[Events and spatial queries](PHYSICS_INTERACTION.md)
+[Events and spatial queries](PHYSICS_INTERACTION.md) ·
+[Interactive laboratory](PHYSICS_LAB.md)
 
 [Windows smoke check](../README.md#manual-windows-smoke-check)
 

@@ -22,8 +22,11 @@ Defaults are 60 Hz, gravity [0, −9.81] m/s², eight velocity sweeps,
 three position sweeps and warm starting. Admission permits an integer
 rate from 30 to 240 Hz, velocity sweeps 1–16, position sweeps 0–3 and
 finite gravity components within ±10,000 m/s². Gravity can be changed
-between ticks. Other step settings remain fixed for the world's
-lifetime. Use the existing production f64/Y-up numerical domain.
+between ticks. 009C also permits validated velocity and position
+iteration changes between ticks. A real change clears warm-start
+impulses while retaining contact event history. Rate and warm-start
+mode remain fixed for the world's lifetime. Use the existing production
+f64/Y-up numerical domain. [Interactive laboratory](PHYSICS_LAB.md)
 
 Preflight tick arithmetic and live-body/rollback capacity. Back up
 the dense rows' poses and velocities only, then apply gravity and
