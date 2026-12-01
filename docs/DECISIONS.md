@@ -384,10 +384,18 @@ discarded work. A fixed-tick callback controls velocity and force, and
 presentation publishes the latest committed poses after catch-up, even
 after partial success. [Production runtime integration](PHYSICS_INTEGRATION.md)
 
+009B.3B.1 uses the existing versioned scene records and app reference
+resolver, with the engine-owned `gamorama5000.physics_body2d` schema.
+It adopts the staged World and authored mapping before constructing
+physics and uses the existing binding registry. This keeps reference
+resolution and gameplay identity intact. The retained authored
+document stays separate from live state. A synced, no-overwrite authored
+save is available on filesystems with hard links. [Authored physics scenes](PHYSICS_SCENES.md)
+
 ## Future proposals
 
-Authored physics scene integration, collision events, spatial queries
-and render interpolation require separate decisions.
+Collision events, spatial queries and render interpolation require
+separate decisions.
 
 Future library selections, simulation timing policies, engine subsystem
 designs, and editor integration remain open. [Provisional roadmap](ROADMAP.md)

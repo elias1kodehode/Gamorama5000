@@ -14,6 +14,10 @@ Published positions are `[x * scale, -y * scale]` in presentation units and rota
 
 ## Developer workflow
 
+For authored objects, use the staged [physics scene instantiator](PHYSICS_SCENES.md).
+It adopts the generic scene's existing ECS world and binds validated
+bodies to its authored entities through this runtime.
+
 1. Construct `physics::runtime::PhysicsRuntime2d` from `StepConfig2d`, `PresentationScale2d` and a catch-up limit. `spawn_bound` creates a body, an optional collider and a new ECS entity with an initial presentation. Register and insert application components separately. Use `bind` to associate existing objects. `body_for` and `entity_for` check entity liveness and return current associations.
 2. Apply gameplay edits and `flush` deferred commands before `update`. Use `inputs` to set force or velocity and `teleport` for a pose discontinuity. Teleport becomes visible at the next update, including an update with zero ticks. Arbitrary writes to an ECS transform never teleport a body. Despawning an entity through the owner removes its body. Destroying its body retains the entity. `unbind` transfers responsibility for the live body back to the caller; its former presentation component is left empty.
 3. Pass the application callback's `Duration` to `update`. The fixed-tick callback can observe the last successful tick and set force or velocity. Keep a one-shot input in application state until a tick consumes it. A force persists until overwritten, including across updates without a new input. A successful input edit remains committed even when a later input edit or physics step fails.

@@ -348,6 +348,34 @@ restore, verify the paused state is intact, then resume and reset. Close
 the window normally. Existing sandbox modes retain their controls.
 [Runtime contract, benchmark and native evidence](docs/PHYSICS_INTEGRATION.md)
 
+## Authored physics sandbox
+
+```powershell
+cargo run --offline --locked --release -p gamorama5000-sandbox --features profiling -- --physics-scene
+```
+
+The authored sandbox uses the same pause, single-step and camera controls
+as `--physics`. R resets from the accepted document, F5 re-reads and stages
+the source, and F6 saves the retained authored settings to a separate
+file. Successful reset and reload keep pause and camera and start with a
+new runtime at tick zero. The outline-only gold rectangle is a sensor.
+
+For a disposable reload and save test, use an unused directory and output.
+
+```powershell
+New-Item -ItemType Directory target/physics-scene-smoke
+Copy-Item sandbox/scenes/physics.json target/physics-scene-smoke/source.json
+cargo run --offline --locked --release -p gamorama5000-sandbox --features profiling -- --physics-scene --scene-file target/physics-scene-smoke/source.json --save-file target/physics-scene-smoke/authored.json
+```
+
+Pause, edit a circle radius in `source.json`, then press F5 to see it
+change size. Try a negative radius and confirm the existing scene stays
+visible. R restores the last accepted source even while the on-disk file
+is invalid. F6 writes the accepted initial poses and rejects an output
+path that already exists. Without `--save-file`, the output defaults to
+`target/physics-scene/authored.json`.
+[Schema, API, benchmark, and evidence](docs/PHYSICS_SCENES.md)
+
 ## Manual Windows smoke check
 
 In `--sprites`, inspect the red, green, blue, and transparent cells.

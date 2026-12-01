@@ -8,6 +8,7 @@ use gamorama5000_engine::{
 
 mod ecs_demo;
 mod physics_demo;
+mod physics_scene_demo;
 mod scene_demo;
 mod sprites;
 mod world;
@@ -24,10 +25,12 @@ fn main() -> ExitCode {
     let mode = first.as_deref().and_then(OsStr::to_str);
     match mode {
         None if first.is_none() => {}
-        Some("--primitives" | "--sprites" | "--ecs" | "--scene" | "--physics") => {}
+        Some(
+            "--primitives" | "--sprites" | "--ecs" | "--scene" | "--physics" | "--physics-scene",
+        ) => {}
         Some("-h" | "--help") => {
             println!(
-                "Run the world camera demo, --sprites for textured drawing, --primitives for the original scene, --ecs for particles, --scene [--scene-file PATH] for the authored arena, or --physics for rigid bodies."
+                "Run the world camera demo, --sprites for textured drawing, --primitives for the original scene, --ecs for particles, --scene [--scene-file PATH] for the authored arena, --physics for rigid bodies, or --physics-scene [--scene-file PATH] [--save-file PATH] for authored rigid bodies."
             );
             return ExitCode::SUCCESS;
         }
@@ -48,6 +51,7 @@ fn main() -> ExitCode {
         Some("--scene") => return scene_demo::run(config, arguments),
         Some("--ecs") => return ecs_demo::run(config),
         Some("--physics") => return physics_demo::run(config),
+        Some("--physics-scene") => return physics_scene_demo::run(config, arguments),
         Some("--sprites") => return exit_with(sprites::run(config)),
         None => return exit_with(world::run(config)),
         _ => {}

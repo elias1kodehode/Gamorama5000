@@ -1,0 +1,480 @@
+use std::time::Duration;
+
+use crate::ecs::CommandBuffer;
+use crate::physics::{
+    BodyMode2d, CollisionFilter2d, MassProperties2d, Material2d, PhysicsError, Pose2d, Shape2d,
+    Velocity2d,
+};
+use crate::scene::ComponentRecord;
+
+use super::*;
+
+fn ball(p: [f64; 2]) -> AuthoredBody2d {
+    AuthoredBody2d {
+        body: BodyDesc2d {
+            pose: Pose2d {
+                position: p,
+                angle: 0.0,
+            },
+            mode: BodyMode2d::Dynamic {
+                velocity: Velocity2d::default(),
+                mass: MassProperties2d {
+                    mass: 1.0,
+                    bare_inertia: 1.0,
+                },
+            },
+        },
+        collider: Some(ColliderDesc2d::new(Shape2d::Circle { radius: 0.5 })),
+    }
+}
+
+fn floor() -> AuthoredBody2d {
+    AuthoredBody2d {
+        body: BodyDesc2d {
+            pose: Pose2d {
+                position: [0.0, -0.5],
+                angle: 0.0,
+            },
+            mode: BodyMode2d::Static,
+        },
+        collider: Some(ColliderDesc2d::new(Shape2d::Box {
+            half_extents: [8.0, 0.5],
+        })),
+    }
+}
+
+fn component<P>(payload: P) -> ComponentRecord<P> {
+    ComponentRecord {
+        key: ComponentKey::new(BODY_KEY).unwrap(),
+        version: BODY_VERSION,
+        payload,
+    }
+}
+
+fn typed_scene(
+    objects: impl IntoIterator<Item = AuthoredBody2d>,
+) -> (SceneDocument<AuthoredBody2d>, SceneCodecs<AuthoredBody2d>) {
+    let mut doc = SceneDocument::new();
+    let mut codecs = SceneCodecs::new();
+    register_body_codec(&mut codecs, |body: &AuthoredBody2d, _| Ok(*body)).unwrap();
+    for body in objects {
+        let id = doc.create_entity().unwrap();
+        doc.add_component(id, component(body)).unwrap();
+    }
+    (doc, codecs)
+}
+
+#[test]
+fn resolved_references_keep_the_original_entities_and_only_one_physical_binding() {
+    enum Value {
+        Body(AuthoredBody2d),
+        Target(SceneEntityId),
+    }
+    struct Target(Entity);
+    let mut doc = SceneDocument::new();
+    let controller = doc.create_entity().unwrap();
+    let owned = doc.create_entity().unwrap();
+    let key = ComponentKey::new("game.target").unwrap();
+    doc.add_component(
+        controller,
+        ComponentRecord {
+            key: key.clone(),
+            version: 1,
+            payload: Value::Target(owned),
+        },
+    )
+    .unwrap();
+    doc.add_component(owned, component(Value::Body(ball([0.0, 2.0]))))
+        .unwrap();
+    assert!(
+        doc.add_component(owned, component(Value::Body(floor())))
+            .is_err()
+    );
+    let mut codecs = SceneCodecs::<Value>::new();
+    register_body_codec(&mut codecs, |value, _| match value {
+        Value::Body(body) => Ok(*body),
+        _ => Err(DecodeError::invalid_payload("body expected")),
+    })
+    .unwrap();
+    assert!(register_body_codec(&mut codecs, |_, _| Ok(floor())).is_err());
+    codecs
+        .register::<Target>(key, 1, |value, resolve| match value {
+            Value::Target(id) => Ok(Target(resolve.require(*id)?)),
+            _ => Err(DecodeError::invalid_payload("target expected")),
+        })
+        .unwrap();
+    let mut active = instantiate_physics(&doc, &codecs, PhysicsSceneConfig::default()).unwrap();
+    assert_eq!(active.binding_count(), 2);
+    let entity = active.resolve(owned).unwrap();
+    let driver = active.resolve(controller).unwrap();
+    let body = active.body_for(owned).unwrap();
+    assert_eq!(
+        active
+            .runtime()
+            .ecs()
+            .get::<Target>(driver)
+            .unwrap()
+            .unwrap()
+            .0,
+        entity
+    );
+    assert!(
+        active
+            .runtime()
+            .ecs()
+            .get::<AuthoredBody2d>(entity)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(active.runtime().physics().body_count(), 1);
+    assert_eq!(active.runtime().entity_for(body), Some(entity));
+    assert!(active.body_for(controller).is_none());
+    assert!(matches!(
+        active.runtime_mut().bind(driver, body),
+        Err(RuntimeError::AlreadyBound)
+    ));
+    let mut queue = CommandBuffer::new();
+    queue.despawn(entity).unwrap();
+    active.runtime_mut().flush(&mut queue).unwrap();
+    assert!(active.resolve(owned).is_none() && active.body_for(owned).is_none());
+    assert_eq!(active.runtime().physics().collider_count(), 0);
+    let replacement = instantiate_physics(&doc, &codecs, PhysicsSceneConfig::default()).unwrap();
+    assert!(!replacement.runtime().ecs().is_alive(entity));
+    assert!(matches!(
+        replacement.runtime().physics().body(body),
+        Err(PhysicsError::ForeignWorld)
+    ));
+    assert_ne!(replacement.body_for(owned), Some(body));
+}
+
+#[test]
+fn invalid_late_body_leaves_live_state_and_authored_settings_unchanged() {
+    let initial = ball([0.0, 3.0]);
+    let (doc, codecs) = typed_scene([floor(), initial]);
+    let mut live = instantiate_physics(&doc, &codecs, PhysicsSceneConfig::default()).unwrap();
+    let id = SceneEntityId::new(2).unwrap();
+    let handle = live.body_for(id).unwrap();
+    assert_eq!(
+        live.runtime_mut()
+            .update(Duration::from_millis(50), false, |_| Ok(()))
+            .unwrap()
+            .schedule
+            .completed,
+        3
+    );
+    let before = live.runtime().physics().body(handle).unwrap();
+    let mut invalid = initial;
+    invalid.collider.as_mut().unwrap().shape = Shape2d::Circle { radius: f64::NAN };
+    let (bad, _) = typed_scene([floor(), initial, initial, invalid]);
+    let attempt = instantiate_physics(&bad, &codecs, PhysicsSceneConfig::default());
+    assert!(
+        matches!(attempt,Err(PhysicsSceneError::Body { entity, operation:"attach collider",source:RuntimeError::Physics(PhysicsError::InvalidNumber(_)) }) if entity.get()==4)
+    );
+    assert_eq!(live.body_for(id), Some(handle));
+    assert_eq!(live.runtime().physics().body(handle).unwrap(), before);
+    assert_eq!(live.runtime().physics().completed_ticks(), 3);
+    assert_eq!(doc.entities()[1].components[0].payload, initial);
+    assert_ne!(before.pose, initial.body.pose);
+}
+
+#[test]
+fn controlled_edits_recalculate_inertia_and_invalidate_the_existing_contact_cache() {
+    let (doc, codecs) = typed_scene([floor(), ball([0.0, 0.499])]);
+    let mut scene = instantiate_physics(&doc, &codecs, PhysicsSceneConfig::default()).unwrap();
+    let id = SceneEntityId::new(2).unwrap();
+    let body = scene.body_for(id).unwrap();
+    let entity = scene.resolve(id).unwrap();
+    let r = scene.runtime_mut();
+    let advance = |r: &mut PhysicsRuntime2d| {
+        r.update(Duration::from_nanos(16_666_667), false, |_| Ok(()))
+            .unwrap()
+            .last_step
+            .unwrap()
+    };
+    assert_eq!(advance(r).prepared_points, 1);
+    assert_eq!(advance(r).cache_hits, 1);
+    r.set_mass(
+        body,
+        MassProperties2d {
+            mass: 2.0,
+            bare_inertia: 3.0,
+        },
+    )
+    .unwrap();
+    assert_eq!(r.physics().body(body).unwrap().inertia, 0.25);
+    assert_eq!(advance(r).cache_rejected, 1);
+    let collider = r.physics().body(body).unwrap().collider.unwrap();
+    let stable = r.physics().collider(collider).unwrap().desc;
+    let physical = r.physics().body(body).unwrap();
+    assert!(
+        r.set_mass(
+            body,
+            MassProperties2d {
+                mass: 0.0,
+                bare_inertia: 3.0
+            }
+        )
+        .is_err()
+    );
+    let mut invalid = stable;
+    invalid.material.restitution = 1.01;
+    assert!(r.edit_collider(collider, invalid).is_err());
+    assert_eq!(r.physics().collider(collider).unwrap().desc, stable);
+    assert_eq!(r.physics().body(body).unwrap(), physical);
+    let mut edited = stable;
+    edited.shape = Shape2d::Box {
+        half_extents: [0.75, 0.5],
+    };
+    edited.material = Material2d {
+        friction: 1.0,
+        restitution: 0.5,
+    };
+    edited.filter = CollisionFilter2d {
+        category: 4,
+        mask: 1,
+    };
+    edited.sensor = true;
+    r.edit_collider(collider, edited).unwrap();
+    assert_eq!(r.physics().collider(collider).unwrap().desc, edited);
+    assert!(
+        (r.physics().body(body).unwrap().inertia - 2.0 * (0.75 * 0.75 + 0.25) / 3.0).abs() < 1e-12
+    );
+    let sensor = advance(r);
+    assert_eq!(
+        (
+            sensor.detected.sensor_manifolds,
+            sensor.prepared_points,
+            sensor.cache_invalidated
+        ),
+        (1, 0, 1)
+    );
+    edited.filter.mask = 0;
+    r.edit_collider(collider, edited).unwrap();
+    assert_eq!(advance(r).detected.sensor_manifolds, 0);
+    r.detach_collider(collider).unwrap();
+    assert!(r.physics().collider(collider).is_err());
+    assert_eq!(r.physics().body(body).unwrap().inertia, 3.0);
+    assert_ne!(r.attach_collider(body, stable).unwrap(), collider);
+    r.teleport(
+        body,
+        Pose2d {
+            position: [5.0, 3.0],
+            angle: 0.1,
+        },
+    )
+    .unwrap();
+    r.update(Duration::ZERO, false, |_| Ok(())).unwrap();
+    assert_eq!(r.presentation(entity).unwrap().position(), [5.0, -3.0]);
+    assert_eq!(r.presentation(entity).unwrap().angle(), -0.1);
+    r.despawn(entity).unwrap();
+    assert!(scene.body_for(id).is_none());
+}
+
+#[cfg(feature = "scene-json")]
+mod json {
+    use super::*;
+    use crate::physics::BodyKind;
+    use crate::scene::json::{
+        JsonSceneDocument, JsonSceneLimits, JsonValue, encode_json, parse_json, read_json,
+        write_json_new,
+    };
+
+    fn one(data: &str, version: u32) -> JsonSceneDocument {
+        parse_json(format!(r#"{{"format_version":1,"last_entity_id":1,"entities":[{{"id":1,"components":[{{"key":"{BODY_KEY}","version":{version},"data":{data}}}]}}]}}"#).as_bytes(),JsonSceneLimits::default()).unwrap()
+    }
+
+    fn codecs() -> SceneCodecs<JsonValue> {
+        let mut codecs = SceneCodecs::new();
+        register_json_body_codec(&mut codecs).unwrap();
+        codecs
+    }
+
+    #[test]
+    fn defaults_body_modes_shapes_and_filter_fields() {
+        let cases = [
+            (r#"{"mode":"static"}"#, BodyKind::Static, None),
+            (
+                r#"{"mode":"kinematic","linear_velocity":[2,1],"angular_velocity":0.25,"collider":{"shape":"box","half_extents":[1,0.25],"sensor":true,"category":4,"mask":3}}"#,
+                BodyKind::Kinematic,
+                Some(Shape2d::Box {
+                    half_extents: [1.0, 0.25],
+                }),
+            ),
+            (
+                r#"{"mode":"dynamic","mass":2,"bare_inertia":3,"collider":{"shape":"circle","radius":0.5,"friction":0.3,"restitution":0.7}}"#,
+                BodyKind::Dynamic,
+                Some(Shape2d::Circle { radius: 0.5 }),
+            ),
+        ];
+        for (text, mode, shape) in cases {
+            let scene =
+                instantiate_physics(&one(text, 1), &codecs(), PhysicsSceneConfig::default())
+                    .unwrap();
+            let world = scene.runtime().physics();
+            let (_, body) = world.bodies().next().unwrap();
+            assert_eq!((body.kind, body.pose), (mode, Pose2d::default()));
+            let collider = body.collider.map(|id| world.collider(id).unwrap().desc);
+            assert_eq!(collider.map(|c| c.shape), shape);
+            match mode {
+                BodyKind::Static => assert_eq!(body.velocity, Velocity2d::default()),
+                BodyKind::Kinematic => {
+                    assert_eq!(
+                        body.velocity,
+                        Velocity2d {
+                            linear: [2.0, 1.0],
+                            angular: 0.25
+                        }
+                    );
+                    let c = collider.unwrap();
+                    assert!(c.sensor);
+                    assert_eq!(
+                        c.filter,
+                        CollisionFilter2d {
+                            category: 4,
+                            mask: 3
+                        }
+                    );
+                    assert_eq!(c.material, Material2d::default());
+                }
+                BodyKind::Dynamic => {
+                    assert_eq!(body.velocity, Velocity2d::default());
+                    let c = collider.unwrap();
+                    assert!(!c.sensor);
+                    assert_eq!(c.filter, CollisionFilter2d::default());
+                    assert_eq!(
+                        c.material,
+                        Material2d {
+                            friction: 0.3,
+                            restitution: 0.7
+                        }
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn malformed_unsupported_and_invalid_fields_are_contextual_errors() {
+        let invalid = [
+            ("null", "payload"),
+            (r#"{"mode":"static","speed":0}"#, "speed"),
+            (
+                r#"{"mode":"static","angular_velocity":0}"#,
+                "angular_velocity",
+            ),
+            (r#"{"mode":"kinematic","mass":1}"#, "mass"),
+            (r#"{"mode":"dynamic","mass":1}"#, "bare_inertia"),
+            (r#"{"mode":"static","position":[1]}"#, "position"),
+            (r#"{"mode":"static","angle":9}"#, "angle"),
+            (r#"{"mode":"dynamic","mass":-1,"bare_inertia":1}"#, "mass"),
+            (r#"{"mode":"dynamic","mass":1,"bare_inertia":0}"#, "inertia"),
+            (r#"{"mode":"static","collider":null}"#, "collider"),
+            (
+                r#"{"mode":"static","collider":{"shape":"circle","radius":0}}"#,
+                "radius",
+            ),
+            (
+                r#"{"mode":"static","collider":{"shape":"box","half_extents":[0.5,0.5],"radius":1}}"#,
+                "radius",
+            ),
+            (
+                r#"{"mode":"static","collider":{"shape":"circle","radius":0.5,"sensor":1}}"#,
+                "sensor",
+            ),
+            (
+                r#"{"mode":"static","collider":{"shape":"circle","radius":0.5,"mask":2.0}}"#,
+                "mask",
+            ),
+            (
+                r#"{"mode":"static","collider":{"shape":"circle","radius":0.5,"category":65536}}"#,
+                "category",
+            ),
+            (
+                r#"{"mode":"static","collider":{"shape":"circle","radius":0.5,"friction":5}}"#,
+                "friction",
+            ),
+        ];
+        for (payload, field) in invalid {
+            let problem =
+                instantiate_physics(&one(payload, 1), &codecs(), PhysicsSceneConfig::default())
+                    .err()
+                    .unwrap()
+                    .to_string();
+            assert!(
+                problem.contains("entity 1")
+                    && problem.contains(BODY_KEY)
+                    && problem.contains(field),
+                "{problem}"
+            );
+        }
+        assert!(matches!(
+            instantiate_physics(
+                &one(r#"{"mode":"static"}"#, 2),
+                &codecs(),
+                PhysicsSceneConfig::default()
+            ),
+            Err(PhysicsSceneError::Scene(_))
+        ));
+    }
+
+    #[test]
+    fn fresh_file_and_reloaded_authored_fixture_replay_without_runtime_ids() {
+        let limits = JsonSceneLimits::default();
+        let document = one(
+            r#"{"mode":"dynamic","position":[0,3],"mass":2,"bare_inertia":1,"collider":{"shape":"circle","radius":0.6}}"#,
+            1,
+        );
+        let registry = codecs();
+        let original = encode_json(&document, limits).unwrap();
+        let mut scene =
+            instantiate_physics(&document, &registry, PhysicsSceneConfig::default()).unwrap();
+        let temp =
+            std::env::temp_dir().join(format!("gamorama-physics-save-{}", std::process::id()));
+        std::fs::create_dir(&temp).unwrap();
+        let path = temp.join("authored.json");
+        fn advance(instance: &mut PhysicsSceneInstance) {
+            for _ in 0..65 {
+                assert!(
+                    instance
+                        .runtime_mut()
+                        .update(Duration::from_millis(17), false, |_| Ok(()))
+                        .unwrap()
+                        .failure
+                        .is_none()
+                );
+            }
+        }
+        advance(&mut scene);
+        write_json_new(&path, &document, limits).unwrap();
+        let mut unrelated = SceneDocument::new();
+        unrelated.create_entity().unwrap();
+        assert!(write_json_new(&path, &unrelated, limits).is_err());
+        let saved = read_json(&path, limits).unwrap();
+        assert_eq!(encode_json(&saved, limits).unwrap(), original);
+        assert_eq!(std::fs::read_dir(&temp).unwrap().count(), 1);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir(&temp).unwrap();
+        let mut replay =
+            instantiate_physics(&saved, &registry, PhysicsSceneConfig::default()).unwrap();
+        advance(&mut replay);
+        for row in document.entities() {
+            let Some(a) = scene.body_for(row.id) else {
+                assert!(replay.body_for(row.id).is_none());
+                continue;
+            };
+            let b = replay.body_for(row.id).unwrap();
+            assert_ne!(a, b);
+            let state = |instance: &PhysicsSceneInstance, id| {
+                let v = instance.runtime().physics().body(id).unwrap();
+                (v.pose, v.velocity)
+            };
+            assert_eq!(state(&scene, a), state(&replay, b));
+            assert_eq!(
+                scene.runtime().presentation(scene.resolve(row.id).unwrap()),
+                replay
+                    .runtime()
+                    .presentation(replay.resolve(row.id).unwrap())
+            );
+        }
+    }
+}

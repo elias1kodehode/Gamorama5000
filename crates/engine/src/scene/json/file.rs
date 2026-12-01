@@ -64,7 +64,25 @@ pub fn write_json(
     document: &JsonSceneDocument,
     limits: JsonSceneLimits,
 ) -> Result<(), JsonSceneError> {
-    let path = path.as_ref();
+    write_file(path.as_ref(), document, limits, TemporaryFile::replace)
+}
+
+/// Publish a checked authored file only at an unused destination. The synced
+/// adjacent temporary file is linked atomically on supporting filesystems.
+pub fn write_json_new(
+    path: impl AsRef<Path>,
+    document: &JsonSceneDocument,
+    limits: JsonSceneLimits,
+) -> Result<(), JsonSceneError> {
+    write_file(path.as_ref(), document, limits, TemporaryFile::publish_new)
+}
+
+fn write_file(
+    path: &Path,
+    document: &JsonSceneDocument,
+    limits: JsonSceneLimits,
+    publish: impl FnOnce(TemporaryFile, &Path) -> Result<(), JsonSceneError>,
+) -> Result<(), JsonSceneError> {
     write::validate(document, limits).map_err(|error| at_path(path, error))?;
     write::emit(io::sink(), document, limits.max_output_bytes)
         .map_err(|error| at_path(path, error))?;
@@ -102,7 +120,7 @@ pub fn write_json(
         .map_err(|source| {
             file_error(JsonFileOperation::Sync, path, Some(&temporary.path), source)
         })?;
-    temporary.replace(path)
+    publish(temporary, path)
 }
 
 fn at_path(path: &Path, source: JsonSceneError) -> JsonSceneError {
@@ -208,6 +226,19 @@ impl TemporaryFile {
         })?;
         self.replaced = true;
         Ok(())
+    }
+
+    fn publish_new(mut self, destination: &Path) -> Result<(), JsonSceneError> {
+        drop(self.file.take());
+        fs::hard_link(&self.path, destination).map_err(|source| {
+            file_error(
+                JsonFileOperation::PublishNew,
+                destination,
+                Some(&self.path),
+                source,
+            )
+        })
+        // Drop removes the temporary directory entry on success or failure.
     }
 }
 

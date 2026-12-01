@@ -65,6 +65,7 @@ pub enum JsonFileOperation {
     Flush,
     Sync,
     Replace,
+    PublishNew,
 }
 
 /// A failure while reading or writing an authored JSON scene.

@@ -673,6 +673,15 @@ acceptance are still pending. The raw evidence is under
 
 ## Future integration
 
+009B.3B.1 adds `instantiate_physics` as an optional consumer of the
+generic staging pass. It transfers the staging world and authored
+bindings to a scene instance with one `PhysicsRuntime2d`. Physics
+descriptions decode through a reserved engine codec and are consumed
+while building physical objects on the existing entities. The ECS
+reference resolver, authored document, and generic instance API remain
+available. New authored saves can use the no-overwrite `write_json_new`
+operation. [Authored physics scenes](PHYSICS_SCENES.md)
+
 Stable asset keys are application-defined strings resolved through
 a catalog, even if the first catalog is just a sandbox lookup table.
 Project-relative paths can be an application policy later. Resolving

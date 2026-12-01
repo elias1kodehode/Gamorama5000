@@ -600,8 +600,11 @@ order is explicit irrespective of the broad phase used.
 explicit ECS association and completed-pose publication. The native
 sandbox passes elapsed durations from the existing application loop
 and draws the derived ECS state through the current camera. The scene
-and event discussions below concern later integration.
+instantiation path now hands its staged ECS world and persistent binding
+table to the runtime for physical construction in 009B.3B.1. The event
+and query discussions below concern later integration.
 [Production runtime integration](PHYSICS_INTEGRATION.md)
+[Authored physics scenes](PHYSICS_SCENES.md)
 
 An application codec can decode stable namespaced versioned
 descriptions for body type, initial pose and velocities, mass and
@@ -916,6 +919,7 @@ review these decisions before the relevant follow-up proceeds.
 | 009B.2A — collision detection | Implemented production geometry, the approved dynamic tree, canonical and bounded candidates, and borrowed contacts. Verified against the historical geometry and an exhaustive pair oracle. [Contract and baseline](PHYSICS_COLLISION.md) | Time advancement, solver, contact persistence and events. |
 | 009B.2B — contact stepping | Implemented and verified fixed stepping, canonical response and rollback. The floor and 2/5/10 stacks met their research thresholds. The mixed holdout remains active, and tall stacks and high mass ratios have known limits. | CCD, caching beyond validated scope, sleeping and joints. |
 | 009B.3A — runtime integration | Optional ECS owner, bounded integer scheduling, latest-pose publication and a native physics sandbox. | Authored physics, collision events, spatial queries and interpolation. |
+| 009B.3B.1 — authored physics | Stage physical bodies on existing authored scene entities, preserve persistent references, and expose checked live edits. | Collision and sensor events, spatial queries and interpolation. |
 | 009C.1 — demonstrations and baselines | Add a selectable demo for falling, bouncing, stacked, game-driven and trigger scenarios. Verify with native and headless tests, preserving old modes. Publish controlled CPU baselines with synchronized fixture descriptions. | New collision algorithms, 3D and unexplained tuning. |
 | Later scoped extensions | Propose CCD with measured tunneling fixtures, sleeping/waking with island and reactivation tests, then joints with constraint residuals. Order and public APIs require separate review. | Unapproved production changes. |
 

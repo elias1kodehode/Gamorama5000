@@ -1,0 +1,77 @@
+{
+  "format_version": 1,
+  "last_entity_id": 30,
+  "entities": [
+    {"id": 1, "components": [
+      {"key": "gamorama5000.physics_body2d", "version": 1, "data": {"mode": "static", "position": [0, -5.25], "collider": {"shape": "box", "half_extents": [10.5, 0.35]}}},
+      {"key": "sandbox.physics_appearance", "version": 1, "data": {"color": "neutral", "marker": false}}
+    ]},
+    {"id": 2, "components": [
+      {"key": "gamorama5000.physics_body2d", "version": 1, "data": {"mode": "static", "position": [-10.5, 0], "collider": {"shape": "box", "half_extents": [0.25, 5.1]}}},
+      {"key": "sandbox.physics_appearance", "version": 1, "data": {"color": "neutral", "marker": false}}
+    ]},
+    {"id": 3, "components": [
+      {"key": "gamorama5000.physics_body2d", "version": 1, "data": {"mode": "static", "position": [10.5, 0], "collider": {"shape": "box", "half_extents": [0.25, 5.1]}}},
+      {"key": "sandbox.physics_appearance", "version": 1, "data": {"color": "neutral", "marker": false}}
+    ]},
+    {"id": 4, "components": [
+      {"key": "gamorama5000.physics_body2d", "version": 1, "data": {"mode": "kinematic", "position": [-8, -2.2], "linear_velocity": [2, 0], "collider": {"shape": "box", "half_extents": [1.5, 0.22]}}},
+      {"key": "sandbox.physics_appearance", "version": 1, "data": {"color": "blue", "marker": false}}
+    ]},
+    {"id": 5, "components": [
+      {"key": "gamorama5000.physics_body2d", "version": 1, "data": {"mode": "dynamic", "position": [-7.5, 4.4], "mass": 1, "bare_inertia": 1, "linear_velocity": [0.4, 0], "angular_velocity": 1.3, "collider": {"shape": "circle", "radius": 0.56, "restitution": 0.8}}},
+      {"key": "sandbox.physics_appearance", "version": 1, "data": {"color": "gold", "marker": true}}
+    ]},
+    {"id": 6, "components": [
+      {"key": "gamorama5000.physics_body2d", "version": 1, "data": {"mode": "dynamic", "position": [-4.5, 2], "mass": 1, "bare_inertia": 1, "angular_velocity": 1.3, "collider": {"shape": "circle", "radius": 0.82, "restitution": 0.58}}},
+      {"key": "sandbox.physics_appearance", "version": 1, "data": {"color": "blue", "marker": true}}
+    ]},
+    {"id": 7, "components": [
+      {"key": "gamorama5000.physics_body2d", "version": 1, "data": {"mode": "dynamic", "position": [-1.3, 5.5], "mass": 1, "bare_inertia": 1, "linear_velocity": [-1.5, 0], "angular_velocity": 1.3, "collider": {"shape": "circle", "radius": 0.67, "restitution": 0.28}}},
+      {"key": "sandbox.physics_appearance", "version": 1, "data": {"color": "gold", "marker": true}}
+    ]},
+    {"id": 8, "components": [
+      {"key": "gamorama5000.physics_body2d", "version": 1, "data": {"mode": "dynamic", "position": [2.3, 0.7], "mass": 1, "bare_inertia": 1, "linear_velocity": [0.6, 0], "angular_velocity": 1.3, "collider": {"shape": "circle", "radius": 0.42, "restitution": 0.72}}},
+      {"key": "sandbox.physics_appearance", "version": 1, "data": {"color": "blue", "marker": true}}
+    ]},
+    {"id": 9, "components": [
+      {"key": "gamorama5000.physics_body2d", "version": 1, "data": {"mode": "dynamic", "position": [0, 3.7], "angle": 0.32, "mass": 1, "bare_inertia": 1, "linear_velocity": [1.5, 0], "angular_velocity": -0.8, "collider": {"shape": "box", "half_extents": [0.63, 0.39], "friction": 0.2}}},
+      {"key": "sandbox.physics_appearance", "version": 1, "data": {"color": "gold", "marker": true}}
+    ]},
+    {"id": 10, "components": [
+      {"key": "gamorama5000.physics_body2d", "version": 1, "data": {"mode": "dynamic", "position": [3, 4.9], "angle": -0.28, "mass": 1, "bare_inertia": 1, "linear_velocity": [-0.7, 0], "angular_velocity": -0.8, "collider": {"shape": "box", "half_extents": [0.63, 0.39], "friction": 0.85}}},
+      {"key": "sandbox.physics_appearance", "version": 1, "data": {"color": "neutral", "marker": true}}
+    ]},
+    {"id": 11, "components": [
+      {"key": "gamorama5000.physics_body2d", "version": 1, "data": {"mode": "dynamic", "position": [6, -4.401], "mass": 1, "bare_inertia": 1, "collider": {"shape": "box", "half_extents": [0.5, 0.5]}}},
+      {"key": "sandbox.physics_appearance", "version": 1, "data": {"color": "blue", "marker": true}}
+    ]},
+    {"id": 12, "components": [
+      {"key": "gamorama5000.physics_body2d", "version": 1, "data": {"mode": "dynamic", "position": [6, -3.402], "mass": 1, "bare_inertia": 1, "collider": {"shape": "box", "half_extents": [0.5, 0.5]}}},
+      {"key": "sandbox.physics_appearance", "version": 1, "data": {"color": "blue", "marker": true}}
+    ]},
+    {"id": 13, "components": [
+      {"key": "gamorama5000.physics_body2d", "version": 1, "data": {"mode": "dynamic", "position": [6, -2.403], "mass": 1, "bare_inertia": 1, "collider": {"shape": "box", "half_extents": [0.5, 0.5]}}},
+      {"key": "sandbox.physics_appearance", "version": 1, "data": {"color": "blue", "marker": true}}
+    ]},
+    {"id": 14, "components": [
+      {"key": "gamorama5000.physics_body2d", "version": 1, "data": {"mode": "dynamic", "position": [6, -1.404], "mass": 1, "bare_inertia": 1, "collider": {"shape": "box", "half_extents": [0.5, 0.5]}}},
+      {"key": "sandbox.physics_appearance", "version": 1, "data": {"color": "blue", "marker": true}}
+    ]},
+    {"id": 15, "components": [
+      {"key": "gamorama5000.physics_body2d", "version": 1, "data": {"mode": "dynamic", "position": [6, -0.405], "mass": 1, "bare_inertia": 1, "collider": {"shape": "box", "half_extents": [0.5, 0.5]}}},
+      {"key": "sandbox.physics_appearance", "version": 1, "data": {"color": "blue", "marker": true}}
+    ]},
+    {"id": 20, "components": [
+      {"key": "gamorama5000.physics_body2d", "version": 1, "data": {"mode": "static", "position": [-4.4, -0.7], "collider": {"shape": "box", "half_extents": [1.9, 0.4], "sensor": true}}},
+      {"key": "sandbox.physics_appearance", "version": 1, "data": {"color": "gold", "marker": false}}
+    ]},
+    {"id": 23, "components": [
+      {"key": "gamorama5000.physics_body2d", "version": 1, "data": {"mode": "kinematic", "position": [0, 0]}},
+      {"key": "sandbox.physics_appearance", "version": 1, "data": {"color": "neutral", "marker": false}}
+    ]},
+    {"id": 30, "components": [
+      {"key": "sandbox.physics_driver", "version": 1, "data": {"target": 4, "speed": 2, "half_period_ticks": 150}}
+    ]}
+  ]
+}

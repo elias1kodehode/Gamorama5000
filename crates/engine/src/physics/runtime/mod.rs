@@ -12,8 +12,8 @@ use crate::ecs::{
 };
 
 use super::{
-    BodyDesc2d, BodyId, BodyState2d, ColliderDesc2d, ColliderId, Force2d, PhysicsError,
-    PhysicsWorld2d, Pose2d, StepConfig2d, StepReport, Velocity2d,
+    BodyDesc2d, BodyId, BodyState2d, ColliderDesc2d, ColliderId, Force2d, MassProperties2d,
+    PhysicsError, PhysicsWorld2d, Pose2d, StepConfig2d, StepReport, Velocity2d,
 };
 
 mod schedule;
@@ -233,10 +233,23 @@ impl PhysicsRuntime2d {
         scale: PresentationScale2d,
         catch_up: u8,
     ) -> Result<Self, RuntimeError> {
+        Self::with_ecs(
+            World::try_new().map_err(RuntimeError::World)?,
+            config,
+            scale,
+            catch_up,
+        )
+    }
+
+    pub(crate) fn with_ecs(
+        mut ecs: World,
+        config: StepConfig2d,
+        scale: PresentationScale2d,
+        catch_up: u8,
+    ) -> Result<Self, RuntimeError> {
         let scheduler = FixedStepScheduler::new(config.frequency_hz, catch_up)
             .map_err(RuntimeError::Schedule)?;
         let physics = PhysicsWorld2d::with_step_config(config).map_err(RuntimeError::Physics)?;
-        let mut ecs = World::try_new().map_err(RuntimeError::World)?;
         ecs.register::<PhysicsPresentation2d>()
             .map_err(RuntimeError::Component)?;
         Ok(Self {
@@ -332,6 +345,25 @@ impl PhysicsRuntime2d {
         desc: ColliderDesc2d,
     ) -> Result<ColliderId, PhysicsError> {
         self.physics.attach_collider(body, desc)
+    }
+
+    /// Detach the collider while preserving its body and ownership binding.
+    pub fn detach_collider(&mut self, collider: ColliderId) -> Result<(), PhysicsError> {
+        self.physics.destroy_collider(collider)
+    }
+
+    /// Update dynamic mass and bare inertia through the authoritative world.
+    pub fn set_mass(&mut self, body: BodyId, mass: MassProperties2d) -> Result<(), PhysicsError> {
+        self.physics.set_mass(body, mass)
+    }
+
+    /// Replace validated shape, material, sensor and filter properties together.
+    pub fn edit_collider(
+        &mut self,
+        collider: ColliderId,
+        desc: ColliderDesc2d,
+    ) -> Result<(), PhysicsError> {
+        self.physics.edit_collider(collider, desc)
     }
 
     /// Explicit physics edit. The next update republishes the pose even if no tick runs.

@@ -27,6 +27,10 @@ impl fmt::Debug for SceneInstance {
 }
 
 impl SceneInstance {
+    pub(super) fn into_parts(self) -> (World, Vec<(SceneEntityId, Entity)>) {
+        (self.world, self.bindings)
+    }
+
     /// Borrow the runtime world.
     pub fn world(&self) -> &World {
         &self.world
@@ -58,7 +62,10 @@ impl SceneInstance {
     }
 }
 
-fn find_binding(bindings: &[(SceneEntityId, Entity)], id: SceneEntityId) -> Option<Entity> {
+pub(super) fn find_binding(
+    bindings: &[(SceneEntityId, Entity)],
+    id: SceneEntityId,
+) -> Option<Entity> {
     bindings
         .binary_search_by_key(&id, |&(authored, _)| authored)
         .ok()

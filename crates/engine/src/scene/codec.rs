@@ -115,10 +115,30 @@ impl<P> SceneCodecs<P> {
         decode: impl Fn(&P, &EntityResolver<'_>) -> Result<T, DecodeError> + 'static,
         additional: usize,
     ) -> Result<(), CodecRegistrationError> {
+        self.register_schema(key, version, decode, additional, false)
+    }
+
+    pub(super) fn register_engine<T: Component>(
+        &mut self,
+        key: ComponentKey,
+        version: u32,
+        decode: impl Fn(&P, &EntityResolver<'_>) -> Result<T, DecodeError> + 'static,
+    ) -> Result<(), CodecRegistrationError> {
+        self.register_schema(key, version, decode, 1, true)
+    }
+
+    fn register_schema<T: Component>(
+        &mut self,
+        key: ComponentKey,
+        version: u32,
+        decode: impl Fn(&P, &EntityResolver<'_>) -> Result<T, DecodeError> + 'static,
+        additional: usize,
+        engine: bool,
+    ) -> Result<(), CodecRegistrationError> {
         let Some(version) = NonZeroU32::new(version) else {
             return Err(CodecRegistrationError::InvalidVersion { key });
         };
-        if key.as_str().split('.').next() == Some(ComponentKey::ENGINE_NAMESPACE) {
+        if !engine && key.as_str().split('.').next() == Some(ComponentKey::ENGINE_NAMESPACE) {
             return Err(CodecRegistrationError::ReservedNamespace { key });
         }
         let index = match self.codec_index(&key) {
