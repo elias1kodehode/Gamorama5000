@@ -94,9 +94,6 @@ current-pose spatial queries and a separate interaction view. 009C adds
 the interactive laboratory, validated tools, deterministic stress
 presets and a short native CPU baseline. The initial 2D physics scope is
 implemented and validated, ready for external closure review.
-Before UltraMegaPang, define independently configurable developer
-policies for viewports, rendering resolution and UI scaling.
-Milestones 10 through 13 describe planned work.
 [Proposed physics architecture](PHYSICS_ARCHITECTURE.md) ·
 [Collision geometry research](PHYSICS_GEOMETRY.md) ·
 [Broad-phase research protocol](PHYSICS_BROADPHASE_PROTOCOL.md) ·
@@ -111,6 +108,33 @@ Milestones 10 through 13 describe planned work.
 [Authored physics scenes](PHYSICS_SCENES.md) ·
 [Events and spatial queries](PHYSICS_INTERACTION.md) ·
 [Interactive laboratory](PHYSICS_LAB.md)
+
+## Planned milestone 10 assignments
+
+010A.0 records the architecture and feasibility recommendation for review.
+Keep the proposed sequence. Textures establish the asset rules without
+requiring audio output. Audio playback proves one voice lifecycle before
+adding game routing and demonstrations. Each dependency gate requires
+owner approval and a scoped resolution audit.
+
+| Assignment | Objective and required functionality | Prerequisites | Correctness and verification | Deferred |
+| --- | --- | --- | --- | --- |
+| 010B.1 | Asset root and validated logical paths. Load static PNG textures, cache them by file and filtering policy, and preserve generated RGBA8 through the existing upload API. | Approve asset contract and optional PNG dependency. | Headless path, bounds, malformed-input and cache/publication tests. Windows upload, sharing, sprite/atlas visuals and startup cleanup. | Dynamic GPU unloading, arbitrary image formats, async loading and hot reload. |
+| 010B.2 | Audio foundation with checked PCM and bounded WAV/Vorbis decoding. Add shared static assets, play/stop/pause/gain, looping, voice capacity and disabled audio. | 010B.1 root policy and separately approved Kira/CPAL and Symphonia graph, including MPL review. | Mock checks for mixing and lifetime, corrupt input, saturation and cleanup. Native startup, effects, generated PCM, overlap and close. Measure decode/admission without claiming audible success. | General streaming, automatic recovery, custom real-time sources, generalized mixing graph. |
+| 010B.3 | Integrate a bounded decoded music loop, master/music/SFX controls and 2D panning. Connect selected gameplay events through application glue. | 010B.2 verified voice and decoded-memory contracts. | Headless group and positional mapping, event deduplication across ticks, failure and lifetime tests. Windows channel and loop listening, contact/use-trigger smoke and a bounded load observation. | Streaming unless the soundtrack demonstrably exceeds the budget, general 3D audio, impact synthesis and automatic ECS emitters. |
+| 010C | Add a selectable laboratory using the production asset and audio APIs. Exercise file/PCM reuse, overlap, group controls, panning, capacity, disabled output and shutdown. | 010B.3 production integration. | Preserve earlier modes. Verify lab controls, Windows output and owner listening. Collect a few CPU/buffer-budget observations and document caveats. | Visual sound editor, extensive tuning, custom mixer and large benchmark campaign. |
+
+[Asset architecture proposal](ASSET_ARCHITECTURE.md) ?
+[Audio architecture proposal](AUDIO_ARCHITECTURE.md)
+
+## Planned rendering follow-up before UltraMegaPang
+
+Define independently configurable developer viewport policy, internal
+render resolution and UI scaling. Treat aspect-ratio/letterbox policy,
+screen-to-world coordinate conversion and DPI behavior as explicit
+parts of the mapping. Render interpolation needs a separate timing
+decision. Milestone 10 does not implement this rendering work. The
+visual editor and 3D engine remain later milestones.
 
 [Windows smoke check](../README.md#manual-windows-smoke-check)
 

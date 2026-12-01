@@ -409,6 +409,16 @@ geometry. [Interactive laboratory](PHYSICS_LAB.md)
 
 ## Future proposals
 
+010A.0 proposes synchronous, bounded asset loading into type-specific
+stores. Preserve the renderer's existing texture owner and keep file
+keys separate from runtime handles. Use bounded immutable PCM assets
+and independently controlled voices, with explicit disabled-audio
+operation. Kira with CPAL is recommended for a Windows feasibility check.
+PNG and Symphonia are proposed for bounded file loading. The architecture,
+version pins, feature graphs, licensing and implementation constraints
+await external review and project-owner approval.
+[Asset proposal](ASSET_ARCHITECTURE.md) ? [Audio proposal](AUDIO_ARCHITECTURE.md)
+
 Render interpolation requires a separate decision. Viewport policy,
 render resolution and UI scaling are separate future developer controls.
 

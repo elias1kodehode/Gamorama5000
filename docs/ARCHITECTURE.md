@@ -381,6 +381,17 @@ live state, keeps the accepted authored document for reset and save,
 and retains its camera and texture resources across reconstruction.
 [Scene architecture](SCENE_ARCHITECTURE.md)
 
+## Asset and audio proposals
+
+010A.0 proposes a shared asset-root and load policy with type-specific
+resource ownership. The current renderer remains the only GPU texture
+owner. The proposed sound store would share immutable decoded frames
+with separate playback instances. Device callbacks and backend mixing
+would run independently of game updates. Authored scene references would
+continue to resolve during application-controlled staging.
+[Asset architecture](ASSET_ARCHITECTURE.md) ?
+[Audio architecture and feasibility](AUDIO_ARCHITECTURE.md)
+
 ## Planned systems
 
 The project plans to build its own rendering engine, entity component system,
