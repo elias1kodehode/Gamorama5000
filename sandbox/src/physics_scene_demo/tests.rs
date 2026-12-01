@@ -29,13 +29,63 @@ fn fixture(test: &str) -> (PathBuf, Demo) {
 }
 
 #[test]
+fn interaction_reset_drops_highlights_and_batches_with_old_authored_identities() {
+    let (path, mut demo) = fixture("interaction-reset");
+    demo.interaction = Some(Interaction::default());
+    demo.restart_interaction();
+    let scene = &demo.accepted.active.scene;
+    let ball = scene.body_for(id(6)).unwrap();
+    for _ in 0..45 {
+        demo.accepted
+            .active
+            .advance(Duration::from_millis(17), false, demo.interaction.as_mut())
+            .unwrap();
+    }
+    let runtime = demo.accepted.active.scene.runtime_mut();
+    assert!(
+        demo.interaction
+            .as_ref()
+            .unwrap()
+            .highlighted(ball, runtime.physics().completed_ticks())
+    );
+    runtime.set_paused(true);
+    demo.reset().unwrap();
+    let runtime = demo.accepted.active.scene.runtime();
+    assert!(runtime.is_paused());
+    assert_eq!(runtime.physics().completed_ticks(), 0);
+    assert_eq!(runtime.contact_batches().count(), 0);
+    assert!(!demo.interaction.as_ref().unwrap().highlighted(ball, 0));
+    assert!(matches!(
+        runtime.physics().body(ball),
+        Err(PhysicsError::ForeignWorld)
+    ));
+    demo.accepted
+        .active
+        .advance(Duration::ZERO, true, demo.interaction.as_mut())
+        .unwrap();
+    assert_eq!(
+        demo.accepted
+            .active
+            .scene
+            .runtime()
+            .contact_batches()
+            .next()
+            .unwrap()
+            .tick,
+        1
+    );
+    fs::remove_file(&demo.paths.source).unwrap();
+    fs::remove_dir(&path).unwrap();
+}
+
+#[test]
 fn staged_reload_retains_live_document_on_both_early_and_late_failures() {
     let (path, mut demo) = fixture("reload");
     let old = demo.accepted.active.scene.body_for(id(5)).unwrap();
     let old_entity = demo.accepted.active.scene.resolve(id(5)).unwrap();
     demo.accepted
         .active
-        .advance(Duration::from_millis(50), false)
+        .advance(Duration::from_millis(50), false, None)
         .unwrap();
     demo.accepted.active.scene.runtime_mut().set_paused(true);
     let world = demo.accepted.active.scene.runtime().physics();
@@ -111,8 +161,8 @@ fn real_fixture_replay_crosses_sensor_and_tracks_kinematic_motion() {
     let ball = a.scene.body_for(id(6)).unwrap();
     for i in 0..190 {
         let elapsed = Duration::from_millis(if i % 2 == 0 { 11 } else { 23 });
-        a.advance(elapsed, false).unwrap();
-        b.advance(elapsed, false).unwrap();
+        a.advance(elapsed, false, None).unwrap();
+        b.advance(elapsed, false, None).unwrap();
         let state = a.scene.runtime().physics().body(ball).unwrap();
         minimum_y = minimum_y.min(state.pose.position[1]);
         for row in document.entities() {

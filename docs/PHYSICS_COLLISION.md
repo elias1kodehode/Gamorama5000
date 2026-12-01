@@ -73,6 +73,10 @@ API remains independent of the simulation clock and warm-start cache.
 
 ## Production API and implementation
 
+009B.3B.2 queries the existing tree and refreshes stale proxy geometry
+without enumerating pairs. Diagnostic collision passes still return
+manifolds and leave the event history alone. [Events and spatial queries](PHYSICS_INTERACTION.md)
+
 `PhysicsWorld2d::detect_collisions` returns a `CollisionDetection`
 with sorted candidate pairs, sorted physical and sensor manifolds,
 and work and storage counts. `points()` borrows the one or two points

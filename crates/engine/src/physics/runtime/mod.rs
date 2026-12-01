@@ -164,6 +164,8 @@ pub struct UpdateReport {
     pub failure: Option<TickFailure>,
     pub reconciled_bindings: usize,
     pub published_poses: usize,
+    /// Newly delivered batches, including empty batches for tracked ticks.
+    pub event_batches: u8,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -173,6 +175,8 @@ pub struct UpdateTimings {
     pub schedule_and_ticks: Duration,
     pub inputs: Duration,
     pub physics: Duration,
+    pub event_preparation: Duration,
+    pub event_publication: Duration,
     pub publication: Duration,
     pub total: Duration,
 }
@@ -273,6 +277,34 @@ impl PhysicsRuntime2d {
     }
     pub fn physics(&self) -> &PhysicsWorld2d {
         &self.physics
+    }
+
+    pub fn set_contact_tracking(&mut self, enabled: bool) {
+        self.physics.set_contact_tracking(enabled);
+    }
+
+    /// Last update with a successful tracked tick, in chronological order.
+    /// Check the latest report's `event_batches` before applying consequences.
+    pub fn contact_batches(&self) -> impl Iterator<Item = super::events::ContactBatch<'_>> {
+        self.physics.contact_batches()
+    }
+
+    /// Query the authoritative physics world after any explicit ECS reconciliation.
+    pub fn query(
+        &mut self,
+        query: super::query::SpatialQuery,
+        filter: super::query::QueryFilter,
+    ) -> Result<super::query::QueryResult<'_>, PhysicsError> {
+        self.physics.query(query, filter)
+    }
+
+    #[cfg(feature = "profiling")]
+    pub fn query_profiled(
+        &mut self,
+        query: super::query::SpatialQuery,
+        filter: super::query::QueryFilter,
+    ) -> Result<(super::query::QueryResult<'_>, super::query::QueryTimings), PhysicsError> {
+        self.physics.query_profiled(query, filter)
     }
     pub fn scale(&self) -> PresentationScale2d {
         self.scale
@@ -549,9 +581,12 @@ impl PhysicsRuntime2d {
                 timings.inputs += measured(stage);
                 inputs.map_err(TickFailure::Input)?;
                 let stage = profile.then(Instant::now);
-                let step = self.physics.step();
+                let step = self.physics.step_for_update(last_step.is_some(), profile);
                 timings.physics += measured(stage);
-                last_step = Some(step.map_err(TickFailure::Step)?);
+                let (step, step_times) = step.map_err(TickFailure::Step)?;
+                timings.event_preparation += step_times.event_preparation;
+                timings.event_publication += step_times.event_publication;
+                last_step = Some(step);
                 Ok(())
             })
             .map_err(RuntimeError::Schedule)?;
@@ -578,6 +613,11 @@ impl PhysicsRuntime2d {
                 failure,
                 reconciled_bindings,
                 published_poses: self.bindings.len(),
+                event_batches: if self.physics.contact_history.is_some() {
+                    schedule.completed
+                } else {
+                    0
+                },
             },
             timings,
         ))

@@ -26,11 +26,17 @@ fn main() -> ExitCode {
     match mode {
         None if first.is_none() => {}
         Some(
-            "--primitives" | "--sprites" | "--ecs" | "--scene" | "--physics" | "--physics-scene",
+            "--primitives"
+            | "--sprites"
+            | "--ecs"
+            | "--scene"
+            | "--physics"
+            | "--physics-scene"
+            | "--physics-interaction",
         ) => {}
         Some("-h" | "--help") => {
             println!(
-                "Run the world camera demo, --sprites for textured drawing, --primitives for the original scene, --ecs for particles, --scene [--scene-file PATH] for the authored arena, --physics for rigid bodies, or --physics-scene [--scene-file PATH] [--save-file PATH] for authored rigid bodies."
+                "Run the world camera demo, --sprites for textured drawing, --primitives for the original scene, --ecs for particles, --scene [--scene-file PATH] for the authored arena, --physics for rigid bodies, or --physics-scene [--scene-file PATH] [--save-file PATH] for authored rigid bodies. --physics-interaction adds event and mouse query overlays to the authored scene."
             );
             return ExitCode::SUCCESS;
         }
@@ -51,7 +57,13 @@ fn main() -> ExitCode {
         Some("--scene") => return scene_demo::run(config, arguments),
         Some("--ecs") => return ecs_demo::run(config),
         Some("--physics") => return physics_demo::run(config),
-        Some("--physics-scene") => return physics_scene_demo::run(config, arguments),
+        Some("--physics-scene" | "--physics-interaction") => {
+            return physics_scene_demo::run(
+                config,
+                arguments,
+                mode == Some("--physics-interaction"),
+            );
+        }
         Some("--sprites") => return exit_with(sprites::run(config)),
         None => return exit_with(world::run(config)),
         _ => {}

@@ -243,7 +243,7 @@ fn limits_after_force_and_failures_in_position_clear_cache_and_restore_world() {
     ] {
         let tick = world.completed_ticks();
         assert!(
-            matches!(world.step_internal(false,b),Err(PhysicsError::SimulationLimit(s)) if s==reason)
+            matches!(world.step_internal(false,b,false,false),Err(PhysicsError::SimulationLimit(s)) if s==reason)
         );
         assert_eq!(world.completed_ticks(), tick);
         assert_eq!(world.bodies().collect::<Vec<_>>(), stable);

@@ -13,6 +13,11 @@ catch-up and explicitly reported whole ticks discarded. Requests for
 one world step are separate from that scheduling policy.
 [Runtime integration](PHYSICS_INTEGRATION.md)
 
+Opt-in event observation uses the solver-input manifolds within the same
+rollback boundary. It retains committed history independently of the
+collision index and impulse cache. Spatial queries use the current
+authoritative poses. [Events and spatial queries](PHYSICS_INTERACTION.md)
+
 Defaults are 60 Hz, gravity [0, −9.81] m/s², eight velocity sweeps,
 three position sweeps and warm starting. Admission permits an integer
 rate from 30 to 240 Hz, velocity sweeps 1–16, position sweeps 0–3 and

@@ -140,6 +140,8 @@ pub struct StepTimings {
     pub position: Duration,
     pub cache_refresh: Duration,
     pub publication: Duration,
+    pub event_preparation: Duration,
+    pub event_publication: Duration,
     pub total: Duration,
 }
 
@@ -170,24 +172,34 @@ impl PhysicsWorld2d {
     /// Advance one fixed interval. A failed step preserves the previous state
     /// and tick, and may discard derived collision and warm-start history.
     pub fn step(&mut self) -> Result<StepReport, PhysicsError> {
-        self.step_internal(false, Budget::default())
+        self.step_internal(false, Budget::default(), false, false)
             .map(|(report, _)| report)
     }
 
     /// Advance one fixed interval and record the CPU timings of its stages.
     #[cfg(feature = "profiling")]
     pub fn step_profiled(&mut self) -> Result<(StepReport, StepTimings), PhysicsError> {
-        self.step_internal(true, Budget::default())
+        self.step_internal(true, Budget::default(), false, true)
+    }
+
+    pub(super) fn step_for_update(
+        &mut self,
+        append: bool,
+        profile_events: bool,
+    ) -> Result<(StepReport, StepTimings), PhysicsError> {
+        self.step_internal(false, Budget::default(), append, profile_events)
     }
 
     fn step_internal(
         &mut self,
         profile: bool,
         budget: Budget,
+        append_events: bool,
+        profile_events: bool,
     ) -> Result<(StepReport, StepTimings), PhysicsError> {
         let start = profile.then(Instant::now);
         let mut simulation = std::mem::take(&mut self.simulation);
-        let result = simulation.advance(self, profile, budget);
+        let result = simulation.advance(self, profile, budget, append_events, profile_events);
         self.simulation = simulation;
         result.map(|(report, mut timings)| {
             timings.total = elapsed(start);
@@ -210,6 +222,8 @@ impl Simulation {
         world: &mut PhysicsWorld2d,
         profile: bool,
         budget: Budget,
+        append_events: bool,
+        profile_events: bool,
     ) -> Result<(StepReport, StepTimings), PhysicsError> {
         let mut timings = StepTimings::default();
         let t = profile.then(Instant::now);
@@ -238,12 +252,35 @@ impl Simulation {
             interval_seconds: self.config.interval_seconds(),
             ..StepReport::default()
         };
-        if let Err(error) = self.run(world, &mut report, &mut timings, profile, budget) {
+        let result = self
+            .run(world, &mut report, &mut timings, profile, budget)
+            .and_then(|()| {
+                if let Some(history) = &mut world.contact_history {
+                    let t = profile_events.then(Instant::now);
+                    history.prepare(
+                        world.detection.contacts(),
+                        |id| {
+                            let collider = world.colliders.get(world.colliders.index(id.local)?);
+                            Ok(super::BodyId {
+                                token: id.token,
+                                local: collider.body,
+                            })
+                        },
+                        append_events,
+                    )?;
+                    timings.event_preparation = elapsed(t);
+                }
+                Ok(())
+            });
+        if let Err(error) = result {
             for (body, &(pose, velocity)) in world.bodies.values_mut().zip(&self.backup) {
                 body.pose = pose;
                 body.velocity = velocity;
             }
             world.detection = super::collision::Detection::default();
+            if let Some(history) = &mut world.contact_history {
+                history.discard_staging();
+            }
             self.cache.clear();
             self.constraints.groups.clear();
             self.constraints.rows.clear();
@@ -251,6 +288,7 @@ impl Simulation {
         }
         let t = profile.then(Instant::now);
         world.detection.discard_output();
+        world.detection.invalidate_spatial();
         report.storage.rollback_live = self.backup.len() * size_of::<(Pose2d, Velocity2d)>();
         report.storage.rollback_reserved =
             self.backup.capacity() * size_of::<(Pose2d, Velocity2d)>();
@@ -265,6 +303,11 @@ impl Simulation {
             || report.storage.cache_reserved > cache_before;
         self.tick = tick;
         timings.publication += elapsed(t);
+        if let Some(history) = &mut world.contact_history {
+            let t = profile_events.then(Instant::now);
+            history.commit(tick, append_events);
+            timings.event_publication = elapsed(t);
+        }
         Ok((report, timings))
     }
 

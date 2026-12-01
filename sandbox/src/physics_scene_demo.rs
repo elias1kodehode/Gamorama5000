@@ -19,10 +19,12 @@ use gamorama5000_engine::scene::physics::{
 use gamorama5000_engine::{Color, Draw2d, InputState, Key, WindowConfig};
 
 mod codecs;
+mod interaction;
 #[cfg(test)]
 mod tests;
 
 use codecs::{Appearance, Driver, codecs};
+use interaction::Interaction;
 
 type DemoResult<T> = Result<T, Box<dyn Error>>;
 
@@ -100,7 +102,12 @@ impl Active {
         Ok(Self { scene, drivers })
     }
 
-    fn advance(&mut self, elapsed: Duration, manual: bool) -> DemoResult<()> {
+    fn advance(
+        &mut self,
+        elapsed: Duration,
+        manual: bool,
+        interaction: Option<&mut Interaction>,
+    ) -> DemoResult<()> {
         let drivers = &self.drivers;
         let report = self.scene.runtime_mut().update(elapsed, manual, |inputs| {
             let tick = inputs.completed_ticks();
@@ -116,6 +123,11 @@ impl Active {
             }
             Ok(())
         })?;
+        if let Some(interaction) = interaction
+            && report.event_batches != 0
+        {
+            interaction.observe(self.scene.runtime());
+        }
         if let Some(failure) = report.failure {
             return Err(failure.into());
         }
@@ -141,6 +153,7 @@ struct Demo {
     accepted: Accepted,
     camera: crate::world::Scene,
     failed: bool,
+    interaction: Option<Interaction>,
 }
 
 impl Demo {
@@ -153,6 +166,7 @@ impl Demo {
             accepted,
             camera: crate::world::Scene::new(),
             failed: false,
+            interaction: None,
         })
     }
 
@@ -169,6 +183,7 @@ impl Demo {
             .set_paused(self.accepted.active.scene.runtime().is_paused());
         self.accepted.active = next;
         self.failed = false;
+        self.restart_interaction();
         Ok(())
     }
 
@@ -180,6 +195,7 @@ impl Demo {
             .set_paused(self.accepted.active.scene.runtime().is_paused());
         self.accepted = next;
         self.failed = false;
+        self.restart_interaction();
         Ok(())
     }
 
@@ -193,6 +209,17 @@ impl Demo {
             JsonSceneLimits::default(),
         )?;
         Ok(())
+    }
+
+    fn restart_interaction(&mut self) {
+        if let Some(interaction) = &mut self.interaction {
+            *interaction = Interaction::default();
+            self.accepted
+                .active
+                .scene
+                .runtime_mut()
+                .set_contact_tracking(true);
+        }
     }
 
     fn frame(&mut self, delta: Duration, input: &InputState, draw: &mut Draw2d) {
@@ -228,7 +255,11 @@ impl Demo {
             let manual =
                 self.accepted.active.scene.runtime().is_paused() && input.is_key_pressed(Key::N);
             let elapsed = if pause { Duration::ZERO } else { delta };
-            if let Err(error) = self.accepted.active.advance(elapsed, manual) {
+            let update = self
+                .accepted
+                .active
+                .advance(elapsed, manual, self.interaction.as_mut());
+            if let Err(error) = update {
                 if !self.failed {
                     eprintln!("Physics scene paused after failure: {error}");
                 }
@@ -246,6 +277,14 @@ impl Demo {
             }
         }
         self.draw(draw);
+        if let Some(interaction) = &self.interaction {
+            interaction.draw_queries(
+                self.accepted.active.scene.runtime_mut(),
+                self.camera.camera(),
+                input,
+                draw,
+            );
+        }
     }
 
     fn draw(&self, draw: &mut Draw2d) {
@@ -268,7 +307,7 @@ impl Demo {
                 .collider(collider)
                 .expect("body owns live collider")
                 .desc;
-            let appearance = runtime
+            let mut appearance = runtime
                 .ecs()
                 .get::<Appearance>(entity)
                 .expect("registered sandbox appearance")
@@ -277,8 +316,31 @@ impl Demo {
                     color: Color::rgba(0.39, 0.46, 0.55, 1.0),
                     marker: false,
                 });
+            let highlighted = self.interaction.as_ref().is_some_and(|effect| {
+                effect.highlighted(body, runtime.physics().completed_ticks())
+            });
+            if highlighted {
+                appearance.color = Color::rgba(1.0, 0.87, 0.45, 1.0);
+                appearance.marker = true;
+            }
             draw.set_transform(pose.transform());
             draw_collider(draw, desc, runtime.scale(), appearance, ink);
+            if highlighted {
+                let scale = runtime.scale();
+                match desc.shape {
+                    Shape2d::Circle { radius } => draw.stroke_circle(
+                        0.0,
+                        0.0,
+                        scale.length(radius) as f32 + 5.0,
+                        2.0,
+                        Color::WHITE,
+                    ),
+                    Shape2d::Box { half_extents } => {
+                        let [w, h] = half_extents.map(|v| scale.length(v) as f32 + 5.0);
+                        draw.stroke_rectangle(-w, -h, 2.0 * w, 2.0 * h, 2.0, Color::WHITE);
+                    }
+                }
+            }
         }
         draw.reset_transform();
         draw.clear_camera();
@@ -334,7 +396,11 @@ fn draw_collider(
     }
 }
 
-pub(super) fn run(mut config: WindowConfig, arguments: impl Iterator<Item = OsString>) -> ExitCode {
+pub(super) fn run(
+    mut config: WindowConfig,
+    arguments: impl Iterator<Item = OsString>,
+    interaction: bool,
+) -> ExitCode {
     let mut demo = match options(arguments).and_then(Demo::open) {
         Ok(demo) => demo,
         Err(error) => {
@@ -342,7 +408,12 @@ pub(super) fn run(mut config: WindowConfig, arguments: impl Iterator<Item = OsSt
             return ExitCode::FAILURE;
         }
     };
-    config.title = "Gamorama5000 Authored Physics".into();
+    config.title = if interaction {
+        demo.interaction=Some(Interaction::default());
+        demo.restart_interaction();
+        println!("Physics interaction | mouse aims the blue ray and moves the overlap ring | gold diamond marks the closest hit");
+        "Gamorama5000 Physics Interaction"
+    } else { "Gamorama5000 Authored Physics" }.into();
     let physics = demo.accepted.active.scene.runtime().physics();
     println!(
         "Physics scene loaded | {} entities | {} bodies | {} colliders | {}",

@@ -376,6 +376,21 @@ path that already exists. Without `--save-file`, the output defaults to
 `target/physics-scene/authored.json`.
 [Schema, API, benchmark, and evidence](docs/PHYSICS_SCENES.md)
 
+## Physics interaction sandbox
+
+```powershell
+cargo run --offline --locked --release -p gamorama5000-sandbox --features profiling -- --physics-interaction
+```
+
+Move the mouse to aim the blue ray and place the overlap ring. A gold
+diamond marks the first intersection. The ring turns gold when the
+point overlaps geometry. The outline-only sensor counts entries and
+exits and briefly adds a second rim to an entering body. The console
+reports the counters. The controls match `--physics-scene`, including
+Space to pause, N to step once and R to reset. Try moving the mouse while
+paused, then pan and zoom with the existing camera keys.
+[Event, query and evidence reference](docs/PHYSICS_INTERACTION.md)
+
 ## Manual Windows smoke check
 
 In `--sprites`, inspect the red, green, blue, and transparent cells.

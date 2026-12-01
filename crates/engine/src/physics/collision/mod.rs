@@ -5,6 +5,7 @@ use super::geometry::{self, Aabb, Feature, Shape};
 use super::storage::LocalId;
 use super::{BodyKind, ColliderId, CollisionFilter2d, PhysicsError, PhysicsWorld2d, Pose2d};
 
+pub mod query;
 #[cfg(test)]
 mod tests;
 mod tree;
@@ -160,6 +161,7 @@ pub(super) struct Detection {
     updates: Vec<Proxy>,
     tree: Tree,
     initialized: bool,
+    spatial_current: bool,
     candidates: Vec<ColliderPair>,
     contacts: Vec<ContactManifold2d>,
 }
@@ -238,6 +240,10 @@ fn elapsed(start: Option<Instant>) -> Duration {
 }
 
 impl Detection {
+    pub(super) fn invalidate_spatial(&mut self) {
+        self.spatial_current = false;
+    }
+
     pub(super) fn contacts(&self) -> &[ContactManifold2d] {
         &self.contacts
     }
@@ -259,18 +265,7 @@ impl Detection {
         let mut timings = CollisionTimings::default();
         let scratch_before = self.scratch_bytes();
         let result = (|| {
-            let t = profile.then(Instant::now);
-            if let Err(error) = self.refresh(world) {
-                *self = Self::default();
-                return Err(error);
-            }
-            timings.geometry_refresh = elapsed(t);
-            let t = profile.then(Instant::now);
-            if let Err(error) = self.maintain(world, &mut stats) {
-                *self = Self::default();
-                return Err(error);
-            }
-            timings.tree_maintenance = elapsed(t);
+            self.synchronize(world, &mut stats, &mut timings, profile)?;
 
             let t = profile.then(Instant::now);
             let traversal = self.tree.traverse(limits, |a, b| {
@@ -331,6 +326,29 @@ impl Detection {
             self.contacts.clear();
         }
         result
+    }
+
+    fn synchronize(
+        &mut self,
+        world: &PhysicsWorld2d,
+        stats: &mut CollisionStats,
+        timings: &mut CollisionTimings,
+        profile: bool,
+    ) -> Result<(), PhysicsError> {
+        let t = profile.then(Instant::now);
+        if let Err(error) = self.refresh(world) {
+            *self = Self::default();
+            return Err(error);
+        }
+        timings.geometry_refresh = elapsed(t);
+        let t = profile.then(Instant::now);
+        if let Err(error) = self.maintain(world, stats) {
+            *self = Self::default();
+            return Err(error);
+        }
+        timings.tree_maintenance = elapsed(t);
+        self.spatial_current = true;
+        Ok(())
     }
 
     fn refresh(&mut self, world: &PhysicsWorld2d) -> Result<(), PhysicsError> {

@@ -45,12 +45,14 @@ use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 mod collision;
+pub mod events;
 mod geometry;
 mod simulation;
 mod storage;
 mod types;
 #[cfg(feature = "profiling")]
 pub use collision::CollisionTimings;
+pub use collision::query;
 pub use collision::{
     ColliderPair, CollisionDetection, CollisionStats, CollisionStorage, ContactKind,
     ContactManifold2d, ContactPoint2d,
@@ -107,6 +109,8 @@ pub enum PhysicsError {
     CollisionGeometry(&'static str),
     CollisionIntegrity(&'static str),
     SimulationLimit(&'static str),
+    EventLimit(&'static str),
+    QueryLimit(&'static str),
     SimulationNumerical(&'static str),
     SimulationTickExhausted,
 }
@@ -131,6 +135,8 @@ impl fmt::Display for PhysicsError {
                 write!(f, "collision index failed validation: {reason}")
             }
             Self::SimulationLimit(resource) => write!(f, "physics step exceeded {resource}"),
+            Self::EventLimit(resource) => write!(f, "contact event tracking exceeded {resource}"),
+            Self::QueryLimit(resource) => write!(f, "spatial query exceeded {resource}"),
             Self::SimulationNumerical(reason) => {
                 write!(f, "physics step failed numerically: {reason}")
             }
@@ -217,6 +223,8 @@ pub struct PhysicsWorld2d {
     colliders: Dense<Collider>,
     detection: collision::Detection,
     simulation: simulation::Simulation,
+    contact_history: Option<events::ContactHistory>,
+    spatial_results: Vec<query::QueryHit>,
 }
 
 impl PhysicsWorld2d {
@@ -235,6 +243,8 @@ impl PhysicsWorld2d {
             colliders: Dense::new(),
             detection: collision::Detection::default(),
             simulation,
+            contact_history: None,
+            spatial_results: Vec::new(),
         })
     }
 
@@ -311,6 +321,7 @@ impl PhysicsWorld2d {
         let owner = self.bodies.get_mut(row);
         owner.collider = Some(local);
         owner.inertia = inertia;
+        self.detection.invalidate_spatial();
         Ok(ColliderId {
             token: self.token,
             local,
@@ -352,6 +363,7 @@ impl PhysicsWorld2d {
             let collider_row = self.colliders.index(local)?;
             debug_assert_eq!(self.colliders.get(collider_row).body, id.local);
             self.colliders.remove(collider_row);
+            self.detection.invalidate_spatial();
         }
         self.bodies.remove(row);
         Ok(())
@@ -366,6 +378,7 @@ impl PhysicsWorld2d {
         owner.collider = None;
         owner.inertia = owner.mass.map_or(0.0, |mass| mass.bare_inertia);
         self.colliders.remove(row);
+        self.detection.invalidate_spatial();
         Ok(())
     }
 
@@ -376,6 +389,9 @@ impl PhysicsWorld2d {
         let body = self.bodies.get_mut(row);
         body.motion_revision = next_revision(body.motion_revision, true)?;
         body.pose = pose;
+        if body.collider.is_some() {
+            self.detection.invalidate_spatial();
+        }
         Ok(())
     }
 
@@ -451,6 +467,7 @@ impl PhysicsWorld2d {
             ..original
         };
         self.bodies.get_mut(owner_row).inertia = inertia;
+        self.detection.invalidate_spatial();
         Ok(())
     }
 

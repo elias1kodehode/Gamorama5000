@@ -14,6 +14,12 @@ Published positions are `[x * scale, -y * scale]` in presentation units and rota
 
 ## Developer workflow
 
+Enable contact tracking only for games that use it. After an update,
+`UpdateReport.event_batches` counts newly committed observations and
+`contact_batches()` yields them in tick order. Current-pose queries are
+available on the runtime without exposing mutable physics ownership.
+[Events and spatial queries](PHYSICS_INTERACTION.md)
+
 For authored objects, use the staged [physics scene instantiator](PHYSICS_SCENES.md).
 It adopts the generic scene's existing ECS world and binds validated
 bodies to its authored entities through this runtime.

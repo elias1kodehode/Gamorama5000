@@ -179,6 +179,49 @@ pub(super) enum Update {
 }
 
 impl Tree {
+    /// Walk one shape through the existing hierarchy with a private DFS stack.
+    pub(super) fn search(
+        &self,
+        limit: usize,
+        intersects: impl Fn(Vec2, Vec2) -> bool,
+        mut leaf: impl FnMut(LocalId) -> Result<(), PhysicsError>,
+    ) -> Result<usize, PhysicsError> {
+        if self.root == NONE {
+            return Ok(0);
+        }
+        let mut stack = [NONE; MAX_HEIGHT as usize + 1];
+        stack[0] = self.root;
+        let mut len = 1;
+        let mut visits = 0;
+        while len != 0 {
+            len -= 1;
+            visits += 1;
+            if visits > limit {
+                return Err(PhysicsError::QueryLimit("tree visits"));
+            }
+            let node = self.node(stack[len]);
+            if !intersects(node.bounds.min, node.bounds.max) {
+                continue;
+            }
+            match node.kind {
+                Kind::Leaf(id) => leaf(id)?,
+                Kind::Branch(children) => {
+                    let slots = stack
+                        .get_mut(len..len + 2)
+                        .ok_or(PhysicsError::QueryLimit("tree stack"))?;
+                    slots.copy_from_slice(&children);
+                    len += 2;
+                }
+                Kind::Free(_) => {
+                    return Err(PhysicsError::CollisionIntegrity(
+                        "query encountered a free tree node",
+                    ));
+                }
+            }
+        }
+        Ok(visits)
+    }
+
     pub(super) fn reserve_bulk(&mut self, count: usize) -> Result<(), PhysicsError> {
         self.reserve_nodes(count * 2 - 1)
     }

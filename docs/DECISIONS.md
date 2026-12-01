@@ -392,10 +392,18 @@ resolution and gameplay identity intact. The retained authored
 document stays separate from live state. A synced, no-overwrite authored
 save is available on filesystems with hard links. [Authored physics scenes](PHYSICS_SCENES.md)
 
+009B.3B.2 stages opt-in contact events from solver-input manifolds and
+commits them with the successful tick. Runtime catch-up retains a batch
+per successful tick. Spatial queries synchronize the same derived
+dynamic tree and test current exact shapes without generating global
+pairs. These choices preserve numerical ownership and keep contact
+observations distinct from current-pose queries.
+[Events and spatial queries](PHYSICS_INTERACTION.md)
+
 ## Future proposals
 
-Collision events, spatial queries and render interpolation require
-separate decisions.
+Render interpolation requires a separate decision. Viewport policy,
+render resolution and UI scaling are separate future developer controls.
 
 Future library selections, simulation timing policies, engine subsystem
 designs, and editor integration remain open. [Provisional roadmap](ROADMAP.md)
