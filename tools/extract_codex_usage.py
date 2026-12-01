@@ -11,9 +11,11 @@ from pathlib import Path
 
 FIELDS = ("input_tokens", "cached_input_tokens", "output_tokens",
           "reasoning_output_tokens", "total_tokens")
+TOKEN_FIELDS = (*FIELDS, "uncached_input_tokens")
 IDENT = r"(?:00[1-9][A-Z]?(?:\.\d+[A-Z]?)*|H\d{3})"
 HEADING = re.compile(r"\bassignment\s+(" + IDENT + r")(?![\w]|\.\d)", re.I)
 RESUME = re.compile(r"^\s*#*\s*(?:resume|continue)\s+(?:the\s+)?(?:current\s+)?assignment\b", re.I)
+CORRECTIONS = re.compile(r"^\s*#*\s*009B\.2B\s+[—–-]\s+Minor external review corrections\b", re.I)
 
 
 def assignment(messages, previous):
@@ -27,7 +29,9 @@ def assignment(messages, previous):
         if re.match(r"^(review|commit|push|create a file called REVIEW)\b", heading, re.I):
             continue
         m = HEADING.search(heading) or re.match(r"(" + IDENT + r")\s+[—–-]\s+Checkpoint", heading, re.I)
-        if m:
+        if CORRECTIONS.match(message):
+            labels.add("009B.2B")
+        elif m:
             labels.add(m[1].upper())
         elif heading.startswith("We are starting a long-term software engineering project called Gamorama5000"):
             labels.add("001")
@@ -117,13 +121,16 @@ def extract(path, workspace, counts):
         counts["turns_" + method] += 1
         if ident:
             previous = ident
-        if (not ident and method != "ambiguous") or ident == "H002":
+        if not ident and method != "ambiguous":
             continue
+        phase = ""
+        if ident == "009B.2B":
+            phase = "corrections" if any(CORRECTIONS.match(m) for m in row["messages"]) else "implementation"
         start,end,last = (clock(row.get(k)) for k in ("start","end","last"))
         elapsed = round((end-start).total_seconds()*1000) if start and end and end >= start else None
         recorded = row.get("recorded_ms")
         usage = tuple(map(sum, zip(*row["deltas"]))) if row["deltas"] else (None,)*len(FIELDS)
-        yield dict(assignment=ident, turn_id=row["turn_id"], attribution=method,
+        yield dict(assignment=ident, phase=phase, turn_id=row["turn_id"], attribution=method,
                    status=row["status"], model=row.get("model"), reasoning=row.get("reasoning"),
                    start_utc=start.isoformat() if start else None, end_utc=end.isoformat() if end else None,
                    last_observed_utc=last.isoformat() if last else None, recorded_ms=recorded,
@@ -131,15 +138,15 @@ def extract(path, workspace, counts):
                    duration_source="recorded" if recorded is not None else "timestamps" if elapsed is not None else "unknown",
                    token_coverage="partial" if row["anomalies"] or (row["status"] != "completed" and row["deltas"])
                    else "observed" if row["deltas"] else "missing",
-                   **dict(zip(FIELDS, usage)))
+                   **dict(zip(FIELDS, usage)), uncached_input_tokens=usage[0]-usage[1] if usage[0] is not None else None)
 
 
 def aggregate(rows):
     groups = defaultdict(list)
     for row in rows:
         if row["assignment"]:
-            groups[row["assignment"]].append(row)
-    for key, group in sorted(groups.items()):
+            groups[row["assignment"], row["phase"]].append(row)
+    for (key, phase), group in sorted(groups.items()):
         durations = [r["working_ms"] for r in group if r["working_ms"] is not None]
         starts = [r["start_utc"] for r in group if r["start_utc"]]
         ends = [r["end_utc"] for r in group if r["end_utc"]]
@@ -148,7 +155,7 @@ def aggregate(rows):
         intervals = sorted((clock(r["start_utc"]), clock(r["end_utc"])) for r in group
                            if r["start_utc"] and r["end_utc"])
         overlap = any(a[1] > b[0] for a,b in zip(intervals, intervals[1:]))
-        yield dict(assignment=key, attempts=len(group),
+        yield dict(assignment=key, phase=phase, attempts=len(group),
                    completed_turns=sum(r["status"]=="completed" for r in group),
                    interrupted_attempts=sum(r["status"] in {"interrupted","reported_interruption"} for r in group),
                    open_attempts=sum(r["status"]=="open" for r in group),
@@ -163,7 +170,7 @@ def aggregate(rows):
                    reasoning_levels=";".join(sorted({r["reasoning"] for r in group if r["reasoning"]})),
                    partial_or_missing_token_attempts=sum(r["token_coverage"]!="observed" for r in group),
                    **{f:sum(r[f] for r in group if r[f] is not None)
-                      if any(r[f] is not None for r in group) else None for f in FIELDS})
+                      if any(r[f] is not None for r in group) else None for f in TOKEN_FIELDS})
 
 
 def main():
@@ -171,7 +178,10 @@ def main():
     parser.add_argument("--codex-home", type=Path, default=Path(os.getenv("CODEX_HOME") or Path.home()/".codex"))
     parser.add_argument("--workspace", default=str(Path.cwd()))
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--completed-before", type=clock, help="Include only terminal attempts ending before this ISO-8601 timestamp with timezone.")
     args = parser.parse_args()
+    if args.completed_before and args.completed_before.utcoffset() is None:
+        parser.error("--completed-before requires a timezone.")
     if args.output.resolve().is_relative_to(args.codex_home.resolve()):
         parser.error("Choose an output directory outside Codex home.")
     counts = Counter()
@@ -190,6 +200,10 @@ def main():
                 if old is None or old["status"] == "open":
                     indexed[row["turn_id"]] = row
     rows = sorted(indexed.values(), key=lambda r: (r["start_utc"] or "", r["turn_id"]))
+    if args.completed_before:
+        selected = [r for r in rows if r["end_utc"] and clock(r["end_utc"]) < args.completed_before]
+        counts["outside_terminal_cutoff"] = len(rows) - len(selected)
+        rows = selected
     # These owner-reported allowance interruptions are distinct from the
     # logger closing the prior turn with a normal task_complete marker.
     last = {}
@@ -208,7 +222,8 @@ def main():
                 writer.writeheader()
                 writer.writerows(data)
     counts.update(attempts=len(rows), assignments=len(summary))
-    (args.output/"coverage.json").write_text(json.dumps(counts, indent=2)+"\n", encoding="utf-8")
+    coverage = dict(counts, completed_before=args.completed_before.isoformat() if args.completed_before else None)
+    (args.output/"coverage.json").write_text(json.dumps(coverage, indent=2)+"\n", encoding="utf-8")
     print(json.dumps(counts, sort_keys=True))
 
 
