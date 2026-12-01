@@ -381,15 +381,20 @@ live state, keeps the accepted authored document for reset and save,
 and retains its camera and texture resources across reconstruction.
 [Scene architecture](SCENE_ARCHITECTURE.md)
 
-## Asset and audio proposals
+## Assets and planned audio
 
-010A.0 proposes a shared asset-root and load policy with type-specific
-resource ownership. The current renderer remains the only GPU texture
-owner. The proposed sound store would share immutable decoded frames
-with separate playback instances. Device callbacks and backend mixing
-would run independently of game updates. Authored scene references would
-continue to resolve during application-controlled staging.
-[Asset architecture](ASSET_ARCHITECTURE.md) ?
+010B.1 adds canonical asset roots, checked portable logical paths,
+bounded regular-file reads and typed asset errors. Optional static PNG
+loading publishes only after complete decode and successful upload.
+The owner-checked cache stores the original handles and metadata.
+The renderer remains the only GPU texture owner. Application preload
+catalogs resolve authored keys at activation boundaries.
+[Asset management](ASSET_MANAGEMENT.md) ?
+[Dependency licensing](DEPENDENCY_LICENSING.md)
+
+The proposed audio store would share immutable decoded frames with
+independent playback instances. Device callbacks and backend mixing
+would run independently of game updates.
 [Audio architecture and feasibility](AUDIO_ARCHITECTURE.md)
 
 ## Planned systems

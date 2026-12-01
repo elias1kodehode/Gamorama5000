@@ -1,6 +1,7 @@
 //! The Gamorama5000 engine library.
 
 mod application;
+pub mod assets;
 mod drawing;
 pub mod ecs;
 mod input;

@@ -39,7 +39,7 @@ impl TextureHandle {
 }
 
 /// Sampling between source texels when a sprite is scaled or rotated.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum TextureFilter {
     Nearest,
     Linear,
@@ -104,6 +104,10 @@ impl TextureRegistry<'_> {
         if self.store.textures.len() >= TEXTURE_LIMIT || bytes.is_none() {
             return Err(TextureError::Capacity);
         }
+        self.store
+            .textures
+            .try_reserve(1)
+            .map_err(|_| TextureError::Capacity)?;
         let size = wgpu::Extent3d {
             width,
             height,

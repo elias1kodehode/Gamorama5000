@@ -1,6 +1,8 @@
 # Asset architecture proposal
 
-Assignment 010A.0. These contracts are proposed for external review.
+Assignment 010A.0 architecture record. The approved 010B.1 portion is
+implemented and documented in [Asset management](ASSET_MANAGEMENT.md).
+The audio and future resource-lifetime ideas remain proposals.
 
 ## Current engine and first-game boundary
 

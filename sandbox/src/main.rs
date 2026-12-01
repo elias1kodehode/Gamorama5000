@@ -6,6 +6,8 @@ use gamorama5000_engine::{
     ApplicationError, Color, Draw2d, ENGINE_NAME, Key, MouseButton, WindowConfig, run,
 };
 
+#[cfg(feature = "asset-png")]
+mod assets_demo;
 mod ecs_demo;
 mod physics_demo;
 mod physics_lab;
@@ -34,13 +36,18 @@ fn main() -> ExitCode {
             | "--physics"
             | "--physics-scene"
             | "--physics-interaction"
-            | "--physics-lab",
+            | "--physics-lab"
+            | "--assets",
         ) => {}
         Some("-h" | "--help") => {
             println!(
                 "Run the world camera demo, --sprites for textured drawing, --primitives for the original scene, --ecs for particles, --scene [--scene-file PATH] for the authored arena, --physics for rigid bodies, or --physics-scene [--scene-file PATH] [--save-file PATH] for authored rigid bodies. --physics-interaction adds event and mouse query overlays to the authored scene."
             );
             println!("--physics-lab opens the interactive 2D physics laboratory.");
+            #[cfg(feature = "asset-png")]
+            println!(
+                "--assets [--asset-root DIR] [--scene-texture KEY] opens the PNG atlas demonstration."
+            );
             return ExitCode::SUCCESS;
         }
         _ => {
@@ -57,6 +64,13 @@ fn main() -> ExitCode {
         height: 720,
     };
     match mode {
+        #[cfg(feature = "asset-png")]
+        Some("--assets") => return assets_demo::run(config, arguments),
+        #[cfg(not(feature = "asset-png"))]
+        Some("--assets") => {
+            eprintln!("The asset demonstration requires the asset-png feature.");
+            return ExitCode::FAILURE;
+        }
         Some("--scene") => return scene_demo::run(config, arguments),
         Some("--ecs") => return ecs_demo::run(config),
         Some("--physics") => return physics_demo::run(config),

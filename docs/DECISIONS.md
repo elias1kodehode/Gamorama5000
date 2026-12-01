@@ -407,17 +407,20 @@ the scheduler frequency and clear only warm-start impulses. Bounded
 deterministic sandbox presets distinguish contact load from separated
 geometry. [Interactive laboratory](PHYSICS_LAB.md)
 
+010B.1 adopts bounded synchronous asset loading and a type-specific,
+owner-checked PNG cache. Existing texture APIs retain application-lifetime
+GPU ownership and generated RGBA8 registration. Logical authored paths
+stay separate from transient handles. The owner approved optional PNG
+0.18.1 with default features disabled. The dependency policy and audit
+distinguish permissible SPDX choices from required follow-up.
+[Asset management](ASSET_MANAGEMENT.md) ? [License policy](DEPENDENCY_LICENSING.md)
+
 ## Future proposals
 
-010A.0 proposes synchronous, bounded asset loading into type-specific
-stores. Preserve the renderer's existing texture owner and keep file
-keys separate from runtime handles. Use bounded immutable PCM assets
-and independently controlled voices, with explicit disabled-audio
-operation. Kira with CPAL is recommended for a Windows feasibility check.
-PNG and Symphonia are proposed for bounded file loading. The architecture,
-version pins, feature graphs, licensing and implementation constraints
-await external review and project-owner approval.
-[Asset proposal](ASSET_ARCHITECTURE.md) ? [Audio proposal](AUDIO_ARCHITECTURE.md)
+010A.0 proposes bounded immutable PCM assets and independently controlled
+voices, with explicit disabled-audio operation. Kira with CPAL and
+Symphonia remain proposals for the separate approval and Windows
+feasibility checkpoint. [Audio proposal](AUDIO_ARCHITECTURE.md)
 
 Render interpolation requires a separate decision. Viewport policy,
 render resolution and UI scaling are separate future developer controls.

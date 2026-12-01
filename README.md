@@ -404,6 +404,20 @@ Use H to cycle collider, velocity and bounds overlays. The console
 reports tool settings, selected bodies, sensor counts and CPU timings.
 [Full controls, stress presets, and native evidence](docs/PHYSICS_LAB.md)
 
+### File-backed texture demo
+
+```powershell
+cargo run --offline --locked --release -p gamorama5000-sandbox --features asset-png -- --assets
+```
+
+The demo loads an original PNG atlas from the configured content
+root, shares it across sprites and compares nearest, linear and
+generated textures. Use arrows to pan, Q/E to rotate, Z/X to zoom
+and R to reset. See [asset management](docs/ASSET_MANAGEMENT.md) for
+preload examples, asset-root selection and diagnostics. See the
+[dependency licensing policy](docs/DEPENDENCY_LICENSING.md) for the
+resolved inventory and the pre-distribution review.
+
 ## Manual Windows smoke check
 
 In `--sprites`, inspect the red, green, blue, and transparent cells.
