@@ -375,12 +375,19 @@ as discontinuities. The default passes the ordinary resting and
 limit the initial supported stability claim. [Production simulation](PHYSICS_SIMULATION.md) ·
 [Solver evidence](PHYSICS_SOLVER.md)
 
+009B.3A implements an optional runtime that owns the ECS world, physics
+world and association registry. Full generational handles preserve the
+identity boundary. Reconciliation coordinates destruction and checks
+presentation membership before stepping. An integer accumulator consumes
+application durations with a four-tick default budget and explicit
+discarded work. A fixed-tick callback controls velocity and force, and
+presentation publishes the latest committed poses after catch-up, even
+after partial success. [Production runtime integration](PHYSICS_INTEGRATION.md)
+
 ## Future proposals
 
-A separate integer accumulator with bounded catch-up and explicit
-discarded-time accounting can feed completed production ticks to the
-application integration in 009B.3. The concrete scheduling API and
-publication policy remain open for that assignment.
+Authored physics scene integration, collision events, spatial queries
+and render interpolation require separate decisions.
 
 Future library selections, simulation timing policies, engine subsystem
 designs, and editor integration remain open. [Provisional roadmap](ROADMAP.md)

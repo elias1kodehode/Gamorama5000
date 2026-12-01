@@ -86,7 +86,9 @@ bounded canonical contacts. 009B.2B adds fixed stepping, gravity and
 forces, scalar response, contact caching and bounded correction with
 logical rollback on failure. Headless correctness and the initial
 complete-step baseline are complete. Application scheduling and
-ECS/scene integration remain for 009B.3 after review.
+ECS synchronization are implemented in 009B.3A, together with the
+first native rigid-body sandbox. Authored physics scene integration,
+collision events and spatial queries remain for later assignments.
 Milestones 10 through 13 describe planned work.
 [Proposed physics architecture](PHYSICS_ARCHITECTURE.md) ·
 [Collision geometry research](PHYSICS_GEOMETRY.md) ·
@@ -97,7 +99,8 @@ Milestones 10 through 13 describe planned work.
 [Contact solver investigation](PHYSICS_SOLVER.md) ·
 [Production physics world](PHYSICS_WORLD.md) ·
 [Production collision detection](PHYSICS_COLLISION.md) ·
-[Production simulation](PHYSICS_SIMULATION.md)
+[Production simulation](PHYSICS_SIMULATION.md) ·
+[Runtime integration](PHYSICS_INTEGRATION.md)
 
 [Windows smoke check](../README.md#manual-windows-smoke-check)
 

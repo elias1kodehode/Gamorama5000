@@ -7,10 +7,11 @@ owned completed-step report. The world starts at tick zero, advances
 its checked `u64` tick only on success, and uses seconds represented by
 one division of the fixed integer rate. The rate is selected at world
 construction. Simulated time is described by the rational tick/rate,
-independent of wall-clock and rendering time. 009B.3 can use a separate
-integer nanosecond accumulator scaled by the rate, with bounded
+independent of wall-clock and rendering time. 009B.3A provides a
+separate integer nanosecond accumulator scaled by the rate, with bounded
 catch-up and explicitly reported whole ticks discarded. Requests for
 one world step are separate from that scheduling policy.
+[Runtime integration](PHYSICS_INTEGRATION.md)
 
 Defaults are 60 Hz, gravity [0, −9.81] m/s², eight velocity sweeps,
 three position sweeps and warm starting. Admission permits an integer

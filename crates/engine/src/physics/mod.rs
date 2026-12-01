@@ -63,6 +63,8 @@ pub use types::*;
 
 use storage::{Dense, LocalId};
 
+pub mod runtime;
+
 /// Runtime body identity. Destroying the body invalidates all copies.
 ///
 /// ```compile_fail

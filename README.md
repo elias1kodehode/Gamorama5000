@@ -319,6 +319,35 @@ Leave the benchmark window visible at its initial size until the run ends.
 Use `cargo run --release -p gamorama5000-benchmark -- --help` for workload,
 seed, motion, warm-up, and duration options. [Benchmark methodology](docs/BENCHMARKING.md)
 
+## Physics sandbox
+
+```powershell
+cargo run --offline --locked --release -p gamorama5000-sandbox --features profiling -- --physics
+```
+
+Watch the blue and gold circles and boxes fall, bounce, rotate and slide
+around the five-box stack. The long blue platform moves kinematically.
+Short bars mark each dynamic body's orientation. The console prints
+completed ticks, per-update steps, discarded ticks, counts and pause or
+failure status. The `profiling` feature adds CPU timings.
+
+| Control | Action |
+| --- | --- |
+| Space | Pause or resume |
+| N | Advance exactly one tick while paused |
+| R | Replace the fixture and resume at tick zero |
+| Arrows | Pan |
+| Z / X | Zoom in / out |
+| Q / E | Rotate the camera |
+| F1 | Reset only the camera |
+
+For the Windows smoke check, let the objects fall, then pause and hold
+N. The console should record exactly one step. Pan and zoom while
+paused, then use F1 to restore the original view. Resize, minimize and
+restore, verify the paused state is intact, then resume and reset. Close
+the window normally. Existing sandbox modes retain their controls.
+[Runtime contract, benchmark and native evidence](docs/PHYSICS_INTEGRATION.md)
+
 ## Manual Windows smoke check
 
 In `--sprites`, inspect the red, green, blue, and transparent cells.

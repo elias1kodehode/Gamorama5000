@@ -1,0 +1,576 @@
+//! Optional ownership, fixed stepping and ECS presentation for 2D physics.
+
+use std::collections::{HashMap, TryReserveError};
+use std::error::Error;
+use std::fmt;
+use std::mem::size_of;
+use std::time::{Duration, Instant};
+
+use crate::Transform2d;
+use crate::ecs::{
+    CommandBuffer, Entity, EntityError, FlushReport, RegistrationError, World, WorldCreationError,
+};
+
+use super::{
+    BodyDesc2d, BodyId, BodyState2d, ColliderDesc2d, ColliderId, Force2d, PhysicsError,
+    PhysicsWorld2d, Pose2d, StepConfig2d, StepReport, Velocity2d,
+};
+
+mod schedule;
+#[cfg(test)]
+mod tests;
+pub use schedule::{FixedStepScheduler, ScheduleError, ScheduleReport};
+
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum RuntimeError {
+    World(WorldCreationError),
+    Component(RegistrationError),
+    Entity(EntityError),
+    Physics(PhysicsError),
+    Schedule(ScheduleError),
+    Reservation(TryReserveError),
+    AlreadyBound,
+}
+
+impl fmt::Display for RuntimeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.source() {
+            Some(error) => fmt::Display::fmt(error, f),
+            None => f.write_str("entity or physics body already has a binding"),
+        }
+    }
+}
+
+impl Error for RuntimeError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::World(e) => Some(e),
+            Self::Component(e) => Some(e),
+            Self::Entity(e) => Some(e),
+            Self::Physics(e) => Some(e),
+            Self::Schedule(e) => Some(e),
+            Self::Reservation(e) => Some(e),
+            Self::AlreadyBound => None,
+        }
+    }
+}
+
+/// Presentation units per meter. Supported scales are 10⁻⁶ through 10⁶.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PresentationScale2d(f64);
+
+impl PresentationScale2d {
+    pub fn new(units_per_meter: f64) -> Option<Self> {
+        (1e-6..=1e6)
+            .contains(&units_per_meter)
+            .then_some(Self(units_per_meter))
+    }
+
+    /// Scale a physical radius, half-extent, or other length into presentation units.
+    pub fn length(self, meters: f64) -> f64 {
+        self.0 * meters
+    }
+
+    fn pose(self, pose: Pose2d) -> PresentationPose2d {
+        PresentationPose2d {
+            position: [
+                self.length(pose.position[0]),
+                self.length(-pose.position[1]),
+            ],
+            angle: -pose.angle,
+        }
+    }
+}
+
+impl Default for PresentationScale2d {
+    fn default() -> Self {
+        Self(1.0)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PresentationPose2d {
+    position: [f64; 2],
+    angle: f64,
+}
+
+impl PresentationPose2d {
+    pub fn position(self) -> [f64; 2] {
+        self.position
+    }
+    pub fn angle(self) -> f64 {
+        self.angle
+    }
+
+    /// Shape dimensions should already be in presentation units.
+    pub fn transform(self) -> Transform2d {
+        Transform2d::new(self.position, self.angle, 1.0).expect("validated physics pose and scale")
+    }
+}
+
+/// Engine-owned derived data. Use the registry's `presentation` method when
+/// reading arbitrary entities, since low-level ECS access can copy components.
+pub struct PhysicsPresentation2d(Option<PresentationPose2d>);
+
+impl PhysicsPresentation2d {
+    pub fn pose(&self) -> Option<PresentationPose2d> {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct BindingStorage {
+    pub live: usize,
+    pub row_capacity: usize,
+    pub entity_index_capacity: usize,
+    pub body_index_capacity: usize,
+    pub live_payload_bytes: usize,
+    /// Capacity times payload size. Hash-table overhead is excluded.
+    pub reserved_payload_bytes: usize,
+}
+
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum TickFailure {
+    Input(PhysicsError),
+    Step(PhysicsError),
+}
+
+impl fmt::Display for TickFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Input(error) => write!(f, "fixed-tick inputs failed: {error}"),
+            Self::Step(error) => write!(f, "physics step failed: {error}"),
+        }
+    }
+}
+
+impl Error for TickFailure {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Input(error) | Self::Step(error) => Some(error),
+        }
+    }
+}
+
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct UpdateReport {
+    pub schedule: ScheduleReport,
+    /// Diagnostics for this update's last successful physics tick, if any.
+    pub last_step: Option<StepReport>,
+    pub failure: Option<TickFailure>,
+    pub reconciled_bindings: usize,
+    pub published_poses: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+#[non_exhaustive]
+pub struct UpdateTimings {
+    pub reconcile: Duration,
+    pub schedule_and_ticks: Duration,
+    pub inputs: Duration,
+    pub physics: Duration,
+    pub publication: Duration,
+    pub total: Duration,
+}
+
+/// Restricted gameplay access at a tick boundary. Structural mutations and
+/// teleports are separate runtime operations.
+pub struct TickInputs<'a>(&'a mut PhysicsWorld2d);
+
+impl TickInputs<'_> {
+    pub fn completed_ticks(&self) -> u64 {
+        self.0.completed_ticks()
+    }
+    pub fn body(&self, id: BodyId) -> Result<BodyState2d, PhysicsError> {
+        self.0.body(id)
+    }
+    pub fn set_velocity(&mut self, id: BodyId, velocity: Velocity2d) -> Result<(), PhysicsError> {
+        self.0.set_velocity(id, velocity)
+    }
+    pub fn set_force(&mut self, id: BodyId, force: Force2d) -> Result<(), PhysicsError> {
+        self.0.set_force(id, force)
+    }
+}
+
+/// Owns the ECS, the physical world and the sole entity/body binding registry.
+///
+/// ```
+/// use std::time::Duration;
+/// use gamorama5000_engine::physics::{BodyDesc2d, BodyMode2d, ColliderDesc2d,
+///     MassProperties2d, Pose2d, Shape2d, StepConfig2d, Velocity2d};
+/// use gamorama5000_engine::physics::runtime::{PhysicsRuntime2d, PresentationScale2d};
+///
+/// let mut game = PhysicsRuntime2d::new(StepConfig2d::default(), PresentationScale2d::default(), 4)?;
+/// let (entity, body) = game.spawn_bound(BodyDesc2d {
+///     pose: Pose2d { position: [0.0, 2.0], angle: 0.0 },
+///     mode: BodyMode2d::Dynamic { velocity: Velocity2d::default(),
+///         mass: MassProperties2d { mass: 1.0, bare_inertia: 1.0 } },
+/// }, Some(ColliderDesc2d::new(Shape2d::Circle { radius: 0.25 })))?;
+/// let report = game.update(Duration::from_millis(17), false, |_| Ok(()))?;
+/// assert!(report.failure.is_none());
+/// assert_eq!(report.schedule.completed, 1);
+/// let shown = game.presentation(entity).unwrap();
+/// assert_eq!(shown.position()[1], -game.physics().body(body)?.pose.position[1]);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub struct PhysicsRuntime2d {
+    ecs: World,
+    physics: PhysicsWorld2d,
+    scheduler: FixedStepScheduler,
+    scale: PresentationScale2d,
+    bindings: Vec<(Entity, BodyId)>,
+    entities: HashMap<Entity, usize>,
+    bodies: HashMap<BodyId, Entity>,
+}
+
+impl PhysicsRuntime2d {
+    pub fn new(
+        config: StepConfig2d,
+        scale: PresentationScale2d,
+        catch_up: u8,
+    ) -> Result<Self, RuntimeError> {
+        let scheduler = FixedStepScheduler::new(config.frequency_hz, catch_up)
+            .map_err(RuntimeError::Schedule)?;
+        let physics = PhysicsWorld2d::with_step_config(config).map_err(RuntimeError::Physics)?;
+        let mut ecs = World::try_new().map_err(RuntimeError::World)?;
+        ecs.register::<PhysicsPresentation2d>()
+            .map_err(RuntimeError::Component)?;
+        Ok(Self {
+            ecs,
+            physics,
+            scheduler,
+            scale,
+            bindings: Vec::new(),
+            entities: HashMap::new(),
+            bodies: HashMap::new(),
+        })
+    }
+
+    pub fn ecs(&self) -> &World {
+        &self.ecs
+    }
+    /// Low-level edits are reconciled before the next update, or explicitly
+    /// with `reconcile`. Prefer `despawn` and `flush` for immediate cleanup.
+    pub fn ecs_mut(&mut self) -> &mut World {
+        &mut self.ecs
+    }
+    pub fn physics(&self) -> &PhysicsWorld2d {
+        &self.physics
+    }
+    pub fn scale(&self) -> PresentationScale2d {
+        self.scale
+    }
+    pub fn is_paused(&self) -> bool {
+        self.scheduler.is_paused()
+    }
+    pub fn set_paused(&mut self, paused: bool) {
+        self.scheduler.set_paused(paused);
+    }
+    pub fn inputs(&mut self) -> TickInputs<'_> {
+        TickInputs(&mut self.physics)
+    }
+
+    pub fn binding_storage(&self) -> BindingStorage {
+        let row_size = size_of::<(Entity, BodyId)>();
+        let entity_index_size = size_of::<(Entity, usize)>();
+        let body_index_size = size_of::<(BodyId, Entity)>();
+        BindingStorage {
+            live: self.bindings.len(),
+            row_capacity: self.bindings.capacity(),
+            entity_index_capacity: self.entities.capacity(),
+            body_index_capacity: self.bodies.capacity(),
+            live_payload_bytes: self.bindings.len()
+                * (row_size + entity_index_size + body_index_size),
+            reserved_payload_bytes: self.bindings.capacity() * row_size
+                + self.entities.capacity() * entity_index_size
+                + self.bodies.capacity() * body_index_size,
+        }
+    }
+
+    pub fn reserve_bindings(&mut self, additional: usize) -> Result<(), RuntimeError> {
+        self.bindings
+            .try_reserve(additional)
+            .map_err(RuntimeError::Reservation)?;
+        self.entities
+            .try_reserve(additional)
+            .map_err(RuntimeError::Reservation)?;
+        self.bodies
+            .try_reserve(additional)
+            .map_err(RuntimeError::Reservation)
+    }
+
+    pub fn body_for(&self, entity: Entity) -> Option<BodyId> {
+        let &row = self.entities.get(&entity)?;
+        self.ecs.is_alive(entity).then_some(self.bindings[row].1)
+    }
+
+    pub fn entity_for(&self, body: BodyId) -> Option<Entity> {
+        let &entity = self.bodies.get(&body)?;
+        self.ecs.is_alive(entity).then_some(entity)
+    }
+
+    pub fn presentation(&self, entity: Entity) -> Option<PresentationPose2d> {
+        self.body_for(entity)?;
+        self.ecs
+            .get::<PhysicsPresentation2d>(entity)
+            .ok()
+            .flatten()?
+            .pose()
+    }
+
+    pub fn create_body(&mut self, desc: BodyDesc2d) -> Result<BodyId, PhysicsError> {
+        self.physics.create_body(desc)
+    }
+
+    pub fn attach_collider(
+        &mut self,
+        body: BodyId,
+        desc: ColliderDesc2d,
+    ) -> Result<ColliderId, PhysicsError> {
+        self.physics.attach_collider(body, desc)
+    }
+
+    /// Explicit physics edit. The next update republishes the pose even if no tick runs.
+    pub fn teleport(&mut self, body: BodyId, pose: Pose2d) -> Result<(), PhysicsError> {
+        self.physics.teleport(body, pose)
+    }
+
+    pub fn bind(&mut self, entity: Entity, body: BodyId) -> Result<(), RuntimeError> {
+        let pose = self.physics.body(body).map_err(RuntimeError::Physics)?.pose;
+        self.ecs
+            .register::<PhysicsPresentation2d>()
+            .map_err(RuntimeError::Component)?;
+        self.ecs
+            .get::<PhysicsPresentation2d>(entity)
+            .map_err(RuntimeError::Entity)?;
+        if self.entities.contains_key(&entity) || self.bodies.contains_key(&body) {
+            return Err(RuntimeError::AlreadyBound);
+        }
+        self.reserve_bindings(1)?;
+        self.ecs
+            .insert(entity, PhysicsPresentation2d(Some(self.scale.pose(pose))))
+            .map_err(RuntimeError::Entity)?;
+        self.add_binding(entity, body);
+        Ok(())
+    }
+
+    /// Create an entity, body and optional collider together. A returned error
+    /// preserves preexisting live objects. Register and add gameplay components separately.
+    pub fn spawn_bound(
+        &mut self,
+        desc: BodyDesc2d,
+        collider: Option<ColliderDesc2d>,
+    ) -> Result<(Entity, BodyId), RuntimeError> {
+        self.reserve_bindings(1)?;
+        self.ecs
+            .register::<PhysicsPresentation2d>()
+            .map_err(RuntimeError::Component)?;
+        let body = self
+            .physics
+            .create_body(desc)
+            .map_err(RuntimeError::Physics)?;
+        let result = (|| {
+            if let Some(collider) = collider {
+                self.physics
+                    .attach_collider(body, collider)
+                    .map_err(RuntimeError::Physics)?;
+            }
+            let entity = self
+                .ecs
+                .spawn((PhysicsPresentation2d(Some(self.scale.pose(desc.pose))),))
+                .map_err(RuntimeError::Entity)?;
+            self.add_binding(entity, body);
+            Ok((entity, body))
+        })();
+        if result.is_err() {
+            self.physics
+                .destroy_body(body)
+                .expect("new body has valid ownership");
+        }
+        result
+    }
+
+    /// Remove ownership and keep the body alive. Clear any existing derived pose.
+    pub fn unbind(&mut self, entity: Entity) -> Option<BodyId> {
+        if !self.ecs.is_alive(entity) {
+            return None;
+        }
+        let &row = self.entities.get(&entity)?;
+        Some(self.release_binding(entity, row))
+    }
+
+    fn release_binding(&mut self, entity: Entity, row: usize) -> BodyId {
+        let body = self.remove_binding(row);
+        if let Ok(Some(presentation)) = self.ecs.get_mut::<PhysicsPresentation2d>(entity) {
+            presentation.0 = None;
+        }
+        body
+    }
+
+    /// Destroy the body and its collider. The bound entity survives.
+    pub fn destroy_body(&mut self, body: BodyId) -> Result<(), PhysicsError> {
+        self.physics.destroy_body(body)?;
+        if let Some(&entity) = self.bodies.get(&body) {
+            self.release_binding(entity, self.entities[&entity]);
+        }
+        Ok(())
+    }
+
+    /// Despawn an ECS entity and destroy any body it owns.
+    pub fn despawn(&mut self, entity: Entity) -> Result<(), RuntimeError> {
+        self.ecs.despawn(entity).map_err(RuntimeError::Entity)?;
+        if let Some(&row) = self.entities.get(&entity) {
+            let body = self.bindings[row].1;
+            self.physics
+                .destroy_body(body)
+                .map_err(RuntimeError::Physics)?;
+            self.remove_binding(row);
+        }
+        Ok(())
+    }
+
+    /// Commit deferred ECS commands and reconcile their lifecycle effects.
+    pub fn flush(&mut self, commands: &mut CommandBuffer) -> Result<FlushReport, RuntimeError> {
+        let result = commands
+            .flush(&mut self.ecs)
+            .map_err(RuntimeError::Reservation);
+        self.reconcile()?;
+        result
+    }
+
+    /// Resolve low-level despawns and prepare engine-owned presentation slots.
+    /// Earlier cleanups remain committed if a later repair fails.
+    pub fn reconcile(&mut self) -> Result<usize, RuntimeError> {
+        let mut count = 0;
+        let mut row = 0;
+        while let Some(&(entity, body)) = self.bindings.get(row) {
+            if !self.ecs.is_alive(entity) {
+                self.physics
+                    .destroy_body(body)
+                    .map_err(RuntimeError::Physics)?;
+                self.remove_binding(row);
+                count += 1;
+                continue;
+            }
+            if self
+                .ecs
+                .get::<PhysicsPresentation2d>(entity)
+                .map_err(RuntimeError::Entity)?
+                .is_none()
+            {
+                let pose = self.physics.body(body).map_err(RuntimeError::Physics)?.pose;
+                self.ecs
+                    .insert(entity, PhysicsPresentation2d(Some(self.scale.pose(pose))))
+                    .map_err(RuntimeError::Entity)?;
+            }
+            row += 1;
+        }
+        Ok(count)
+    }
+
+    /// Run scheduled ticks and publish the latest committed poses. A tick
+    /// failure is returned inside the report alongside any completed work.
+    pub fn update(
+        &mut self,
+        elapsed: Duration,
+        manual: bool,
+        before_tick: impl FnMut(&mut TickInputs<'_>) -> Result<(), PhysicsError>,
+    ) -> Result<UpdateReport, RuntimeError> {
+        self.update_internal(elapsed, manual, before_tick, false)
+            .map(|(report, _)| report)
+    }
+
+    #[cfg(feature = "profiling")]
+    pub fn update_profiled(
+        &mut self,
+        elapsed: Duration,
+        manual: bool,
+        before_tick: impl FnMut(&mut TickInputs<'_>) -> Result<(), PhysicsError>,
+    ) -> Result<(UpdateReport, UpdateTimings), RuntimeError> {
+        self.update_internal(elapsed, manual, before_tick, true)
+    }
+
+    fn update_internal(
+        &mut self,
+        elapsed: Duration,
+        manual: bool,
+        mut before_tick: impl FnMut(&mut TickInputs<'_>) -> Result<(), PhysicsError>,
+        profile: bool,
+    ) -> Result<(UpdateReport, UpdateTimings), RuntimeError> {
+        let start = profile.then(Instant::now);
+        let reconciled_bindings = self.reconcile()?;
+        let mut timings = UpdateTimings {
+            reconcile: measured(start),
+            ..UpdateTimings::default()
+        };
+        let mut last_step = None;
+        let phase = profile.then(Instant::now);
+        let (schedule, failure) = self
+            .scheduler
+            .execute(elapsed, manual, || {
+                let stage = profile.then(Instant::now);
+                let inputs = before_tick(&mut TickInputs(&mut self.physics));
+                timings.inputs += measured(stage);
+                inputs.map_err(TickFailure::Input)?;
+                let stage = profile.then(Instant::now);
+                let step = self.physics.step();
+                timings.physics += measured(stage);
+                last_step = Some(step.map_err(TickFailure::Step)?);
+                Ok(())
+            })
+            .map_err(RuntimeError::Schedule)?;
+        timings.schedule_and_ticks = measured(phase);
+        let phase = profile.then(Instant::now);
+        for &(entity, body) in &self.bindings {
+            let pose = self
+                .physics
+                .body(body)
+                .expect("binding owns a live body")
+                .pose;
+            self.ecs
+                .get_mut::<PhysicsPresentation2d>(entity)
+                .expect("reconciled live entity")
+                .expect("preflighted presentation slot")
+                .0 = Some(self.scale.pose(pose));
+        }
+        timings.publication = measured(phase);
+        timings.total = measured(start);
+        Ok((
+            UpdateReport {
+                schedule,
+                last_step,
+                failure,
+                reconciled_bindings,
+                published_poses: self.bindings.len(),
+            },
+            timings,
+        ))
+    }
+
+    fn add_binding(&mut self, entity: Entity, body: BodyId) {
+        self.entities.insert(entity, self.bindings.len());
+        self.bodies.insert(body, entity);
+        self.bindings.push((entity, body));
+    }
+
+    fn remove_binding(&mut self, row: usize) -> BodyId {
+        let (entity, body) = self.bindings.swap_remove(row);
+        self.entities.remove(&entity);
+        self.bodies.remove(&body);
+        if let Some(&(moved, _)) = self.bindings.get(row) {
+            *self
+                .entities
+                .get_mut(&moved)
+                .expect("moved binding has an index") = row;
+        }
+        body
+    }
+}
+
+fn measured(start: Option<Instant>) -> Duration {
+    start.map_or(Duration::ZERO, |time| time.elapsed())
+}
