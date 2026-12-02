@@ -414,6 +414,12 @@ spatial, resource and contact-event experiments. The engine provides a
 read-only occupied count by sound class. Experimental formulas and
 fixture ownership stay in the sandbox. [Audio laboratory](AUDIO_LAB.md)
 
+010C.1 observes native stream phase and typed completion separately from
+renderer release. Admission checks current native availability. After
+confirmed terminal teardown, the audio owner invalidates old voices and
+retains live assets and requested settings. The bounded abandonment
+slot preserves pending or unconfirmed ownership. [Native health](AUDIO_BACKEND_HEALTH.md)
+
 ## Planned systems
 
 The project plans to build its own rendering engine, entity component system,

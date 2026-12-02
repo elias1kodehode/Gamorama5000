@@ -126,11 +126,13 @@ requires owner approval and a scoped resolution audit. [Production audio](AUDIO.
 | 010B.1 (implemented) | Asset root and validated logical paths. Load static PNG textures, cache them by file and filtering policy, and preserve generated RGBA8 through the existing upload API. | Approve asset contract and optional PNG dependency. | Headless path, bounds, malformed-input and cache/publication tests. Windows upload, sharing, sprite/atlas visuals and startup cleanup. | Dynamic GPU unloading, arbitrary image formats, async loading and hot reload. |
 | 010B.2 (implemented) | Checked PCM, bounded WAV/Vorbis decoding, shared static assets, independent voices and disabled audio. | 010B.1 root policy and the approved Kira lifecycle patch, CPAL and Symphonia graph. | Captured stereo samples, corrupt-input and reclamation tests, Windows native smoke, bounded timing observations. Owner listening is pending. | General streaming, device recovery, custom real-time sources, generalized mixing graph. |
 | 010B.3 (implemented) | Static music, master/music/effects controls, 2D attenuation and stereo pan, and physics-event audio in the sandbox. | 010B.2 verified voice and decoded-memory contracts. | Headless stereo and lifetime tests, event deduplication and rollback tests, Windows controls and scene smoke, bounded release measurements. Owner listening is pending. | Streaming, 3D audio, real-time synthesis, automatic ECS emitters and confirmed runtime backend health. |
-| 010C (laboratory implemented) | Selectable spatial, stereo, resource and physics modes using production APIs. | 010B.3 production integration. | Windows strict and disabled smoke, device-free stereo and ownership tests, prior-mode regressions. Owner listening for the new models is pending. | Runtime terminal health remains open. Visual audio editing and large research campaigns are deferred. |
+| 010C (laboratory implemented) | Selectable spatial, stereo, resource and physics modes using production APIs. | 010B.3 production integration. | Windows strict and disabled smoke, device-free stereo and ownership tests, prior-mode regressions. Owner listening for the new models is pending. | Visual audio editing and large research campaigns. |
+| 010C.1 (implemented) | Native worker snapshots, fresh admission checks and confirmed terminal teardown that preserves the live catalog. | Approved Kira lifecycle and incremental health patches. | Controlled ownership, Windows playback and gated failure, laboratory smoke and combined patch audit. | Physical endpoint disconnection verification, idle rediscovery and backend replacement. |
 
-Milestone 010 remains open pending reliable terminal-health reporting or
-owner acceptance of its current limitation. [Audio laboratory](AUDIO_LAB.md) ·
-[Backend-health proposal](AUDIO_BACKEND_HEALTH.md)
+Milestone 010 meets its observable-health and ownership requirements and
+is recommended for closure after external review. Owner listening for
+alternative panning and physical endpoint testing remain separate checks.
+[Audio laboratory](AUDIO_LAB.md) · [Backend health](AUDIO_BACKEND_HEALTH.md)
 
 [Asset architecture proposal](ASSET_ARCHITECTURE.md) ?
 [Audio architecture proposal](AUDIO_ARCHITECTURE.md)

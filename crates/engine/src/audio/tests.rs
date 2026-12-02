@@ -2,20 +2,38 @@ use super::*;
 use kira::Frame;
 use kira::backend::Renderer;
 
+mod health;
 mod routing;
 
-pub(super) struct Capture(Option<Renderer>);
+pub(super) struct Capture {
+    renderer: Option<Renderer>,
+    pub(super) native: Option<ControlledNative>,
+}
+
+pub(super) struct ControlledNative {
+    pub health: NativeAudioHealth,
+    pub shutdown: ShutdownStatus,
+    pub shutdown_calls: usize,
+    pub errors: std::collections::VecDeque<String>,
+    pub dropped: Option<u64>,
+}
 
 impl Backend for Capture {
     type Settings = ();
     type Error = std::convert::Infallible;
 
     fn setup(_: (), _: usize) -> Result<(Self, u32), Self::Error> {
-        Ok((Self(None), 48_000))
+        Ok((
+            Self {
+                renderer: None,
+                native: None,
+            },
+            48_000,
+        ))
     }
 
     fn start(&mut self, renderer: Renderer) -> Result<(), Self::Error> {
-        self.0 = Some(renderer);
+        self.renderer = Some(renderer);
         Ok(())
     }
 }
@@ -32,7 +50,7 @@ fn render(audio: &mut AudioSystem, frames: usize) -> Vec<f32> {
     let Output::Headless(mixer) = &mut audio.output else {
         panic!("expected capture backend")
     };
-    let renderer = mixer.manager.backend_mut().0.as_mut().unwrap();
+    let renderer = mixer.manager.backend_mut().renderer.as_mut().unwrap();
     let mut output = vec![0.0; frames * 2];
     for chunk in output.chunks_mut(256) {
         renderer.on_start_processing();

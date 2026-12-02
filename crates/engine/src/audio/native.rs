@@ -6,7 +6,10 @@ use kira::backend::cpal::CpalBackend;
 use kira::{AudioManager, AudioManagerSettings};
 
 use super::mix::Mixer;
-use super::{AudioError, ShutdownStatus, SoundStore, shutdown_status};
+use super::{
+    AudioError, NativeAudioHealth, NativeAudioState, ShutdownStatus, SoundStore, VoiceStore,
+    shutdown_status,
+};
 
 static OWNED: AtomicBool = AtomicBool::new(false);
 static CLOSING: Mutex<Option<ClosingNative>> = Mutex::new(None);
@@ -26,6 +29,7 @@ pub(super) struct Native {
 
 struct ClosingNative {
     session: Box<Native>,
+    _voices: VoiceStore,
     _samples: SoundStore,
 }
 
@@ -50,7 +54,28 @@ impl Native {
         shutdown_status(self.mixer.manager.backend_mut().shutdown(timeout))
     }
 
-    pub fn retain_for_shutdown(self: Box<Self>, samples: SoundStore) {
+    pub fn health(&mut self) -> NativeAudioHealth {
+        use kira::backend::cpal::StreamHealthState as Kira;
+        let health = self.mixer.manager.backend_mut().health();
+        let state = match health.state {
+            Kira::Starting => NativeAudioState::Starting,
+            Kira::Running => NativeAudioState::Running,
+            Kira::Restarting => NativeAudioState::Restarting,
+            Kira::Idle => NativeAudioState::Idle,
+            Kira::Stopping => NativeAudioState::Stopping,
+            Kira::Stopped => NativeAudioState::Stopped,
+            Kira::WorkerPanicked => NativeAudioState::WorkerPanicked,
+            Kira::Unconfirmed => NativeAudioState::Unconfirmed,
+            Kira::Inactive => NativeAudioState::Inactive,
+        };
+        NativeAudioHealth {
+            state,
+            renderer_released: health.renderer_released,
+            teardown: None,
+        }
+    }
+
+    pub fn retain_for_shutdown(self: Box<Self>, voices: VoiceStore, samples: SoundStore) {
         let mut slot = CLOSING
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -61,6 +86,7 @@ impl Native {
         );
         *slot = Some(ClosingNative {
             session: self,
+            _voices: voices,
             _samples: samples,
         });
     }

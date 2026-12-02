@@ -159,6 +159,11 @@ def check_adopted_kira(checkpoint, full, locked):
     approved_patch = "5d176a3a1b44cf4902bed2102f1f5c68f8e8ea55c3d66cf8421fc1a6998744ea"
     patch_bytes = patch.read_bytes()
     assert hashlib.sha256(patch_bytes).hexdigest() == approved_patch
+    health_folder = Path("experiments/audio/kira-health")
+    health = (health_folder / "kira-0.12.6-health-candidate.patch").read_bytes()
+    combined = (health_folder / "kira-0.12.6-production.patch").read_bytes()
+    assert hashlib.sha256(health).hexdigest() == "e56df008a936b042af545c1345beb59433c83b8bb204bedaa8b7c8f002c14445"
+    assert hashlib.sha256(combined).hexdigest() == "7cdb959c65251c6947a6393dce99c53b36a755a025092f3e393a60d1dcd3d0d3"
     omitted = {".cargo-ok", ".gitignore", "Cargo.lock", "Cargo.toml.orig"}
     notices = {"LICENSE-MIT", "LICENSE-APACHE"}
     target = Path("target").resolve()
@@ -167,22 +172,31 @@ def check_adopted_kira(checkpoint, full, locked):
     with tempfile.TemporaryDirectory(prefix="audit-kira-", dir=target) as temporary:
         temporary = Path(temporary).resolve()
         assert temporary.is_relative_to(target)
+        replay = temporary / "kira-0.12.6"
+        single = temporary / "combined" / "kira-0.12.6"
         with tarfile.open(archive) as package:
             package.extractall(temporary, filter="data")
-        replay = temporary / "kira-0.12.6"
-        # Replay on LF source independently of checkout settings. Keep the
-        # checksum-verified archive and reviewed patch byte-for-byte intact.
+            package.extractall(single.parent, filter="data")
+        # Replay on LF source independently of checkout settings. Preserve
+        # the exact external identities of both reviewed patch files.
         for source in (replay / "src").rglob("*.rs"):
-            source.write_bytes(source.read_bytes().replace(b"\r\n", b"\n"))
-        subprocess.run(["git", "-c", "core.autocrlf=false", "-c", "core.safecrlf=false",
-                        "apply", "--directory=" + replay.relative_to(Path.cwd()).as_posix(), "-"],
-                       input=patch_bytes.replace(b"\r\n", b"\n"), check=True)
+            data = source.read_bytes().replace(b"\r\n", b"\n")
+            source.write_bytes(data)
+            (single / source.relative_to(replay)).write_bytes(data)
+        for tree, delta in ((replay, patch_bytes), (replay, health), (single, combined)):
+            subprocess.run(["git", "-c", "core.autocrlf=false", "-c", "core.safecrlf=false",
+                            "apply", "--directory=" + tree.relative_to(Path.cwd()).as_posix(), "-"],
+                           input=delta.replace(b"\r\n", b"\n"), check=True)
         expected = {p.relative_to(replay).as_posix() for p in replay.rglob("*") if p.is_file()} - omitted
         expected = {name for name in expected if not name.startswith(".github/")}
+        single_files = {p.relative_to(single).as_posix() for p in single.rglob("*") if p.is_file()} - omitted
+        assert expected == {name for name in single_files if not name.startswith(".github/")}
         actual = {p.relative_to(vendor).as_posix() for p in vendor.rglob("*") if p.is_file()}
         assert actual == expected | notices
         for name in expected:
-            assert (vendor / name).read_bytes().replace(b"\r\n", b"\n") == (replay / name).read_bytes().replace(b"\r\n", b"\n"), name
+            data = (replay / name).read_bytes().replace(b"\r\n", b"\n")
+            assert data == (single / name).read_bytes().replace(b"\r\n", b"\n"), name
+            assert data == (vendor / name).read_bytes().replace(b"\r\n", b"\n"), name
     for name in notices:
         source = patch.parent / name
         assert (vendor / name).read_bytes().replace(b"\r\n", b"\n") == source.read_bytes().replace(b"\r\n", b"\n")
@@ -332,7 +346,7 @@ def main():
     for row in rows:
         if row["status"].startswith("review-"):
             print(row["package"], row["version"], row["license_expression"], row["windows_mode"])
-    print("Historical PNG checks, adopted audio graph, exact Kira patch replay, and scoped license assertions passed.")
+    print("Historical PNG checks, adopted audio graph, both approved Kira patches and combined replay, and scoped license assertions passed.")
 
 
 if __name__ == "__main__":

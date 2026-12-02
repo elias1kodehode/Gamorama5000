@@ -1,0 +1,513 @@
+--- a/src/backend/cpal.rs
++++ b/src/backend/cpal.rs
+@@ -29,4 +29,4 @@
+ #[cfg(not(target_arch = "wasm32"))]
+ mod desktop;
+ #[cfg(not(target_arch = "wasm32"))]
+-pub use desktop::{CpalBackend, ShutdownStatus};
++pub use desktop::{CpalBackend, ShutdownStatus, StreamHealth, StreamHealthState};
+--- a/src/backend/cpal/desktop.rs
++++ b/src/backend/cpal/desktop.rs
+@@ -1,10 +1,12 @@
+ mod renderer_with_cpu_usage;
++mod stream_health;
+ mod stream_manager;
+ 
+ use std::{sync::Mutex, time::Duration};
+ 
+ use renderer_with_cpu_usage::RendererWithCpuUsage;
+ use rtrb::Consumer;
++pub use stream_health::{ShutdownStatus, StreamHealth, StreamHealthState};
+ use stream_manager::{StreamManager, StreamManagerController};
+ 
+ use crate::backend::{Backend, Renderer};
+@@ -36,20 +38,29 @@
+ 	cpu_usage_consumer: Option<Mutex<Consumer<f32>>>,
+ }
+ 
+-/// Outcome of a desktop CPAL shutdown request.
+-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+-pub enum ShutdownStatus {
+-	/// Shutdown remains in progress. Keep protective sample ownership.
+-	Pending,
+-	/// Stream worker cleanup and renderer release are confirmed.
+-	Complete,
+-	/// Cleanup and renderer release are confirmed after a worker panic.
+-	WorkerPanicked,
+-	/// The worker ended without a trustworthy completion report.
+-	Unconfirmed,
+-}
+-
+ impl CpalBackend {
++	/// Observes the worker without sending stop or waiting for completion.
++	///
++	/// A snapshot can become stale immediately. `Running` records a successful
++	/// stream start. It provides no guarantee of physical output, connectivity,
++	/// callback deadlines, or future processing. Use shutdown confirmation to
++	/// decide when to release backend owners and protective sample references.
++	pub fn health(&mut self) -> StreamHealth {
++		match &mut self.state {
++			State::Initialized {
++				stream_manager_controller,
++			} => stream_manager_controller.health(),
++			State::Uninitialized { .. } => StreamHealth {
++				state: StreamHealthState::Starting,
++				renderer_released: None,
++			},
++			State::Empty => StreamHealth {
++				state: StreamHealthState::Inactive,
++				renderer_released: None,
++			},
++		}
++	}
++
+ 	/// Requests shutdown and waits up to `timeout` for the worker's report.
+ 	///
+ 	/// Use a zero timeout for a nonblocking poll. Retry on `Pending` with the
+--- /dev/null
++++ b/src/backend/cpal/desktop/stream_health.rs
+@@ -0,0 +1,215 @@
++use std::{
++	panic::{AssertUnwindSafe, catch_unwind},
++	sync::{
++		Arc, Mutex, Weak,
++		atomic::{AtomicU8, Ordering},
++		mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError},
++	},
++	time::Duration,
++};
++
++/// Outcome of a desktop CPAL shutdown request.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum ShutdownStatus {
++	/// Shutdown remains in progress. Keep protective sample ownership.
++	Pending,
++	/// Stream worker cleanup and renderer release are confirmed.
++	Complete,
++	/// Cleanup and renderer release are confirmed after a worker panic.
++	WorkerPanicked,
++	/// The worker ended without a trustworthy completion report.
++	Unconfirmed,
++}
++
++/// The application-side observation of the desktop stream worker.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum StreamHealthState {
++	/// The backend is prepared but has not published a successful stream start.
++	Starting,
++	/// The worker successfully installed a stream.
++	Running,
++	/// The worker is attempting to replace a previously installed stream.
++	Restarting,
++	/// The worker has a renderer but no installed stream.
++	Idle,
++	/// The worker is leaving its run loop or unwinding. Cleanup may be pending.
++	Stopping,
++	/// There is no installed worker to observe.
++	Inactive,
++	/// The worker reported normal completion.
++	Stopped,
++	/// The worker reported a panic.
++	WorkerPanicked,
++	/// The completion channel disconnected without a trustworthy outcome.
++	Unconfirmed,
++}
++
++/// A snapshot of the worker and its independent renderer lifetime witness.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct StreamHealth {
++	/// The most recently observed phase or authoritative completion outcome.
++	pub state: StreamHealthState,
++	/// Whether the renderer witness expired. `None` means no installed
++	/// worker witness is available. Release alone does not confirm shutdown.
++	pub renderer_released: Option<bool>,
++}
++
++#[repr(u8)]
++#[derive(Clone, Copy)]
++pub(super) enum WorkerPhase {
++	Starting,
++	Running,
++	Restarting,
++	Idle,
++	Stopping,
++}
++
++pub(super) struct PhaseSignal(AtomicU8);
++
++impl PhaseSignal {
++	pub fn new() -> Self {
++		Self(AtomicU8::new(WorkerPhase::Starting as u8))
++	}
++
++	pub fn publish(&self, phase: WorkerPhase) {
++		self.0.store(phase as u8, Ordering::Release);
++	}
++
++	fn observe(&self) -> StreamHealthState {
++		match self.0.load(Ordering::Acquire) {
++			x if x == WorkerPhase::Starting as u8 => StreamHealthState::Starting,
++			x if x == WorkerPhase::Running as u8 => StreamHealthState::Running,
++			x if x == WorkerPhase::Restarting as u8 => StreamHealthState::Restarting,
++			x if x == WorkerPhase::Idle as u8 => StreamHealthState::Idle,
++			x if x == WorkerPhase::Stopping as u8 => StreamHealthState::Stopping,
++			_ => unreachable!("only WorkerPhase values are published"),
++		}
++	}
++
++	pub fn restart<T>(&self, attempt: impl FnOnce() -> Option<T>) -> Option<T> {
++		self.publish(WorkerPhase::Restarting);
++		let result = attempt();
++		self.publish(if result.is_some() {
++			WorkerPhase::Running
++		} else {
++			WorkerPhase::Idle
++		});
++		result
++	}
++
++	pub fn mark_stopping_on_drop(&self) -> PublishStopping<'_> {
++		PublishStopping(self)
++	}
++}
++
++/// Declare after the stream manager so this publishes before manager destruction.
++pub(super) struct PublishStopping<'a>(&'a PhaseSignal);
++
++impl Drop for PublishStopping<'_> {
++	fn drop(&mut self) {
++		self.0.publish(WorkerPhase::Stopping);
++	}
++}
++
++#[derive(Clone, Copy)]
++pub(super) enum WorkerExit {
++	Normal,
++	Panicked,
++}
++
++pub(super) fn report_exit(completion: SyncSender<WorkerExit>, run: impl FnOnce()) {
++	// The closure owns its stream manager. Both return and unwinding destroy
++	// that state before the application can receive an outcome.
++	let outcome = if catch_unwind(AssertUnwindSafe(run)).is_ok() {
++		WorkerExit::Normal
++	} else {
++		WorkerExit::Panicked
++	};
++	let _ = completion.send(outcome);
++}
++
++#[derive(Clone, Copy)]
++enum Completion {
++	Waiting,
++	Exited(WorkerExit),
++	Unconfirmed,
++}
++
++pub(super) struct WorkerObservation {
++	phase: Arc<PhaseSignal>,
++	// Backend is Sync. The sole mutable app-side reader uses get_mut without locking.
++	completion: Mutex<Receiver<WorkerExit>>,
++	outcome: Completion,
++	renderer_lifetime: Weak<()>,
++}
++
++impl WorkerObservation {
++	pub fn new(
++		phase: Arc<PhaseSignal>,
++		completion: Receiver<WorkerExit>,
++		renderer_lifetime: Weak<()>,
++	) -> Self {
++		Self {
++			phase,
++			completion: Mutex::new(completion),
++			outcome: Completion::Waiting,
++			renderer_lifetime,
++		}
++	}
++
++	pub fn health(&mut self) -> StreamHealth {
++		let phase = self.phase.observe();
++		let state = match self.receive_completion(Duration::ZERO) {
++			Completion::Waiting => phase,
++			Completion::Exited(WorkerExit::Normal) => StreamHealthState::Stopped,
++			Completion::Exited(WorkerExit::Panicked) => StreamHealthState::WorkerPanicked,
++			Completion::Unconfirmed => StreamHealthState::Unconfirmed,
++		};
++		StreamHealth {
++			state,
++			renderer_released: Some(self.renderer_released()),
++		}
++	}
++
++	pub fn wait_for_shutdown(&mut self, timeout: Duration) -> ShutdownStatus {
++		let exit = match self.receive_completion(timeout) {
++			Completion::Waiting => return ShutdownStatus::Pending,
++			Completion::Unconfirmed => return ShutdownStatus::Unconfirmed,
++			Completion::Exited(exit) => exit,
++		};
++		if !self.renderer_released() {
++			return ShutdownStatus::Pending;
++		}
++		match exit {
++			WorkerExit::Normal => ShutdownStatus::Complete,
++			WorkerExit::Panicked => ShutdownStatus::WorkerPanicked,
++		}
++	}
++
++	fn receive_completion(&mut self, timeout: Duration) -> Completion {
++		if let Completion::Waiting = self.outcome {
++			let receiver = self
++				.completion
++				.get_mut()
++				.expect("completion mutex poisoned");
++			let result = if timeout.is_zero() {
++				receiver.try_recv().map_err(|error| match error {
++					TryRecvError::Empty => RecvTimeoutError::Timeout,
++					TryRecvError::Disconnected => RecvTimeoutError::Disconnected,
++				})
++			} else {
++				receiver.recv_timeout(timeout)
++			};
++			self.outcome = match result {
++				Ok(outcome) => Completion::Exited(outcome),
++				Err(RecvTimeoutError::Timeout) => Completion::Waiting,
++				Err(RecvTimeoutError::Disconnected) => Completion::Unconfirmed,
++			};
++		}
++		self.outcome
++	}
++
++	fn renderer_released(&self) -> bool {
++		self.renderer_lifetime.strong_count() == 0
++	}
++}
+--- a/src/backend/cpal/desktop/stream_manager.rs
++++ b/src/backend/cpal/desktop/stream_manager.rs
+@@ -1,16 +1,16 @@
+ mod send_on_drop;
+ 
+ use std::{
+-	panic::{AssertUnwindSafe, catch_unwind},
+ 	sync::{
+ 		Arc, Mutex, Weak,
+ 		atomic::{AtomicU64, Ordering},
+-		mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
++		mpsc::{self, RecvTimeoutError, SyncSender},
+ 	},
+ 	time::Duration,
+ };
+ 
+-use super::{ShutdownStatus, renderer_with_cpu_usage::RendererWithCpuUsage};
++use super::{ShutdownStatus, StreamHealth, renderer_with_cpu_usage::RendererWithCpuUsage};
++use super::stream_health::{PhaseSignal, WorkerObservation, WorkerPhase, report_exit};
+ use cpal::{
+ 	BufferSize, Device, Stream, StreamConfig,
+ 	traits::{DeviceTrait, HostTrait, StreamTrait},
+@@ -36,9 +36,7 @@
+ 
+ pub(super) struct StreamManagerController {
+ 	stop_request: SyncSender<()>,
+-	completion: Mutex<Receiver<WorkerExit>>,
+-	outcome: Option<WorkerExit>,
+-	renderer_lifetime: Weak<()>,
++	observation: WorkerObservation,
+ 	num_stream_errors_discarded: Arc<AtomicU64>,
+ 	handled_stream_error_consumer: Mutex<Consumer<cpal::Error>>,
+ }
+@@ -48,31 +46,13 @@
+ 		let _ = self.stop_request.try_send(());
+ 	}
+ 
++	pub fn health(&mut self) -> StreamHealth {
++		self.observation.health()
++	}
++
+ 	pub fn shutdown(&mut self, timeout: Duration) -> ShutdownStatus {
+ 		self.stop();
+-		let outcome = match self.outcome {
+-			Some(outcome) => outcome,
+-			None => match self
+-				.completion
+-				.get_mut()
+-				.expect("completion mutex poisoned")
+-				.recv_timeout(timeout)
+-			{
+-				Ok(outcome) => {
+-					self.outcome = Some(outcome);
+-					outcome
+-				}
+-				Err(RecvTimeoutError::Timeout) => return ShutdownStatus::Pending,
+-				Err(RecvTimeoutError::Disconnected) => return ShutdownStatus::Unconfirmed,
+-			},
+-		};
+-		if self.renderer_lifetime.strong_count() != 0 {
+-			return ShutdownStatus::Pending;
+-		}
+-		match outcome {
+-			WorkerExit::Normal => ShutdownStatus::Complete,
+-			WorkerExit::Panicked => ShutdownStatus::WorkerPanicked,
+-		}
++		self.observation.wait_for_shutdown(timeout)
+ 	}
+ 
+ 	#[must_use]
+@@ -87,12 +67,6 @@
+ 			.pop()
+ 			.ok()
+ 	}
+-}
+-
+-#[derive(Clone, Copy)]
+-enum WorkerExit {
+-	Normal,
+-	Panicked,
+ }
+ 
+ /// Starts a cpal stream and restarts it if needed
+@@ -117,6 +91,8 @@
+ 		let (stop_request, stop_receiver) = mpsc::sync_channel(1);
+ 		let (send_completion, completion) = mpsc::sync_channel(1);
+ 		let (send_startup, startup) = mpsc::sync_channel(1);
++		let phase = Arc::new(PhaseSignal::new());
++		let worker_phase = phase.clone();
+ 
+ 		let num_stream_errors_discarded = Arc::new(AtomicU64::new(0));
+ 		let num_stream_errors_discarded_clone = num_stream_errors_discarded.clone();
+@@ -127,9 +103,7 @@
+ 		std::thread::Builder::new()
+ 			.name("kira-cpal-stream-manager".into())
+ 			.spawn(move || {
+-				// The inner closure owns the stream manager and its state. Both a
+-				// normal return and unwinding destroy that state before reporting.
+-				let result = catch_unwind(AssertUnwindSafe(move || {
++				report_exit(send_completion, move || {
+ 					let mut stream_manager = StreamManager {
+ 						state: State::Idle { renderer },
+ 						device_id: device_id(&device),
+@@ -137,18 +111,21 @@
+ 						custom_device,
+ 						buffer_size,
+ 					};
++					let stopping = worker_phase.mark_stopping_on_drop();
+ 					let mut unhandled_stream_error_consumer = match stream_manager.start_stream(
+ 						&device,
+ 						&mut config,
+ 						num_stream_errors_discarded.clone(),
+ 					) {
+ 						Ok(consumer) => {
++							worker_phase.publish(WorkerPhase::Running);
+ 							if send_startup.send(Ok(())).is_err() {
+ 								return;
+ 							}
+ 							consumer
+ 						}
+ 						Err(error) => {
++							drop(stopping);
+ 							drop(stream_manager);
+ 							let _ = send_startup.send(Err(error));
+ 							return;
+@@ -158,18 +135,13 @@
+ 						stop_receiver.recv_timeout(CHECK_STREAM_INTERVAL)
+ 					{
+ 						stream_manager.check_stream(
++							&worker_phase,
+ 							&mut unhandled_stream_error_consumer,
+ 							&mut handled_stream_error_producer,
+ 							&num_stream_errors_discarded,
+ 						);
+ 					}
+-				}));
+-				let outcome = if result.is_ok() {
+-					WorkerExit::Normal
+-				} else {
+-					WorkerExit::Panicked
+-				};
+-				let _ = send_completion.send(outcome);
++				});
+ 			})
+ 			.map_err(Error::StreamWorkerSpawn)?;
+ 
+@@ -179,9 +151,7 @@
+ 
+ 		Ok(StreamManagerController {
+ 			stop_request,
+-			completion: Mutex::new(completion),
+-			outcome: None,
+-			renderer_lifetime,
++			observation: WorkerObservation::new(phase, completion, renderer_lifetime),
+ 			num_stream_errors_discarded: num_stream_errors_discarded_clone,
+ 			handled_stream_error_consumer: Mutex::new(handled_stream_error_consumer),
+ 		})
+@@ -190,6 +160,7 @@
+ 	/// Restarts the stream if the audio device gets disconnected.
+ 	fn check_stream(
+ 		&mut self,
++		phase: &PhaseSignal,
+ 		unhandled_stream_error_consumer: &mut Consumer<cpal::Error>,
+ 		handled_stream_error_producer: &mut Producer<cpal::Error>,
+ 		num_stream_errors_discarded: &Arc<AtomicU64>,
+@@ -199,16 +170,12 @@
+ 				match error.kind() {
+ 					// check for device disconnection
+ 					cpal::ErrorKind::DeviceNotAvailable | cpal::ErrorKind::StreamInvalidated => {
+-						self.stop_stream();
+-						if let Ok((device, mut config)) = default_device_and_config() {
+-							// TODO: gracefully handle errors that occur in this function
+-							*unhandled_stream_error_consumer = self
+-								.start_stream(
+-									&device,
+-									&mut config,
+-									num_stream_errors_discarded.clone(),
+-								)
+-								.unwrap();
++						if let Some(consumer) = self.restart_stream(
++							phase,
++							|| default_device_and_config().ok(),
++							num_stream_errors_discarded,
++						) {
++							*unhandled_stream_error_consumer = consumer;
+ 						}
+ 					}
+ 					// cpal::ErrorKind::BackendSpecific { err: _ } | StreamError::BufferUnderrun => {}
+@@ -227,18 +194,35 @@
+ 			// see: https://github.com/tesselode/kira/issues/38
+ 			#[cfg(not(target_os = "macos"))]
+ 			if !self.custom_device {
+-				if let Ok((device, mut config)) = default_device_and_config() {
++				if let Ok((device, config)) = default_device_and_config() {
+ 					let device_id = device_id(&device);
+ 					let sample_rate = config.sample_rate;
+ 					if device_id != self.device_id || sample_rate != self.sample_rate {
+-						self.stop_stream();
+-						*unhandled_stream_error_consumer = self
+-							.start_stream(&device, &mut config, num_stream_errors_discarded.clone())
+-							.unwrap();
++						if let Some(consumer) = self.restart_stream(
++							phase,
++							|| Some((device, config)),
++							num_stream_errors_discarded,
++						) {
++							*unhandled_stream_error_consumer = consumer;
++						}
+ 					}
+ 				}
+ 			}
+ 		}
++	}
++
++	fn restart_stream(
++		&mut self,
++		phase: &PhaseSignal,
++		replacement: impl FnOnce() -> Option<(Device, StreamConfig)>,
++		discarded: &Arc<AtomicU64>,
++	) -> Option<Consumer<cpal::Error>> {
++		phase.restart(|| {
++			self.stop_stream();
++			let (device, mut config) = replacement()?;
++			// Preserve the existing failed-start panic and recovery policy.
++			Some(self.start_stream(&device, &mut config, discarded.clone()).unwrap())
++		})
+ 	}
+ 
+ 	fn start_stream(

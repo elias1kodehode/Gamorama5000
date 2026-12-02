@@ -444,14 +444,18 @@ defaults remain in use while direction-based and near-centered models
 are available for controlled listening in the laboratory.
 [Audio laboratory](AUDIO_LAB.md)
 
+010C.1 adopts the exact approved incremental Kira health patch so the
+engine can distinguish temporary unavailability from typed worker
+completion. New native admissions use a fresh Running snapshot with a
+live initialized witness. Terminal teardown preserves live assets and
+mix settings after both completion and renderer release are confirmed.
+Existing restart and idle behavior remain in effect. [Native health](AUDIO_BACKEND_HEALTH.md)
+
 ## Future proposals
 
-A nonblocking backend health signal and potential procedural audio
-extensions remain proposals. The current audio asset interface already
-accepts application-generated PCM. Milestone 010 stays open pending a
-terminal-health solution or owner acceptance of the limitation.
-[Backend health proposal](AUDIO_BACKEND_HEALTH.md) ·
-[Audio design proposal](AUDIO_ARCHITECTURE.md)
+Procedural audio extensions and explicit backend replacement remain
+proposals. The current audio asset interface already accepts
+application-generated PCM. [Audio design proposal](AUDIO_ARCHITECTURE.md)
 
 Render interpolation requires a separate decision. Viewport policy,
 render resolution and UI scaling are separate future developer controls.

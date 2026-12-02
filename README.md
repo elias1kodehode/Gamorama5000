@@ -466,7 +466,7 @@ cargo run --offline --locked --release -p gamorama5000-sandbox --features audio-
 cargo run --offline --locked --release -p gamorama5000-sandbox --features audio -- --audio-lab --disabled-audio
 ```
 
-F1 cycles Spatial, Stereo, Resources and Physics. F2 prints controls and F3 reports the current audio snapshot. Compare three pan models on a single looping source, verify stereo content separately from panning, and observe rejection and reclamation at the live voice limits. [Complete controls and listening procedure](docs/AUDIO_LAB.md)
+F1 cycles Spatial, Stereo, Resources and Physics. F2 prints controls and F3 reports native availability, worker and renderer status, and voice transport. Compare three pan models on a single looping source, verify stereo content separately from panning, and observe rejection and reclamation at the live voice limits. [Complete controls and listening procedure](docs/AUDIO_LAB.md) · [Native health and endpoint check](docs/AUDIO_BACKEND_HEALTH.md)
 
 ## Manual Windows smoke check
 

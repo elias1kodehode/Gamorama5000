@@ -138,17 +138,23 @@ features from the approved candidate. [Kira 0.12.6 package](https://docs.rs/crat
 The local `third_party/kira-0.12.6` directory is modified third-party
 source. It comes from registry package SHA-256
 `92df3bfdb0c2f061c5899695d1c1c8616b427005970f4b7fb129f587435b4644`,
-upstream revision `b0325713c2cf090f980b46246505509f838d48f5`. The exact
-approved patch, SHA-256
-`5d176a3a1b44cf4902bed2102f1f5c68f8e8ea55c3d66cf8421fc1a6998744ea`,
-changes eight Rust files for native shutdown, resource collection and
-diagnostics. The vendor directory includes the MIT and Apache-2.0
+upstream revision `b0325713c2cf090f980b46246505509f838d48f5`. The
+approved 010B.2 lifecycle patch (`5d176a3a1b44cf4902bed2102f1f5c68f8e8ea55c3d66cf8421fc1a6998744ea`)
+changes native shutdown, resource collection and diagnostics. The
+approved 010C.1 incremental health patch (`e56df008a936b042af545c1345beb59433c83b8bb204bedaa8b7c8f002c14445`)
+adds nonblocking worker observations. The combined production patch
+against the original package has SHA-256
+`7cdb959c65251c6947a6393dce99c53b36a755a025092f3e393a60d1dcd3d0d3`
+and changes nine Rust files. The vendor directory includes the MIT and Apache-2.0
 notices from that revision. The inventory selects MIT for review.
 Preserve upstream copyright, permission and disclaimer text and identify
 the local modifications in release records. Archive the exact shipped
 variant with its notices, source package, patch and lockfile. An upstream
 replacement requires separate approval and equivalence verification.
-[Reviewed patch](../experiments/audio/kira-lifecycle/kira-0.12.6-lifecycle.patch) ·
+[Lifecycle patch](../experiments/audio/kira-lifecycle/kira-0.12.6-lifecycle.patch) ·
+[Incremental health patch](../experiments/audio/kira-health/kira-0.12.6-health-candidate.patch) ·
+[Combined production patch](../experiments/audio/kira-health/kira-0.12.6-production.patch) ·
+[Modified-file inventory and hashes](../evidence/010c1/stage-b/combined.txt) ·
 [Lifecycle evidence](../evidence/010b2/lifecycle/handoff.md)
 
 The [current inventory](DEPENDENCY_INVENTORY.csv) lists 299 lock records.
@@ -213,13 +219,15 @@ the local 010B.2 evidence archives from the project evidence backup if
 needed. [Evidence backup and verification](EVIDENCE.md)
 
 ```powershell
+python -B experiments/audio/kira-health/combine.py
 python -B tools/audit_dependencies.py target/dependency-audit --inventory target/DEPENDENCY_INVENTORY.csv
 ```
 
 The script preserves 010B.1's historical checks against the retained
 revision and current PNG-only feature tree. It validates both sets of
 archive hashes, package-specific licensing, the original audio graph,
-the adopted path source and optional feature boundaries. It replays a
-checkout-independent copy of the checksum-verified patch on the exact
-package source and compares it to the vendored tree. A future approved
-graph change may require another scoped check and inventory update.
+the adopted path source and optional feature boundaries. It replays
+the two approved patches in order and applies the combined patch to a
+separate copy of the same archive. It compares both trees to production
+while preserving exact patch hashes outside the temporary checkouts.
+A future approved graph change may require a scoped inventory update.

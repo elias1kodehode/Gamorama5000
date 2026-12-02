@@ -230,13 +230,13 @@ drop latency and backend teardown with active and idle streams.
 
 Drain backend error and dropped-error counters at bounded cadence. For
 reported recoverable device/route changes, record the event and observe
-backend behavior. For a terminal output fault or no usable stream,
-transition to disabled and retire outstanding voices and their device
-owner. Keep decoded sound assets. Explicit retry can create a fresh
-manager and fresh voice owner, leaving the game to restart selected
-music. No gapless recovery, automatic replay or unverified platform
-reconnection guarantee. The exact error mapping and distinction between
-a recovered route change and terminal outage are Windows probe items.
+backend behavior. 010C.1 implements separate worker and renderer health
+observations and rejects new admissions during known unavailability.
+After confirmed terminal teardown the audio owner preserves live assets
+and requested mix settings while invalidating obsolete voices. A later
+full shutdown releases the catalog. Kira retains its existing restart
+and idle behavior. Explicit backend replacement could be considered in
+a separate assignment. [Implemented health and teardown](AUDIO_BACKEND_HEALTH.md)
 [Kira CPAL backend source](https://docs.rs/kira/latest/src/kira/backend/cpal/desktop.rs.html) ·
 [CPAL stream contract](https://docs.rs/cpal/latest/x86_64-pc-windows-msvc/cpal/traits/trait.StreamTrait.html)
 

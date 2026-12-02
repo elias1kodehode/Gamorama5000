@@ -1,10 +1,12 @@
 mod renderer_with_cpu_usage;
+mod stream_health;
 mod stream_manager;
 
 use std::{sync::Mutex, time::Duration};
 
 use renderer_with_cpu_usage::RendererWithCpuUsage;
 use rtrb::Consumer;
+pub use stream_health::{ShutdownStatus, StreamHealth, StreamHealthState};
 use stream_manager::{StreamManager, StreamManagerController};
 
 use crate::backend::{Backend, Renderer};
@@ -36,20 +38,29 @@ pub struct CpalBackend {
 	cpu_usage_consumer: Option<Mutex<Consumer<f32>>>,
 }
 
-/// Outcome of a desktop CPAL shutdown request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ShutdownStatus {
-	/// Shutdown remains in progress. Keep protective sample ownership.
-	Pending,
-	/// Stream worker cleanup and renderer release are confirmed.
-	Complete,
-	/// Cleanup and renderer release are confirmed after a worker panic.
-	WorkerPanicked,
-	/// The worker ended without a trustworthy completion report.
-	Unconfirmed,
-}
-
 impl CpalBackend {
+	/// Observes the worker without sending stop or waiting for completion.
+	///
+	/// A snapshot can become stale immediately. `Running` records a successful
+	/// stream start. It provides no guarantee of physical output, connectivity,
+	/// callback deadlines, or future processing. Use shutdown confirmation to
+	/// decide when to release backend owners and protective sample references.
+	pub fn health(&mut self) -> StreamHealth {
+		match &mut self.state {
+			State::Initialized {
+				stream_manager_controller,
+			} => stream_manager_controller.health(),
+			State::Uninitialized { .. } => StreamHealth {
+				state: StreamHealthState::Starting,
+				renderer_released: None,
+			},
+			State::Empty => StreamHealth {
+				state: StreamHealthState::Inactive,
+				renderer_released: None,
+			},
+		}
+	}
+
 	/// Requests shutdown and waits up to `timeout` for the worker's report.
 	///
 	/// Use a zero timeout for a nonblocking poll. Retry on `Pending` with the

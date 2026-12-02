@@ -1,6 +1,7 @@
 //! Short, reusable PCM sounds and bounded playback through Kira.
 #[cfg(feature = "audio-files")]
 mod files;
+mod health;
 mod mix;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
@@ -10,6 +11,7 @@ mod spatial;
 mod voice;
 #[cfg(feature = "audio-files")]
 pub use files::SoundLoadStats;
+pub use health::{NativeAudioHealth, NativeAudioState};
 pub use mix::{MixGroup, MixSettings};
 pub use spatial::{Listener2d, SoundSource2d, SpatialLevels};
 #[cfg(test)]
@@ -82,7 +84,7 @@ impl Default for PlayOptions {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AudioStatus {
-    /// The native backend was initialized. See poll diagnostics for stream errors.
+    /// Native output initialized. Use `AudioSystem::native_health` for availability.
     Native,
     Disabled,
     Closing,
@@ -226,6 +228,8 @@ struct VoiceRecord {
     pause_requested: bool,
 }
 
+type VoiceStore = Slots<VoiceRecord, VOICE_LIMIT>;
+
 impl VoiceRecord {
     fn visible(&self) -> bool {
         !self.stopped
@@ -245,6 +249,62 @@ enum Output {
 }
 
 impl Output {
+    fn observe_native(&mut self) -> Option<NativeAudioHealth> {
+        match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Native(session) => Some(session.health()),
+            #[cfg(test)]
+            Self::Headless(session) => session
+                .manager
+                .backend_mut()
+                .native
+                .as_ref()
+                .map(|control| control.health),
+            Self::Disabled => None,
+        }
+    }
+
+    fn shutdown(&mut self, timeout: Duration) -> ShutdownStatus {
+        match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Native(session) => session.shutdown(timeout),
+            #[cfg(test)]
+            Self::Headless(session) => {
+                if let Some(control) = &mut session.manager.backend_mut().native {
+                    control.shutdown_calls += 1;
+                    control.shutdown
+                } else {
+                    ShutdownStatus::Complete
+                }
+            }
+            Self::Disabled => {
+                let _ = timeout;
+                ShutdownStatus::Complete
+            }
+        }
+    }
+
+    fn drain_native_errors(&mut self, report: &mut PollReport) {
+        match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Native(session) => {
+                let backend = session.mixer.manager.backend_mut();
+                health::drain_errors(report, backend.num_stream_errors_discarded(), || {
+                    backend.pop_error()
+                });
+            }
+            #[cfg(test)]
+            Self::Headless(session) => {
+                if let Some(control) = &mut session.manager.backend_mut().native {
+                    health::drain_errors(report, control.dropped, || control.errors.pop_front());
+                }
+            }
+            Self::Disabled => {
+                let _ = report;
+            }
+        }
+    }
+
     fn tracks(&mut self) -> Option<&mut [Option<TrackHandle>; 2]> {
         match self {
             #[cfg(not(target_arch = "wasm32"))]
@@ -272,8 +332,11 @@ impl Output {
 pub struct AudioSystem {
     output: Output,
     sounds: SoundStore,
-    voices: Slots<VoiceRecord, VOICE_LIMIT>,
+    voices: VoiceStore,
     mix: [MixSettings; 3],
+    native_health: Option<NativeAudioHealth>,
+    last_native_stream_error: Option<String>,
+    dropped_native_stream_errors: Option<u64>,
     closing: bool,
     shutdown_result: Option<ShutdownStatus>,
 }
@@ -302,6 +365,7 @@ impl AudioSystem {
         if let Output::Native(session) = &mut system.output {
             session.mixer.initialize_tracks()?;
         }
+        system.observe_native();
         Ok(system)
     }
 
@@ -313,6 +377,9 @@ impl AudioSystem {
             sounds: SoundStore::new(owner),
             voices: Slots::new(owner),
             mix: [MixSettings::default(); 3],
+            native_health: None,
+            last_native_stream_error: None,
+            dropped_native_stream_errors: None,
             closing: false,
             shutdown_result: None,
         })
@@ -336,6 +403,9 @@ impl AudioSystem {
         }
         if self.closing {
             return AudioStatus::Closing;
+        }
+        if self.native_health.is_some() {
+            return AudioStatus::Native;
         }
         match &self.output {
             #[cfg(not(target_arch = "wasm32"))]
@@ -446,6 +516,14 @@ impl AudioSystem {
         } else {
             data
         };
+        // Observe as close to submission as practical. The backend can
+        // transition again between this read and the command enqueue.
+        if self
+            .observe_native()
+            .is_some_and(|health| !health.is_available())
+        {
+            return Err(AudioError::Unavailable);
+        }
         if self.occupied_voices(class) >= class.voice_limit() {
             return Err(AudioError::Capacity("voice class"));
         }
@@ -567,27 +645,30 @@ impl AudioSystem {
             return PollReport::default();
         }
 
-        let report = self.maintain();
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Output::Native(session) = &mut self.output {
-            let mut report = report;
-            let backend = session.mixer.manager.backend_mut();
-            report.dropped_stream_errors = backend.num_stream_errors_discarded();
-            for _ in 0..16 {
-                let Some(error) = backend.pop_error() else {
-                    break;
-                };
-                report.stream_errors += 1;
-                report.last_stream_error = Some(error.to_string());
-            }
-            return report;
+        let mut report = self.maintain();
+        self.output.drain_native_errors(&mut report);
+        if let Some(error) = &report.last_stream_error {
+            self.last_native_stream_error = Some(error.clone());
         }
+        if report.dropped_stream_errors.is_some() {
+            self.dropped_native_stream_errors = report.dropped_stream_errors;
+        }
+        report.dropped_stream_errors = self.dropped_native_stream_errors;
+        self.poll_terminal_output(&mut report);
         report
     }
 
     // Internal admission can reclaim slots without consuming diagnostics.
     fn maintain(&mut self) -> PollReport {
         let mut report = PollReport::default();
+        // An unavailable attached session retains all of its occupancy and
+        // protective owners. Terminal collection waits for both confirmations.
+        if self
+            .observe_native()
+            .is_some_and(|health| !health.is_available())
+        {
+            return report;
+        }
         if let Some(tracks) = self.output.tracks() {
             for track in tracks.iter_mut().flatten() {
                 track.collect_finished_sounds();
@@ -598,11 +679,7 @@ impl AudioSystem {
             report.reclaimed_voices += usize::from(!keep);
             keep
         });
-        self.sounds.retain(|sound| {
-            let keep = sound.live || Arc::strong_count(&sound.samples.frames) != 1;
-            report.reclaimed_sounds += usize::from(!keep);
-            keep
-        });
+        self.reclaim_sounds(&mut report);
         for voice in self.voices.iter_mut().filter(|voice| voice.visible()) {
             match (voice.pause_requested, voice.control.state()) {
                 (true, PlaybackState::Playing) => voice.control.pause(Tween::default()),
@@ -613,20 +690,21 @@ impl AudioSystem {
         report
     }
 
+    fn reclaim_sounds(&mut self, report: &mut PollReport) {
+        self.sounds.retain(|sound| {
+            let keep = sound.live || Arc::strong_count(&sound.samples.frames) != 1;
+            report.reclaimed_sounds += usize::from(!keep);
+            keep
+        });
+    }
+
     /// Stops new work and waits up to the given duration. Poll with zero in updates.
     pub fn shutdown(&mut self, timeout: Duration) -> ShutdownStatus {
         if let Some(status) = self.shutdown_result {
             return status;
         }
         self.closing = true;
-        let status = match &mut self.output {
-            #[cfg(not(target_arch = "wasm32"))]
-            Output::Native(session) => session.shutdown(timeout),
-            _ => {
-                let _ = timeout;
-                ShutdownStatus::Complete
-            }
-        };
+        let status = self.teardown_output(timeout);
         if status.confirmed() {
             self.output = Output::Disabled;
             self.voices.retain(|_| false);
@@ -676,7 +754,8 @@ impl Drop for AudioSystem {
         #[cfg(not(target_arch = "wasm32"))]
         if let Output::Native(session) = std::mem::replace(&mut self.output, Output::Disabled) {
             let samples = std::mem::replace(&mut self.sounds, SoundStore::new(0));
-            session.retain_for_shutdown(samples);
+            let voices = std::mem::replace(&mut self.voices, VoiceStore::new(0));
+            session.retain_for_shutdown(voices, samples);
         }
     }
 }

@@ -1,16 +1,16 @@
 mod send_on_drop;
 
 use std::{
-	panic::{AssertUnwindSafe, catch_unwind},
 	sync::{
 		Arc, Mutex, Weak,
 		atomic::{AtomicU64, Ordering},
-		mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
+		mpsc::{self, RecvTimeoutError, SyncSender},
 	},
 	time::Duration,
 };
 
-use super::{ShutdownStatus, renderer_with_cpu_usage::RendererWithCpuUsage};
+use super::{ShutdownStatus, StreamHealth, renderer_with_cpu_usage::RendererWithCpuUsage};
+use super::stream_health::{PhaseSignal, WorkerObservation, WorkerPhase, report_exit};
 use cpal::{
 	BufferSize, Device, Stream, StreamConfig,
 	traits::{DeviceTrait, HostTrait, StreamTrait},
@@ -36,9 +36,7 @@ enum State {
 
 pub(super) struct StreamManagerController {
 	stop_request: SyncSender<()>,
-	completion: Mutex<Receiver<WorkerExit>>,
-	outcome: Option<WorkerExit>,
-	renderer_lifetime: Weak<()>,
+	observation: WorkerObservation,
 	num_stream_errors_discarded: Arc<AtomicU64>,
 	handled_stream_error_consumer: Mutex<Consumer<cpal::Error>>,
 }
@@ -48,31 +46,13 @@ impl StreamManagerController {
 		let _ = self.stop_request.try_send(());
 	}
 
+	pub fn health(&mut self) -> StreamHealth {
+		self.observation.health()
+	}
+
 	pub fn shutdown(&mut self, timeout: Duration) -> ShutdownStatus {
 		self.stop();
-		let outcome = match self.outcome {
-			Some(outcome) => outcome,
-			None => match self
-				.completion
-				.get_mut()
-				.expect("completion mutex poisoned")
-				.recv_timeout(timeout)
-			{
-				Ok(outcome) => {
-					self.outcome = Some(outcome);
-					outcome
-				}
-				Err(RecvTimeoutError::Timeout) => return ShutdownStatus::Pending,
-				Err(RecvTimeoutError::Disconnected) => return ShutdownStatus::Unconfirmed,
-			},
-		};
-		if self.renderer_lifetime.strong_count() != 0 {
-			return ShutdownStatus::Pending;
-		}
-		match outcome {
-			WorkerExit::Normal => ShutdownStatus::Complete,
-			WorkerExit::Panicked => ShutdownStatus::WorkerPanicked,
-		}
+		self.observation.wait_for_shutdown(timeout)
 	}
 
 	#[must_use]
@@ -87,12 +67,6 @@ impl StreamManagerController {
 			.pop()
 			.ok()
 	}
-}
-
-#[derive(Clone, Copy)]
-enum WorkerExit {
-	Normal,
-	Panicked,
 }
 
 /// Starts a cpal stream and restarts it if needed
@@ -117,6 +91,8 @@ impl StreamManager {
 		let (stop_request, stop_receiver) = mpsc::sync_channel(1);
 		let (send_completion, completion) = mpsc::sync_channel(1);
 		let (send_startup, startup) = mpsc::sync_channel(1);
+		let phase = Arc::new(PhaseSignal::new());
+		let worker_phase = phase.clone();
 
 		let num_stream_errors_discarded = Arc::new(AtomicU64::new(0));
 		let num_stream_errors_discarded_clone = num_stream_errors_discarded.clone();
@@ -127,9 +103,7 @@ impl StreamManager {
 		std::thread::Builder::new()
 			.name("kira-cpal-stream-manager".into())
 			.spawn(move || {
-				// The inner closure owns the stream manager and its state. Both a
-				// normal return and unwinding destroy that state before reporting.
-				let result = catch_unwind(AssertUnwindSafe(move || {
+				report_exit(send_completion, move || {
 					let mut stream_manager = StreamManager {
 						state: State::Idle { renderer },
 						device_id: device_id(&device),
@@ -137,18 +111,21 @@ impl StreamManager {
 						custom_device,
 						buffer_size,
 					};
+					let stopping = worker_phase.mark_stopping_on_drop();
 					let mut unhandled_stream_error_consumer = match stream_manager.start_stream(
 						&device,
 						&mut config,
 						num_stream_errors_discarded.clone(),
 					) {
 						Ok(consumer) => {
+							worker_phase.publish(WorkerPhase::Running);
 							if send_startup.send(Ok(())).is_err() {
 								return;
 							}
 							consumer
 						}
 						Err(error) => {
+							drop(stopping);
 							drop(stream_manager);
 							let _ = send_startup.send(Err(error));
 							return;
@@ -158,18 +135,13 @@ impl StreamManager {
 						stop_receiver.recv_timeout(CHECK_STREAM_INTERVAL)
 					{
 						stream_manager.check_stream(
+							&worker_phase,
 							&mut unhandled_stream_error_consumer,
 							&mut handled_stream_error_producer,
 							&num_stream_errors_discarded,
 						);
 					}
-				}));
-				let outcome = if result.is_ok() {
-					WorkerExit::Normal
-				} else {
-					WorkerExit::Panicked
-				};
-				let _ = send_completion.send(outcome);
+				});
 			})
 			.map_err(Error::StreamWorkerSpawn)?;
 
@@ -179,9 +151,7 @@ impl StreamManager {
 
 		Ok(StreamManagerController {
 			stop_request,
-			completion: Mutex::new(completion),
-			outcome: None,
-			renderer_lifetime,
+			observation: WorkerObservation::new(phase, completion, renderer_lifetime),
 			num_stream_errors_discarded: num_stream_errors_discarded_clone,
 			handled_stream_error_consumer: Mutex::new(handled_stream_error_consumer),
 		})
@@ -190,6 +160,7 @@ impl StreamManager {
 	/// Restarts the stream if the audio device gets disconnected.
 	fn check_stream(
 		&mut self,
+		phase: &PhaseSignal,
 		unhandled_stream_error_consumer: &mut Consumer<cpal::Error>,
 		handled_stream_error_producer: &mut Producer<cpal::Error>,
 		num_stream_errors_discarded: &Arc<AtomicU64>,
@@ -199,16 +170,12 @@ impl StreamManager {
 				match error.kind() {
 					// check for device disconnection
 					cpal::ErrorKind::DeviceNotAvailable | cpal::ErrorKind::StreamInvalidated => {
-						self.stop_stream();
-						if let Ok((device, mut config)) = default_device_and_config() {
-							// TODO: gracefully handle errors that occur in this function
-							*unhandled_stream_error_consumer = self
-								.start_stream(
-									&device,
-									&mut config,
-									num_stream_errors_discarded.clone(),
-								)
-								.unwrap();
+						if let Some(consumer) = self.restart_stream(
+							phase,
+							|| default_device_and_config().ok(),
+							num_stream_errors_discarded,
+						) {
+							*unhandled_stream_error_consumer = consumer;
 						}
 					}
 					// cpal::ErrorKind::BackendSpecific { err: _ } | StreamError::BufferUnderrun => {}
@@ -227,18 +194,35 @@ impl StreamManager {
 			// see: https://github.com/tesselode/kira/issues/38
 			#[cfg(not(target_os = "macos"))]
 			if !self.custom_device {
-				if let Ok((device, mut config)) = default_device_and_config() {
+				if let Ok((device, config)) = default_device_and_config() {
 					let device_id = device_id(&device);
 					let sample_rate = config.sample_rate;
 					if device_id != self.device_id || sample_rate != self.sample_rate {
-						self.stop_stream();
-						*unhandled_stream_error_consumer = self
-							.start_stream(&device, &mut config, num_stream_errors_discarded.clone())
-							.unwrap();
+						if let Some(consumer) = self.restart_stream(
+							phase,
+							|| Some((device, config)),
+							num_stream_errors_discarded,
+						) {
+							*unhandled_stream_error_consumer = consumer;
+						}
 					}
 				}
 			}
 		}
+	}
+
+	fn restart_stream(
+		&mut self,
+		phase: &PhaseSignal,
+		replacement: impl FnOnce() -> Option<(Device, StreamConfig)>,
+		discarded: &Arc<AtomicU64>,
+	) -> Option<Consumer<cpal::Error>> {
+		phase.restart(|| {
+			self.stop_stream();
+			let (device, mut config) = replacement()?;
+			// Preserve the existing failed-start panic and recovery policy.
+			Some(self.start_stream(&device, &mut config, discarded.clone()).unwrap())
+		})
 	}
 
 	fn start_stream(

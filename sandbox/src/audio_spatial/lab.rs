@@ -4,7 +4,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use gamorama5000_engine::audio::{
-    AudioStatus, AudioSystem, MixGroup, SoundClass, SoundHandle, SoundSource2d, VoiceHandle,
+    AudioStatus, AudioSystem, MixGroup, NativeAudioHealth, SoundClass, SoundHandle, SoundSource2d,
+    VoiceHandle,
 };
 use gamorama5000_engine::physics::events::ContactTransition;
 use gamorama5000_engine::{Draw2d, InputState, Key, WindowConfig, run};
@@ -52,6 +53,7 @@ struct Lab {
     report_elapsed: Duration,
     stream_errors: u64,
     dropped_errors: Option<u64>,
+    reported_health: Option<NativeAudioHealth>,
 }
 
 impl Lab {
@@ -83,6 +85,7 @@ impl Lab {
             report_elapsed: Duration::ZERO,
             stream_errors: 0,
             dropped_errors: None,
+            reported_health: None,
         })
     }
 
@@ -209,6 +212,14 @@ impl Lab {
             Mode::Resources => self.bank.controls(&mut self.audio, input),
             Mode::Physics => self.physics(delta, input),
         }
+        let health = self.audio.native_health();
+        if health != self.reported_health {
+            self.reported_health = health;
+            println!(
+                "Lab native health | available={} snapshot={health:?}",
+                health.is_some_and(NativeAudioHealth::is_available)
+            );
+        }
         self.report_elapsed += delta;
         if pressed(Key::F3)
             || (self.mode == Mode::Spatial && self.report_elapsed >= Duration::from_secs(1))
@@ -304,11 +315,17 @@ impl Lab {
         }
         if full {
             println!(
-                "Lab diagnostics | mode={:?} status={:?} stream_errors={} dropped={:?} | Native indicates startup only",
+                "Lab diagnostics | mode={:?} status={:?} stream_errors={} dropped={:?}",
                 self.mode,
                 self.audio.status(),
                 self.stream_errors,
                 self.dropped_errors
+            );
+            let health = self.audio.native_health();
+            println!(
+                "Lab output snapshot | available={} health={health:?} last_stream_error={:?}",
+                health.is_some_and(NativeAudioHealth::is_available),
+                self.audio.last_native_stream_error()
             );
             report_counts(&self.audio, "snapshot");
             for group in GROUPS {
@@ -403,6 +420,21 @@ impl Lab {
         if self.audio.status() == AudioStatus::Disabled {
             draw.draw_line([width - 51.0, 18.0], [width - 27.0, 41.0], 3.0, neutral());
             draw.draw_line([width - 51.0, 41.0], [width - 27.0, 18.0], 3.0, neutral());
+        } else if self
+            .audio
+            .native_health()
+            .is_some_and(|health| !health.is_available())
+        {
+            let center = [width - 39.0, 30.0];
+            let points = [
+                [center[0], 17.0],
+                [center[0] + 13.0, 30.0],
+                [center[0], 43.0],
+                [center[0] - 13.0, 30.0],
+            ];
+            for (index, point) in points.into_iter().enumerate() {
+                draw.draw_line(point, points[(index + 1) % points.len()], 2.0, gold());
+            }
         }
     }
 }

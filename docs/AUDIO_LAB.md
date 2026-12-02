@@ -59,7 +59,7 @@ The bottom occupancy rows show 30 effect slots and two music slots using authori
 2. Tab selects an effect. Space pauses it without releasing its slot. Press U while voices remain live to invalidate their shared effect asset handle. Its decoded bytes remain charged while retired. B can register a replacement separately.
 3. Press Backspace to stop the bank. Wait for `Lab poll reclaimed` and compare the retained bytes and occupied counts. Maintenance collects both tracks without a new play request.
 
-`Native` confirms initialization. F3 shows diagnostic counts, dropped-error observations and transport snapshots. A lack of errors is not proof of continued output. The previous Windows endpoint probe reported 44,100 Hz, eight channels and a supported buffer range of 441 frames. The lab did not re-query endpoint configuration or observe physical speaker routing. Confirmed terminal running-state health remains outstanding and needs separately reviewed backend work. [Backend-health findings and proposal](AUDIO_BACKEND_HEALTH.md)
+`Native` confirms initialization. F3 separates observed availability, typed worker state, renderer release and confirmed teardown from requested settings, observed voice transport and stream diagnostics. Changes in native health are printed once per new snapshot. A gold outline diamond indicates a known unavailable native snapshot, and the neutral cross indicates disabled audio. A lack of errors cannot establish continued output. The Windows endpoint probe reported 44,100 Hz, eight channels and a supported 441-frame buffer. The lab did not re-query endpoint configuration or observe physical speaker routing. [Health states and removable endpoint procedure](AUDIO_BACKEND_HEALTH.md)
 
 ## Owner listening on desktop and laptop
 
