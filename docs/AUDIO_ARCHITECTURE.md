@@ -1,7 +1,8 @@
 # Audio architecture and feasibility proposal
 
 010B.2 implements the initial asset and voice lifecycle described in the
-proposal. The current API and verified behavior are documented separately.
+proposal. 010B.3 adds fixed group routing and listener-relative stereo
+playback. The current API and verified behavior are documented separately.
 The procedural audio extension path below remains a proposal.
 [Production audio](AUDIO.md)
 

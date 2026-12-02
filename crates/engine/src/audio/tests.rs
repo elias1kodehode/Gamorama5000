@@ -2,6 +2,8 @@ use super::*;
 use kira::Frame;
 use kira::backend::Renderer;
 
+mod routing;
+
 pub(super) struct Capture(Option<Renderer>);
 
 impl Backend for Capture {
@@ -20,17 +22,17 @@ impl Backend for Capture {
 
 fn headless() -> AudioSystem {
     let mut audio = AudioSystem::disabled().unwrap();
-    audio.output = Output::Headless(Box::new(
-        kira::AudioManager::new(manager_settings()).unwrap(),
-    ));
+    let mut mixer = mix::Mixer::new(kira::AudioManager::new(manager_settings()).unwrap());
+    mixer.initialize_tracks().unwrap();
+    audio.output = Output::Headless(Box::new(mixer));
     audio
 }
 
 fn render(audio: &mut AudioSystem, frames: usize) -> Vec<f32> {
-    let Output::Headless(manager) = &mut audio.output else {
+    let Output::Headless(mixer) = &mut audio.output else {
         panic!("expected capture backend")
     };
-    let renderer = manager.backend_mut().0.as_mut().unwrap();
+    let renderer = mixer.manager.backend_mut().0.as_mut().unwrap();
     let mut output = vec![0.0; frames * 2];
     for chunk in output.chunks_mut(256) {
         renderer.on_start_processing();
@@ -352,23 +354,28 @@ fn native_drop_retains_protection_and_blocks_replacement() {
 
     let (entered_tx, entered) = mpsc::sync_channel(1);
     let (release, release_rx) = mpsc::sync_channel(1);
-    let mut audio = AudioSystem::disabled().unwrap();
-    audio.output = Output::Native(Box::new(
-        native::Native::open_with(AudioManagerSettings {
-            main_track_builder: MainTrackBuilder::new()
-                .sound_capacity(VOICE_LIMIT)
-                .with_built_effect(Box::new(Gate(entered_tx, release_rx))),
-            ..manager_settings()
-        })
-        .unwrap(),
-    ));
+    let mut audio = AudioSystem::open_native_with(AudioManagerSettings {
+        main_track_builder: MainTrackBuilder::new()
+            .sound_capacity(0)
+            .with_built_effect(Box::new(Gate(entered_tx, release_rx))),
+        ..manager_settings()
+    })
+    .unwrap();
     let s = audio
         .insert_pcm(48_000, 1, &[0.005; 4800], SoundClass::Effect)
         .unwrap();
+    let music = audio
+        .insert_pcm(48_000, 1, &[0.003; 4800], SoundClass::Music)
+        .unwrap();
     let sample = Arc::downgrade(&audio.live_sound(s).unwrap().samples.frames);
+    let music_sample = Arc::downgrade(&audio.live_sound(music).unwrap().samples.frames);
     let voice = audio.play(s, looping()).unwrap();
+    let music_voice = audio.play(music, looping()).unwrap();
     let started = Instant::now();
-    while audio.voice_state(voice).unwrap().position_seconds <= 0.0 {
+    while [voice, music_voice]
+        .into_iter()
+        .any(|voice| audio.voice_state(voice).unwrap().position_seconds <= 0.0)
+    {
         assert!(started.elapsed() < Duration::from_secs(2));
         std::thread::sleep(Duration::from_millis(2));
     }
@@ -381,6 +388,7 @@ fn native_drop_retains_protection_and_blocks_replacement() {
     // Exercise the implicit Drop fallback with a still-running owner.
     drop(audio);
     assert!(sample.upgrade().is_some());
+    assert!(music_sample.upgrade().is_some());
     assert!(matches!(
         AudioSystem::open(),
         Err(AudioError::NativeSessionBusy)
@@ -396,12 +404,47 @@ fn native_drop_retains_protection_and_blocks_replacement() {
         std::thread::sleep(Duration::from_millis(2));
     }
     assert!(sample.upgrade().is_none());
+    assert!(music_sample.upgrade().is_none());
     let mut next = AudioSystem::open().unwrap();
     assert_eq!(
         next.shutdown(Duration::from_secs(2)),
         ShutdownStatus::Complete
     );
     println!(
-        "native Drop held samples through a stalled shutdown; reaped them and reopened only after confirmation"
+        "native Drop held both groups' samples through a stalled shutdown; reaped them and reopened only after confirmation"
     );
+
+    let (entered_tx, entered) = mpsc::sync_channel(1);
+    let (release, release_rx) = mpsc::sync_channel(1);
+    let mut settings = manager_settings();
+    settings.capacities.sub_track_capacity = 1;
+    settings.main_track_builder = settings
+        .main_track_builder
+        .with_built_effect(Box::new(Gate(entered_tx, release_rx)));
+    assert!(matches!(
+        AudioSystem::open_native_with(settings),
+        Err(AudioError::Backend(_))
+    ));
+    entered.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(matches!(
+        AudioSystem::open(),
+        Err(AudioError::NativeSessionBusy)
+    ));
+    release.send(()).unwrap();
+    let started = Instant::now();
+    let mut next = loop {
+        match AudioSystem::open() {
+            Ok(next) => break next,
+            Err(AudioError::NativeSessionBusy) => {
+                assert!(started.elapsed() < Duration::from_secs(2));
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            Err(error) => panic!("native replacement: {error}"),
+        }
+    };
+    assert_eq!(
+        next.shutdown(Duration::from_secs(2)),
+        ShutdownStatus::Complete
+    );
+    println!("partial track initialization held the native permit until confirmed worker exit");
 }

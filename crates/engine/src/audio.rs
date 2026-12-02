@@ -1,13 +1,17 @@
 //! Short, reusable PCM sounds and bounded playback through Kira.
 #[cfg(feature = "audio-files")]
 mod files;
+mod mix;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 mod samples;
 mod slots;
+mod spatial;
 mod voice;
 #[cfg(feature = "audio-files")]
 pub use files::SoundLoadStats;
+pub use mix::{MixGroup, MixSettings};
+pub use spatial::{Listener2d, SoundSource2d, SpatialLevels};
 #[cfg(test)]
 mod tests;
 
@@ -18,7 +22,7 @@ use std::time::Duration;
 use kira::backend::Backend;
 use kira::sound::PlaybackState;
 use kira::sound::static_sound::{StaticSoundData, StaticSoundHandle, StaticSoundSettings};
-use kira::track::{MainTrackBuilder, MainTrackHandle};
+use kira::track::{MainTrackBuilder, TrackHandle};
 use kira::{AudioManagerSettings, Capacities, Decibels, Tween};
 
 use samples::{MAX_RETAINED_BYTES, Samples};
@@ -46,6 +50,13 @@ impl SoundClass {
         match self {
             Self::Effect => 30,
             Self::Music => 2,
+        }
+    }
+
+    fn track_index(self) -> usize {
+        match self {
+            Self::Effect => 0,
+            Self::Music => 1,
         }
     }
 }
@@ -133,6 +144,7 @@ pub struct PollReport {
 pub enum AudioError {
     InvalidPcm(&'static str),
     InvalidPlayback(&'static str),
+    InvalidSpatial(&'static str),
     Limit(&'static str),
     Capacity(&'static str),
     ForeignHandle,
@@ -154,6 +166,7 @@ impl fmt::Display for AudioError {
         match self {
             Self::InvalidPcm(reason) => write!(f, "invalid PCM: {reason}"),
             Self::InvalidPlayback(reason) => write!(f, "invalid playback setting: {reason}"),
+            Self::InvalidSpatial(reason) => write!(f, "invalid spatial audio input: {reason}"),
             Self::Limit(limit) => write!(f, "audio limit exceeded: {limit}"),
             Self::Capacity(reason) => write!(f, "audio capacity exhausted: {reason}"),
             Self::ForeignHandle => f.write_str("audio handle belongs to a different manager"),
@@ -227,18 +240,30 @@ enum Output {
     #[cfg(not(target_arch = "wasm32"))]
     Native(Box<native::Native>),
     #[cfg(test)]
-    Headless(Box<kira::AudioManager<tests::Capture>>),
+    Headless(Box<mix::Mixer<tests::Capture>>),
     Disabled,
 }
 
 impl Output {
-    fn track(&mut self) -> Option<&mut MainTrackHandle> {
+    fn tracks(&mut self) -> Option<&mut [Option<TrackHandle>; 2]> {
         match self {
             #[cfg(not(target_arch = "wasm32"))]
-            Self::Native(session) => Some(session.manager.main_track()),
+            Self::Native(session) => Some(&mut session.mixer.tracks),
             #[cfg(test)]
-            Self::Headless(session) => Some(session.main_track()),
+            Self::Headless(session) => Some(&mut session.tracks),
             Self::Disabled => None,
+        }
+    }
+
+    fn set_level(&mut self, group: MixGroup, gain: f32) {
+        match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Native(session) => session.mixer.set_level(group, gain),
+            #[cfg(test)]
+            Self::Headless(session) => session.set_level(group, gain),
+            Self::Disabled => {
+                let _ = (group, gain);
+            }
         }
     }
 }
@@ -248,6 +273,7 @@ pub struct AudioSystem {
     output: Output,
     sounds: SoundStore,
     voices: Slots<VoiceRecord, VOICE_LIMIT>,
+    mix: [MixSettings; 3],
     closing: bool,
     shutdown_result: Option<ShutdownStatus>,
 }
@@ -255,17 +281,28 @@ pub struct AudioSystem {
 impl AudioSystem {
     /// Opens the default device. OS initialization may block.
     pub fn open() -> Result<Self, AudioError> {
-        let mut system = Self::disabled()?;
         #[cfg(not(target_arch = "wasm32"))]
         {
-            system.output = Output::Native(Box::new(native::Native::open()?));
-            Ok(system)
+            Self::open_native_with(manager_settings())
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = &mut system;
             Err(AudioError::Unavailable)
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn open_native_with(
+        settings: AudioManagerSettings<kira::backend::cpal::CpalBackend>,
+    ) -> Result<Self, AudioError> {
+        let mut system = Self::disabled()?;
+        system.output = Output::Native(Box::new(native::Native::open_with(settings)?));
+        // Install the session before adding tracks so a partial failure uses
+        // AudioSystem's confirmed shutdown and abandonment path.
+        if let Output::Native(session) = &mut system.output {
+            session.mixer.initialize_tracks()?;
+        }
+        Ok(system)
     }
 
     /// Creates a headless asset owner. Playback returns Unavailable.
@@ -275,6 +312,7 @@ impl AudioSystem {
             output: Output::Disabled,
             sounds: SoundStore::new(owner),
             voices: Slots::new(owner),
+            mix: [MixSettings::default(); 3],
             closing: false,
             shutdown_result: None,
         })
@@ -412,7 +450,8 @@ impl AudioSystem {
         let id = self.voices.reserve()?;
         let (control, lifetime) = self
             .output
-            .track()
+            .tracks()
+            .and_then(|tracks| tracks[class.track_index()].as_mut())
             .ok_or(AudioError::Unavailable)?
             .play(TrackedSound(data))
             .map_err(|_| AudioError::Capacity("backend sound slots"))?;
@@ -484,12 +523,37 @@ impl AudioSystem {
     }
 
     pub fn set_master_gain(&mut self, gain: f32) -> Result<(), AudioError> {
+        self.set_group_gain(MixGroup::Master, gain)
+    }
+
+    /// Returns the application's remembered values, including when disabled.
+    pub fn mix_settings(&self, group: MixGroup) -> MixSettings {
+        self.mix[group.index()]
+    }
+
+    /// Sets the remembered gain. Disabled audio still accepts settings.
+    pub fn set_group_gain(&mut self, group: MixGroup, gain: f32) -> Result<(), AudioError> {
         self.ensure_open()?;
         validate_gain(gain)?;
-        self.output
-            .track()
-            .ok_or(AudioError::Unavailable)?
-            .set_volume(db(gain), Tween::default());
+        let settings = &mut self.mix[group.index()];
+        if settings.gain != gain {
+            settings.gain = gain;
+            if !settings.muted {
+                self.output.set_level(group, gain);
+            }
+        }
+        Ok(())
+    }
+
+    /// Mutes a group or restores its remembered gain with a backend ramp.
+    pub fn set_group_muted(&mut self, group: MixGroup, muted: bool) -> Result<(), AudioError> {
+        self.ensure_open()?;
+        let settings = &mut self.mix[group.index()];
+        if settings.muted != muted {
+            settings.muted = muted;
+            self.output
+                .set_level(group, if muted { 0.0 } else { settings.gain });
+        }
         Ok(())
     }
 
@@ -505,7 +569,7 @@ impl AudioSystem {
         #[cfg(not(target_arch = "wasm32"))]
         if let Output::Native(session) = &mut self.output {
             let mut report = report;
-            let backend = session.manager.backend_mut();
+            let backend = session.mixer.manager.backend_mut();
             report.dropped_stream_errors = backend.num_stream_errors_discarded();
             for _ in 0..16 {
                 let Some(error) = backend.pop_error() else {
@@ -522,8 +586,10 @@ impl AudioSystem {
     // Internal admission can reclaim slots without consuming diagnostics.
     fn maintain(&mut self) -> PollReport {
         let mut report = PollReport::default();
-        if let Some(track) = self.output.track() {
-            track.collect_finished_sounds();
+        if let Some(tracks) = self.output.tracks() {
+            for track in tracks.iter_mut().flatten() {
+                track.collect_finished_sounds();
+            }
         }
         self.voices.retain(|voice| {
             let keep = voice.lifetime.strong_count() != 0;
@@ -650,9 +716,9 @@ where
     B::Settings: Default,
 {
     AudioManagerSettings {
-        main_track_builder: MainTrackBuilder::new().sound_capacity(VOICE_LIMIT),
+        main_track_builder: MainTrackBuilder::new().sound_capacity(0),
         capacities: Capacities {
-            sub_track_capacity: 0,
+            sub_track_capacity: 2,
             send_track_capacity: 0,
             clock_capacity: 0,
             modulator_capacity: 0,

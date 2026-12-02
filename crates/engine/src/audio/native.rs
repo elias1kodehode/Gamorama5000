@@ -5,7 +5,8 @@ use std::time::Duration;
 use kira::backend::cpal::CpalBackend;
 use kira::{AudioManager, AudioManagerSettings};
 
-use super::{AudioError, ShutdownStatus, SoundStore, manager_settings, shutdown_status};
+use super::mix::Mixer;
+use super::{AudioError, ShutdownStatus, SoundStore, shutdown_status};
 
 static OWNED: AtomicBool = AtomicBool::new(false);
 static CLOSING: Mutex<Option<ClosingNative>> = Mutex::new(None);
@@ -19,7 +20,7 @@ impl Drop for Permit {
 }
 
 pub(super) struct Native {
-    pub manager: AudioManager<CpalBackend>,
+    pub mixer: Mixer<CpalBackend>,
     _permit: Permit,
 }
 
@@ -29,10 +30,6 @@ struct ClosingNative {
 }
 
 impl Native {
-    pub fn open() -> Result<Self, AudioError> {
-        Self::open_with(manager_settings())
-    }
-
     pub(super) fn open_with(
         settings: AudioManagerSettings<CpalBackend>,
     ) -> Result<Self, AudioError> {
@@ -44,13 +41,13 @@ impl Native {
         let manager =
             AudioManager::new(settings).map_err(|error| AudioError::Backend(error.to_string()))?;
         Ok(Self {
-            manager,
+            mixer: Mixer::new(manager),
             _permit: permit,
         })
     }
 
     pub fn shutdown(&mut self, timeout: Duration) -> ShutdownStatus {
-        shutdown_status(self.manager.backend_mut().shutdown(timeout))
+        shutdown_status(self.mixer.manager.backend_mut().shutdown(timeout))
     }
 
     pub fn retain_for_shutdown(self: Box<Self>, samples: SoundStore) {

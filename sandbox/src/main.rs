@@ -10,6 +10,8 @@ use gamorama5000_engine::{
 mod assets_demo;
 #[cfg(feature = "audio")]
 mod audio_demo;
+#[cfg(feature = "audio")]
+mod audio_spatial;
 mod ecs_demo;
 mod physics_demo;
 mod physics_lab;
@@ -40,7 +42,8 @@ fn main() -> ExitCode {
             | "--physics-interaction"
             | "--physics-lab"
             | "--assets"
-            | "--audio",
+            | "--audio"
+            | "--audio-spatial",
         ) => {}
         Some("-h" | "--help") => {
             println!(
@@ -52,7 +55,9 @@ fn main() -> ExitCode {
                 "--assets [--asset-root DIR] [--scene-texture KEY] opens the PNG atlas demonstration."
             );
             #[cfg(feature = "audio")]
-            println!("--audio [--disabled-audio | --strict-audio] opens the audio demonstration.");
+            println!(
+                "--audio and --audio-spatial [--disabled-audio | --strict-audio] open audio demonstrations."
+            );
             return ExitCode::SUCCESS;
         }
         _ => {
@@ -71,8 +76,10 @@ fn main() -> ExitCode {
     match mode {
         #[cfg(feature = "audio")]
         Some("--audio") => return audio_demo::run_demo(config, arguments),
+        #[cfg(feature = "audio")]
+        Some("--audio-spatial") => return audio_spatial::run_demo(config, arguments),
         #[cfg(not(feature = "audio"))]
-        Some("--audio") => {
+        Some("--audio" | "--audio-spatial") => {
             eprintln!("The audio demonstration requires the audio feature.");
             return ExitCode::FAILURE;
         }

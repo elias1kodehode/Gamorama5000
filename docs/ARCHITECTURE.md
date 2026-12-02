@@ -401,6 +401,14 @@ closing slot holds an abandoned native session until teardown is confirmed.
 Optional file decoding reuses canonical asset paths and runs synchronously
 at explicit load boundaries. [Production audio](AUDIO.md)
 
+010B.3 routes effects and music through two fixed child tracks. The
+master controls the combined output and has no direct voice capacity.
+Both child handles stay with the backend owner through confirmed
+shutdown. Optional listener-relative attenuation and stereo pan use
+world coordinates. The sandbox derives playback requests from committed
+physics events and owns scene loops separately from global music.
+Physics, scene and audio remain independently usable. [Routing and spatial API](AUDIO.md#routing-and-static-music)
+
 ## Planned systems
 
 The project plans to build its own rendering engine, entity component system,

@@ -439,6 +439,26 @@ The first command falls back to disabled audio if native initialization fails. U
 
 Start at low device volume when checking the sounds. The terminal reports availability and voice counts at transitions. [Audio API, resource limits and listening checklist](docs/AUDIO.md)
 
+### Spatial audio and music sandbox
+
+```powershell
+cargo run --offline --locked --release -p gamorama5000-sandbox --features audio-files -- --audio-spatial --strict-audio
+cargo run --offline --locked --release -p gamorama5000-sandbox --features audio -- --audio-spatial --disabled-audio
+```
+
+The blue triangle is the listener and its short line points to its right. The diamond is a looping emitter and its circle marks the audible range. Falling disks make contact sounds and the outlined sensor has a separate cue. The three bars at the top left show requested master, effects and music gains in order. A slash indicates mute. The spatial sandbox uses generated sounds and also works with `audio` alone.
+
+| Keys | Action |
+| --- | --- |
+| W/A/S/D, Q/E | Move the listener and rotate its right direction. |
+| Arrows, L, Enter | Move the emitter, toggle its loop, or request a positional one-shot there. |
+| 1/2/3, J/K, H | Select master/effects/music, lower or raise its gain, or mute/unmute. |
+| M, B | Start the selected melody as a loop or one-shot when music is idle. |
+| N, Space, X | Crossfade to the other loop, pause/resume music, or stop the music voices. |
+| P, F5, F6, F2 | Pause physics, activate a valid replacement, reject an invalid candidate, or print help. |
+
+F5 replaces the scene loop and leaves any global music playing. F6 keeps both. [Spatial API, physics delivery and listening checklist](docs/AUDIO.md#spatial-sandbox-verification)
+
 ## Manual Windows smoke check
 
 In `--sprites`, inspect the red, green, blue, and transparent cells.

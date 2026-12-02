@@ -428,11 +428,21 @@ to the eight resolved Symphonia packages and `triple_buffer` 9.0.1, subject
 to corresponding source and notices. [Production audio](AUDIO.md) ·
 [Dependency licensing](DEPENDENCY_LICENSING.md)
 
+010B.3 uses fixed effects and music child tracks so independent group
+levels and mutes preserve the existing 30/2 admission limits. The master
+has no direct voices. The backend owner keeps both child-track handles
+through confirmed shutdown. Positional gain and stereo pan are calculated
+from caller-supplied world coordinates and the original base gain.
+Applications own scene loops, global music and event deduplication.
+The reviewed backend and its dependencies remain pinned. Stream errors
+stay diagnostic because the available backend interface cannot confirm
+runtime worker liveness. [Production audio](AUDIO.md)
+
 ## Future proposals
 
-Group mixing, positional audio and potential procedural audio extensions
-remain proposals. The current audio asset interface already accepts
-application-generated PCM. [Audio design proposal](AUDIO_ARCHITECTURE.md)
+A nonblocking backend health signal and potential procedural audio
+extensions remain proposals. The current audio asset interface already
+accepts application-generated PCM. [Audio design proposal](AUDIO_ARCHITECTURE.md)
 
 Render interpolation requires a separate decision. Viewport policy,
 render resolution and UI scaling are separate future developer controls.

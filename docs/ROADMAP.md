@@ -117,14 +117,15 @@ preload and dependency licensing inventory, with a native atlas
 demonstration. [Asset management](ASSET_MANAGEMENT.md) ?
 [Dependency licensing](DEPENDENCY_LICENSING.md)
 010B.2 implements native audio and the bounded asset and voice lifecycle.
-Subsequent audio assignments remain proposals. Each dependency gate
+010B.3 adds fixed mixing groups, spatial playback and a small physics
+integration example. Subsequent audio assignments remain proposals. Each dependency gate
 requires owner approval and a scoped resolution audit. [Production audio](AUDIO.md)
 
 | Assignment | Objective and required functionality | Prerequisites | Correctness and verification | Deferred |
 | --- | --- | --- | --- | --- |
 | 010B.1 (implemented) | Asset root and validated logical paths. Load static PNG textures, cache them by file and filtering policy, and preserve generated RGBA8 through the existing upload API. | Approve asset contract and optional PNG dependency. | Headless path, bounds, malformed-input and cache/publication tests. Windows upload, sharing, sprite/atlas visuals and startup cleanup. | Dynamic GPU unloading, arbitrary image formats, async loading and hot reload. |
 | 010B.2 (implemented) | Checked PCM, bounded WAV/Vorbis decoding, shared static assets, independent voices and disabled audio. | 010B.1 root policy and the approved Kira lifecycle patch, CPAL and Symphonia graph. | Captured stereo samples, corrupt-input and reclamation tests, Windows native smoke, bounded timing observations. Owner listening is pending. | General streaming, device recovery, custom real-time sources, generalized mixing graph. |
-| 010B.3 | Integrate a bounded decoded music loop, master/music/SFX controls and 2D panning. Connect selected gameplay events through application glue. | 010B.2 verified voice and decoded-memory contracts. | Headless group and positional mapping, event deduplication across ticks, failure and lifetime tests. Windows channel and loop listening, contact/use-trigger smoke and a bounded load observation. | Streaming unless the soundtrack demonstrably exceeds the budget, general 3D audio, impact synthesis and automatic ECS emitters. |
+| 010B.3 (implemented) | Static music, master/music/effects controls, 2D attenuation and stereo pan, and physics-event audio in the sandbox. | 010B.2 verified voice and decoded-memory contracts. | Headless stereo and lifetime tests, event deduplication and rollback tests, Windows controls and scene smoke, bounded release measurements. Owner listening is pending. | Streaming, 3D audio, real-time synthesis, automatic ECS emitters and confirmed runtime backend health. |
 | 010C | Add a selectable laboratory using the production asset and audio APIs. Exercise file/PCM reuse, overlap, group controls, panning, capacity, disabled output and shutdown. | 010B.3 production integration. | Preserve earlier modes. Verify lab controls, Windows output and owner listening. Collect a few CPU/buffer-budget observations and document caveats. | Visual sound editor, extensive tuning, custom mixer and large benchmark campaign. |
 
 [Asset architecture proposal](ASSET_ARCHITECTURE.md) ?

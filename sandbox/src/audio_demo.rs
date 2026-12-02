@@ -1,3 +1,4 @@
+use std::error::Error;
 use std::f32::consts::TAU;
 use std::ffi::OsString;
 use std::process::ExitCode;
@@ -7,7 +8,7 @@ use gamorama5000_engine::audio::{
     AudioError, AudioStatus, AudioSystem, PlayOptions, ShutdownStatus, SoundClass, SoundHandle,
     VoiceHandle,
 };
-use gamorama5000_engine::{Color, Draw2d, InputState, Key, WindowConfig, run};
+use gamorama5000_engine::{ApplicationError, Color, Draw2d, InputState, Key, WindowConfig, run};
 
 const RATE: u32 = 48_000;
 
@@ -258,24 +259,21 @@ fn controls() {
     );
 }
 
-pub(super) fn run_demo(mut config: WindowConfig, args: impl Iterator<Item = OsString>) -> ExitCode {
+pub(super) fn open_audio(
+    args: impl Iterator<Item = OsString>,
+) -> Result<AudioSystem, Box<dyn Error>> {
     let mut disabled = false;
     let mut strict = false;
     for arg in args {
         match arg.to_str() {
             Some("--disabled-audio") => disabled = true,
             Some("--strict-audio") => strict = true,
-            _ => {
-                eprintln!("Unknown audio option {arg:?}");
-                return ExitCode::FAILURE;
-            }
+            _ => return Err(format!("Unknown audio option {arg:?}").into()),
         }
     }
     if strict && disabled {
-        eprintln!("Choose either disabled or strict audio");
-        return ExitCode::FAILURE;
+        return Err("Choose either disabled or strict audio".into());
     }
-    config.title = "Gamorama5000 Audio".into();
     let result = if disabled {
         AudioSystem::disabled()
     } else {
@@ -286,8 +284,13 @@ pub(super) fn run_demo(mut config: WindowConfig, args: impl Iterator<Item = OsSt
             eprintln!("Audio disabled: {error}");
             AudioSystem::disabled()
         })
-    }
-    .and_then(Demo::prepare);
+    };
+    Ok(result?)
+}
+
+pub(super) fn run_demo(mut config: WindowConfig, args: impl Iterator<Item = OsString>) -> ExitCode {
+    config.title = "Gamorama5000 Audio".into();
+    let result = open_audio(args).and_then(|audio| Ok(Demo::prepare(audio)?));
     let mut demo = match result {
         Ok(demo) => demo,
         Err(error) => {
@@ -297,8 +300,12 @@ pub(super) fn run_demo(mut config: WindowConfig, args: impl Iterator<Item = OsSt
     };
     controls();
     let result = run(config, |_, input, draw| demo.update(input, draw));
+    finish(&mut demo.audio, result)
+}
+
+pub(super) fn finish(audio: &mut AudioSystem, result: Result<(), ApplicationError>) -> ExitCode {
     let started = Instant::now();
-    let shutdown = demo.audio.shutdown(Duration::from_millis(150));
+    let shutdown = audio.shutdown(Duration::from_millis(150));
     println!(
         "Audio shutdown: {shutdown:?} elapsed_us={}",
         started.elapsed().as_micros()
