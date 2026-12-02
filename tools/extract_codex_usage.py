@@ -58,7 +58,7 @@ def load(path, counts):
                 counts["malformed_lines"] += 1
 
 
-def extract(path, workspace, counts):
+def extract(path, workspace, counts, *, mappings=None, trace=None, include_unassigned=False):
     records = iter(load(path, counts))
     first = next(records, {})
     meta = first.get("payload", {})
@@ -107,6 +107,8 @@ def extract(path, workspace, counts):
                 expected = tuple(info.get("last_token_usage", {}).get(k) for k in FIELDS)
                 if active and all(v >= 0 for v in delta) and delta == expected:
                     active["deltas"].append(delta)
+                    if trace is not None:
+                        trace(path, active["turn_id"], timestamp, latest, now, expected)
                 elif active:
                     active["anomalies"] += 1
                 else:
@@ -118,12 +120,15 @@ def extract(path, workspace, counts):
             active["last"] = timestamp
     for row in attempts.values():
         ident, method = assignment(row["messages"], previous)
+        phase = ""
+        if mappings and row["turn_id"] in mappings:
+            ident, phase = mappings[row["turn_id"]]
+            method = "reviewed_mapping"
         counts["turns_" + method] += 1
         if ident:
             previous = ident
-        if not ident and method != "ambiguous":
+        if not ident and method != "ambiguous" and not include_unassigned:
             continue
-        phase = ""
         if ident == "009B.2B":
             phase = "corrections" if any(CORRECTIONS.match(m) for m in row["messages"]) else "implementation"
         start,end,last = (clock(row.get(k)) for k in ("start","end","last"))
