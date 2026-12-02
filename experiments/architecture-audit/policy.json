@@ -1,0 +1,19 @@
+{
+  "status": "proposed, awaiting project-owner approval",
+  "forbidden": {
+    "ECS": ["*"],
+    "Transforms/camera": ["*"],
+    "Timing": ["*"],
+    "Input": ["*"],
+    "Physics core": ["Application/window", "ECS", "Physics runtime", "Drawing/geometry", "Graphics/renderer", "Textures", "Audio core", "Native audio", "Scene model", "Scene codecs/activation", "Scene JSON", "Scene physics"],
+    "Scene model": ["Application/window", "ECS", "Physics core", "Physics runtime", "Drawing/geometry", "Graphics/renderer", "Textures", "Audio core", "Native audio", "Scene codecs/activation", "Scene JSON", "Scene physics"],
+    "Graphics/renderer": ["ECS", "Physics core", "Physics runtime", "Scene model", "Scene codecs/activation", "Scene physics", "Audio core", "Native audio"],
+    "Audio core": ["ECS", "Physics core", "Physics runtime", "Scene model", "Scene codecs/activation", "Scene physics", "Drawing/geometry", "Graphics/renderer", "Textures", "Application/window"],
+    "Native audio": ["ECS", "Physics core", "Physics runtime", "Scene model", "Drawing/geometry", "Graphics/renderer", "Textures", "Application/window"]
+  },
+  "backend_types": ["winit", "wgpu", "kira", "cpal"],
+  "reviewed_cycles": [
+    ["Application/window", "Graphics/renderer", "Profiling"],
+    ["Audio core", "Native audio"]
+  ]
+}

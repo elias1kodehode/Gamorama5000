@@ -1,0 +1,54 @@
+kind	source	target	file	anchor	condition	purpose
+public	Engine facade	Application/window	lib.rs	pub use application::{ApplicationError	always	Run entry points and native startup configuration.
+public	Engine facade	Drawing/geometry	lib.rs	pub use drawing::{Color, Draw2d};	always	Draw command interface and color.
+public	Engine facade	Input	lib.rs	pub use input::{InputState, Key, MouseButton};	always	Engine-owned input vocabulary.
+public	Engine facade	Textures	lib.rs	pub use texture::{TextureError	always	Opaque texture API and initializer registry.
+public	Engine facade	Transforms/camera	lib.rs	pub use transform::{Camera2d, Transform2d};	always	Coordinate conversion and transformations.
+public	Application/window	Input	application.rs	mut update: impl FnMut(Duration, &InputState, &mut Draw2d)	always	Application callback reads input.
+public	Application/window	Drawing/geometry	application.rs	mut update: impl FnMut(Duration, &InputState, &mut Draw2d)	always	Application callback submits draw commands.
+public	Application/window	Textures	application.rs	initialize: impl FnOnce(&mut TextureRegistry	always	One mutable registry borrow scoped to initialization.
+public	Asset paths	Textures	assets.rs	Graphics(crate::TextureError),	always	Public error variant anchors a graphics dependency even with PNG disabled.
+public	Scene JSON	serde_json	scene/json.rs	pub use serde_json::{Number as JsonNumber, Value as JsonValue};	scene-json	Direct dependency type identity in the JSON convenience API.
+public	Scene JSON	Scene model	scene/json.rs	pub type JsonSceneDocument = SceneDocument<JsonValue>;	scene-json	Typed authored document specialization.
+public	Scene codecs/activation	ECS	scene/instance.rs	pub fn world(&self) -> &World	always	Staged instance lends its ECS world and resolves authored IDs.
+public	Scene codecs/activation	Scene model	scene/instance.rs	pub fn resolve(&self, id: SceneEntityId)	always	Resolver accepts authored scene identity.
+public	Physics runtime	ECS	physics/runtime/mod.rs	pub fn ecs(&self) -> &World	always	Application sees ECS through the runtime coordinator.
+public	Physics runtime	Physics core	physics/runtime/mod.rs	pub fn physics(&self) -> &PhysicsWorld2d	always	Runtime supplies read access to authoritative physics.
+public	Physics runtime	Transforms/camera	physics/runtime/mod.rs	pub fn transform(self) -> Transform2d	always	Presentation converts output to 2D transform conventions.
+public	Scene physics	Physics runtime	scene/physics.rs	pub fn runtime(&self) -> &PhysicsRuntime2d	always	Physics scene instance exposes runtime to the caller.
+public	PNG assets	Asset paths	assets/png.rs	pub fn new(root: AssetRoot) -> Self	asset-png	Application provides managed root.
+public	PNG assets	Textures	assets/png.rs	pub fn metadata(&self) -> impl Iterator<Item = (TextureHandle	asset-png	Cache metadata uses renderer-scoped handles.
+public	Sound files	Asset paths	audio/files.rs	pub fn load_sound(	audio-files	Loader accepts filesystem root and relative asset key.
+public	Drawing/geometry	Textures	drawing/sprites.rs	pub fn draw_sprite(	always	Public sprite methods accept opaque texture handles.
+public	Drawing/geometry	Transforms/camera	drawing.rs	pub fn set_transform(	always	Public draw state accepts engine-owned transforms.
+public	Profiling	Application/window	profiling.rs	pub use crate::application::{run_profiled, run_profiled_with_textures};	profiling	Alternate application entry points.
+runtime	Application/window	Graphics/renderer	application.rs	let result = renderer.render(	always	Redraw dispatch drives presentation.
+runtime	Application/window	Input	application.rs	fn window_event(	always	Window events mutate engine input state.
+runtime	Application/window	Drawing/geometry	application.rs	self.drawing.begin_frame(	always	Update passes a mutable frame command interface to the application.
+runtime	Application/window	Timing	application.rs	fn about_to_wait(	always	Monotonic update deadlines drive scheduling.
+runtime	Application/window	Profiling	application.rs	ProfileObserver	profiling	Optional observer receives CPU/window reports.
+runtime	Graphics/renderer	Drawing/geometry	rendering.rs	pub(crate) fn render(	always	Renderer consumes retained draw commands.
+runtime	Graphics/renderer	Textures	rendering.rs	pub(crate) fn texture_registry(	always	Renderer lends its GPU-backed texture store.
+runtime	PNG assets	Textures	assets/png.rs	pub fn load_png(	asset-png	Cache requests a texture upload using a borrowed registry.
+runtime	Sound files	Asset paths	audio/files.rs	let encoded = read_resolved(	audio-files	Decode reads a bounded file inside the managed root.
+runtime	Audio core	Native audio	audio.rs	Native(Box<native::Native>),	audio, native	Native output is an opt-in owner variant.
+runtime	Native audio	Audio core	audio/native.rs	struct ClosingNative {	audio, native	Abandoned owner retains stores until backend teardown is confirmed.
+runtime	Physics runtime	ECS	physics/runtime/mod.rs	    ecs: World,	always	Runtime owns ECS and reconciles entity-to-body bindings.
+runtime	Physics runtime	Physics core	physics/runtime/mod.rs	    physics: PhysicsWorld2d,	always	Runtime owns the physics world and schedules steps.
+runtime	Scene codecs/activation	ECS	scene/instance.rs	pub struct SceneInstance {	always	Staged construction creates and owns a fresh entity world.
+runtime	Scene physics	Physics runtime	scene/physics.rs	pub struct PhysicsSceneInstance {	always	Staged authored records construct and own an integrated runtime.
+runtime	Sandbox	Engine facade	../../../sandbox/src/main.rs	use gamorama5000_engine::{	mixed	Sandbox chooses a demo and composes resources from engine APIs.
+runtime	Benchmark	Profiling	../../../benchmark/src/main.rs	use gamorama5000_engine::profiling::{	profiling	Executable drives trials through CPU and native profiling.
+source	ECS	Rust	ecs/entity.rs	use std::sync::atomic::{AtomicU64	always	Process-scope ID token issuance in the ECS core.
+source	Application/window	Profiling	application.rs	use crate::profiling::{ProfileControl	profiling	Runtime uses feature-gated observer data.
+source	Graphics/renderer	Profiling	rendering.rs	use crate::profiling	profiling	Renderer constructs optional instrumentation reports.
+source	Profiling	Graphics/renderer	profiling.rs	use crate::rendering::VertexBytes;	profiling	CPU profiler uses exact production serializer.
+source	Physics runtime	ECS	physics/runtime/mod.rs	use crate::ecs::{	always	Runtime types depend on public ECS API.
+source	Physics runtime	Transforms/camera	physics/runtime/mod.rs	use crate::Transform2d;	always	Renderer-independent presentation conversion.
+source	Native audio	kira	audio/native.rs	use kira::backend::cpal::CpalBackend;	audio, native	Kira re-exports its CPAL-backed type. Cargo shows CPAL transitively.
+source	Audio core	kira	audio/samples.rs	use kira::Frame;	audio	PCM storage uses Kira's internal frame format.
+source	Audio core	Asset paths	audio.rs	File(crate::assets::AssetError),	audio-files	The file error anchors the optional asset dependency.
+source	PNG assets	png	assets/png.rs	use ::png::{BitDepth	asset-png	PNG decoder uses the approved codec.
+source	Drawing/geometry	Textures	drawing/sprites.rs	use crate::{TextureHandle, Transform2d};	always	Commands need owner metadata and region validation.
+source	Scene codecs/activation	ECS	scene/codec.rs	use crate::ecs::	always	Scene codecs operate on ECS component types.
+source	Asset paths	Textures	assets.rs	Graphics(crate::TextureError),	always	Asset paths cannot be isolated with the exact source and no texture module.

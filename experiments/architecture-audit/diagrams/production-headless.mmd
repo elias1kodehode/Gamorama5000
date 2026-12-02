@@ -1,0 +1,24 @@
+flowchart LR
+    S["Scene activation/codecs"] --> D["Scene document"]
+    S --> E["ECS"]
+    J["Scene JSON"] -. scene-json .-> D
+    H["Scene physics"] --> S
+    H --> R["Physics runtime"]
+    H --> P["Physics core"]
+    R --> P
+    R --> E
+    R --> T["Transforms/camera"]
+    A["Audio core"] -. native .-> N["Native audio"]
+    N -. store retention .-> A
+    A -. audio-files .-> G["Asset paths"]
+    F["Sound files"] -. audio-files .-> A
+    F -. audio-files .-> G
+    I["PNG assets"] -. asset-png .-> G
+    I -. uploads .-> X["Textures"]
+    G -->|error type| X
+    classDef core fill:#dbeafe,stroke:#1e40af,color:#172554
+    classDef optional fill:#fef3c7,stroke:#92400e,color:#451a03
+    classDef integration fill:#f3f4f6,stroke:#4b5563,color:#111827
+    class D,E,P,T,A,G,X core
+    class J,F,I,N optional
+    class S,H,R integration

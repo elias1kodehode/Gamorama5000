@@ -1,0 +1,22 @@
+flowchart LR
+    A["Application/window"] --> I["Input"]
+    A --> T["Timing"]
+    A --> R["Graphics/renderer"]
+    A --> D["Drawing/geometry"]
+    R --> D
+    R --> G["Textures"]
+    D --> G
+    D --> F["Transforms/camera"]
+    R --> GPU["wgpu / winit"]
+    G --> GPU
+    A -. profiling .-> P["Profiling"]
+    P -. re-exports .-> A
+    R -. render samples .-> P
+    P -. serializer .-> R
+    P -. CPU samples .-> D
+    classDef primary fill:#dbeafe,stroke:#1e40af,color:#172554
+    classDef optional fill:#fef3c7,stroke:#92400e,color:#451a03
+    classDef foundation fill:#f3f4f6,stroke:#4b5563,color:#111827
+    class A,R,D,G primary
+    class P optional
+    class I,T,F,GPU foundation

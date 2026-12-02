@@ -1,0 +1,19 @@
+flowchart LR
+    C["Application consumer"] --> L["run / run_with_textures"]
+    L --> I["InputState"]
+    L --> D["Draw2d"]
+    L --> T["TextureRegistry"]
+    D --> H["TextureHandle"]
+    D --> X["Transform2d / Camera2d"]
+    S["SceneInstance"] --> E["ECS World / Entity"]
+    P["PhysicsRuntime2d"] --> E
+    P --> W["PhysicsWorld2d"]
+    P --> X
+    F["AssetErrorKind"] --> Z["TextureError"]
+    J["Scene JSON helpers"] -. public type identity .-> B["serde_json Number / Value"]
+    classDef interface fill:#dbeafe,stroke:#1e40af,color:#172554
+    classDef external fill:#fef3c7,stroke:#92400e,color:#451a03
+    classDef neutral fill:#f3f4f6,stroke:#4b5563,color:#111827
+    class L,S,P,F,J interface
+    class B external
+    class C,I,D,T,H,X,E,W,Z neutral

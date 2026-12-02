@@ -1,0 +1,16 @@
+flowchart LR
+    S["Sandbox"] -->|scene-json always| E["Production engine"]
+    B["Benchmark"] -->|profiling always| E
+    X["ECS experiment (member, no dependencies)"]
+    H["Physics research and audio feasibility (standalone)"]
+    E --> W["winit · wgpu · pollster"]
+    E -. audio .-> K["Vendored Kira · CPAL"]
+    E -. audio-files .-> M["Symphonia"]
+    E -. asset-png .-> P["PNG"]
+    E -. scene-json .-> J["Serde · serde_json"]
+    classDef primary fill:#dbeafe,stroke:#1e40af,color:#172554
+    classDef optional fill:#fef3c7,stroke:#92400e,color:#451a03
+    classDef standalone fill:#f3f4f6,stroke:#4b5563,color:#111827
+    class E,S,B primary
+    class K,M,P,J optional
+    class X,H,W standalone

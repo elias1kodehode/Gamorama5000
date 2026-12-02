@@ -1,0 +1,15 @@
+flowchart TD
+    AP["5 · sandbox, benchmarks, games, editor"] --> RT["4 · application coordination and integration adapters"]
+    RT --> SS["3 · ECS, physics, render, audio, scene documents, input, timing, transforms"]
+    RT --> BO["3 · platform-facing backends"]
+    BO --> SS
+    SS --> ST["2 · Rust std and system-specific approved foundations"]
+    BO --> NA["2 · winit, wgpu, Kira/CPAL, codecs"]
+    ST --> PL["1 · platform and hardware"]
+    NA --> PL
+    classDef core fill:#dbeafe,stroke:#1e40af,color:#172554
+    classDef optional fill:#fef3c7,stroke:#92400e,color:#451a03
+    classDef adjacent fill:#f3f4f6,stroke:#4b5563,color:#111827
+    class AP,RT,SS core
+    class BO,NA optional
+    class ST,PL adjacent
