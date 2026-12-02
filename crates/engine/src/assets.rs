@@ -90,7 +90,7 @@ impl AssetRoot {
         read_resolved(&resolved, key, max_bytes)
     }
 
-    fn resolve(&self, key: AssetPath<'_>) -> Result<PathBuf, AssetError> {
+    pub(crate) fn resolve(&self, key: AssetPath<'_>) -> Result<PathBuf, AssetError> {
         let stage = "resolve asset file";
         let path = fs::canonicalize(self.0.join(key.as_str()))
             .map_err(|error| AssetError::filesystem(error, stage, key))?;
@@ -114,7 +114,11 @@ impl AssetRoot {
     }
 }
 
-fn read_resolved(path: &Path, key: AssetPath<'_>, max_bytes: usize) -> Result<Vec<u8>, AssetError> {
+pub(crate) fn read_resolved(
+    path: &Path,
+    key: AssetPath<'_>,
+    max_bytes: usize,
+) -> Result<Vec<u8>, AssetError> {
     let stage = "read asset file";
     let filesystem = |error| AssetError::filesystem(error, stage, key);
     let file = File::open(path).map_err(filesystem)?;

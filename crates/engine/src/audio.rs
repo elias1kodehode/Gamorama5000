@@ -1,0 +1,674 @@
+//! Short, reusable PCM sounds and bounded playback through Kira.
+#[cfg(feature = "audio-files")]
+mod files;
+#[cfg(not(target_arch = "wasm32"))]
+mod native;
+mod samples;
+mod slots;
+mod voice;
+#[cfg(feature = "audio-files")]
+pub use files::SoundLoadStats;
+#[cfg(test)]
+mod tests;
+
+use std::fmt;
+use std::sync::{Arc, Weak};
+use std::time::Duration;
+
+use kira::backend::Backend;
+use kira::sound::PlaybackState;
+use kira::sound::static_sound::{StaticSoundData, StaticSoundHandle, StaticSoundSettings};
+use kira::track::{MainTrackBuilder, MainTrackHandle};
+use kira::{AudioManagerSettings, Capacities, Decibels, Tween};
+
+use samples::{MAX_RETAINED_BYTES, Samples};
+use slots::{Id, Slots};
+use voice::TrackedSound;
+
+const SOUND_LIMIT: usize = 256;
+const VOICE_LIMIT: usize = 32;
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct SoundHandle(Id);
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct VoiceHandle(Id);
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SoundClass {
+    #[default]
+    Effect,
+    Music,
+}
+
+impl SoundClass {
+    fn voice_limit(self) -> usize {
+        match self {
+            Self::Effect => 30,
+            Self::Music => 2,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlayOptions {
+    pub gain: f32,
+    pub rate: f64,
+    pub pan: f32,
+    pub looping: bool,
+}
+
+impl Default for PlayOptions {
+    fn default() -> Self {
+        Self {
+            gain: 1.0,
+            rate: 1.0,
+            pan: 0.0,
+            looping: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AudioStatus {
+    /// The native backend was initialized. See poll diagnostics for stream errors.
+    Native,
+    Disabled,
+    Closing,
+    Closed,
+    #[cfg(test)]
+    Headless,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ShutdownStatus {
+    Complete,
+    WorkerPanicked,
+    Pending,
+    Unconfirmed,
+}
+
+impl ShutdownStatus {
+    pub fn confirmed(self) -> bool {
+        matches!(self, Self::Complete | Self::WorkerPanicked)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VoiceState {
+    pub paused: bool,
+    pub pause_requested: bool,
+    pub position_seconds: f64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SoundInfo {
+    pub class: SoundClass,
+    pub sample_rate: u32,
+    pub frames: usize,
+    pub payload_bytes: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct AudioStats {
+    pub live_sounds: usize,
+    pub retired_sounds: usize,
+    pub retained_bytes: usize,
+    /// Includes finished/stopped entries until their private witness expires.
+    pub occupied_voices: usize,
+    pub controllable_voices: usize,
+}
+
+#[derive(Debug, Default)]
+pub struct PollReport {
+    pub reclaimed_voices: usize,
+    pub reclaimed_sounds: usize,
+    pub stream_errors: usize,
+    pub dropped_stream_errors: Option<u64>,
+    pub last_stream_error: Option<String>,
+}
+
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum AudioError {
+    InvalidPcm(&'static str),
+    InvalidPlayback(&'static str),
+    Limit(&'static str),
+    Capacity(&'static str),
+    ForeignHandle,
+    StaleHandle,
+    Unavailable,
+    Closing,
+    NativeSessionBusy,
+    Backend(String),
+    #[cfg(feature = "audio-files")]
+    File(crate::assets::AssetError),
+    #[cfg(feature = "audio-files")]
+    UnsupportedFile(&'static str),
+    #[cfg(feature = "audio-files")]
+    Decode(String),
+}
+
+impl fmt::Display for AudioError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidPcm(reason) => write!(f, "invalid PCM: {reason}"),
+            Self::InvalidPlayback(reason) => write!(f, "invalid playback setting: {reason}"),
+            Self::Limit(limit) => write!(f, "audio limit exceeded: {limit}"),
+            Self::Capacity(reason) => write!(f, "audio capacity exhausted: {reason}"),
+            Self::ForeignHandle => f.write_str("audio handle belongs to a different manager"),
+            Self::StaleHandle => f.write_str("audio handle is stale"),
+            Self::Unavailable => f.write_str("audio output is unavailable"),
+            Self::Closing => f.write_str("audio session is closing or closed"),
+            Self::NativeSessionBusy => {
+                f.write_str("another native audio session is active or closing")
+            }
+            Self::Backend(reason) => write!(f, "audio backend: {reason}"),
+            #[cfg(feature = "audio-files")]
+            Self::File(error) => write!(f, "{error}"),
+            #[cfg(feature = "audio-files")]
+            Self::UnsupportedFile(reason) => write!(f, "unsupported audio file: {reason}"),
+            #[cfg(feature = "audio-files")]
+            Self::Decode(reason) => write!(f, "audio decode: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for AudioError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            #[cfg(feature = "audio-files")]
+            Self::File(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+struct SoundRecord {
+    samples: Samples,
+    class: SoundClass,
+    live: bool,
+    #[cfg(feature = "audio-files")]
+    source: Option<std::path::PathBuf>,
+}
+
+impl SoundRecord {
+    fn info(&self) -> SoundInfo {
+        SoundInfo {
+            class: self.class,
+            sample_rate: self.samples.rate,
+            frames: self.samples.frames.len(),
+            payload_bytes: self.samples.bytes(),
+        }
+    }
+}
+
+type SoundStore = Slots<SoundRecord, SOUND_LIMIT>;
+
+struct VoiceRecord {
+    control: StaticSoundHandle,
+    lifetime: Weak<()>,
+    class: SoundClass,
+    stopped: bool,
+    pause_requested: bool,
+}
+
+impl VoiceRecord {
+    fn visible(&self) -> bool {
+        !self.stopped
+            && !matches!(
+                self.control.state(),
+                PlaybackState::Stopped | PlaybackState::Stopping
+            )
+    }
+}
+
+enum Output {
+    #[cfg(not(target_arch = "wasm32"))]
+    Native(Box<native::Native>),
+    #[cfg(test)]
+    Headless(Box<kira::AudioManager<tests::Capture>>),
+    Disabled,
+}
+
+impl Output {
+    fn track(&mut self) -> Option<&mut MainTrackHandle> {
+        match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Native(session) => Some(session.manager.main_track()),
+            #[cfg(test)]
+            Self::Headless(session) => Some(session.main_track()),
+            Self::Disabled => None,
+        }
+    }
+}
+
+/// The application-side owner of one sound store and its playback session.
+pub struct AudioSystem {
+    output: Output,
+    sounds: SoundStore,
+    voices: Slots<VoiceRecord, VOICE_LIMIT>,
+    closing: bool,
+    shutdown_result: Option<ShutdownStatus>,
+}
+
+impl AudioSystem {
+    /// Opens the default device. OS initialization may block.
+    pub fn open() -> Result<Self, AudioError> {
+        let mut system = Self::disabled()?;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            system.output = Output::Native(Box::new(native::Native::open()?));
+            Ok(system)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = &mut system;
+            Err(AudioError::Unavailable)
+        }
+    }
+
+    /// Creates a headless asset owner. Playback returns Unavailable.
+    pub fn disabled() -> Result<Self, AudioError> {
+        let owner = slots::owner()?;
+        Ok(Self {
+            output: Output::Disabled,
+            sounds: SoundStore::new(owner),
+            voices: Slots::new(owner),
+            closing: false,
+            shutdown_result: None,
+        })
+    }
+
+    /// Reaps an abandoned native shutdown if confirmed. Never waits for the worker.
+    pub fn poll_abandoned_native_shutdown() -> Option<ShutdownStatus> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            native::collect_abandoned()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            None
+        }
+    }
+
+    pub fn status(&self) -> AudioStatus {
+        if self.shutdown_result.is_some() {
+            return AudioStatus::Closed;
+        }
+        if self.closing {
+            return AudioStatus::Closing;
+        }
+        match &self.output {
+            #[cfg(not(target_arch = "wasm32"))]
+            Output::Native(_) => AudioStatus::Native,
+            #[cfg(test)]
+            Output::Headless(_) => AudioStatus::Headless,
+            Output::Disabled => AudioStatus::Disabled,
+        }
+    }
+
+    /// Creates a sound from interleaved mono or left-right stereo samples.
+    ///
+    /// ```no_run
+    /// use gamorama5000_engine::audio::{AudioSystem, SoundClass, PlayOptions};
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let mut audio = AudioSystem::open()?;
+    /// let wave: Vec<f32> = (0..4800)
+    ///     .map(|i| 0.03 * (i as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin())
+    ///     .collect();
+    /// let sound = audio.insert_pcm(48_000, 1, &wave, SoundClass::Effect)?;
+    /// let voice = audio.play(sound, PlayOptions::default())?;
+    /// audio.set_pan(voice, -0.5)?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn insert_pcm(
+        &mut self,
+        rate: u32,
+        channels: u8,
+        input: &[f32],
+        class: SoundClass,
+    ) -> Result<SoundHandle, AudioError> {
+        self.ensure_open()?;
+        self.maintain();
+        let id = self.sounds.reserve()?;
+        let samples = samples::from_pcm(rate, channels, input, class, self.available_bytes())?;
+        self.sounds.insert(
+            id,
+            SoundRecord {
+                samples,
+                class,
+                live: true,
+                #[cfg(feature = "audio-files")]
+                source: None,
+            },
+        );
+        Ok(SoundHandle(id))
+    }
+
+    pub fn sound_info(&mut self, handle: SoundHandle) -> Result<SoundInfo, AudioError> {
+        Ok(self.live_sound(handle)?.info())
+    }
+
+    /// Invalidates the handle immediately. Voices may keep using the samples.
+    pub fn unload(&mut self, handle: SoundHandle) -> Result<(), AudioError> {
+        self.ensure_open()?;
+        self.live_sound(handle)?.live = false;
+        self.maintain();
+        Ok(())
+    }
+
+    pub fn stats(&self) -> AudioStats {
+        let mut stats = AudioStats::default();
+        for (_, sound) in self.sounds.iter() {
+            stats.retained_bytes += sound.samples.bytes();
+            stats.live_sounds += usize::from(sound.live);
+            stats.retired_sounds += usize::from(!sound.live);
+        }
+        for (_, voice) in self.voices.iter() {
+            stats.occupied_voices += 1;
+            stats.controllable_voices += usize::from(voice.visible());
+        }
+        stats
+    }
+
+    /// Requests an independent voice. Success indicates admission to the backend.
+    pub fn play(
+        &mut self,
+        handle: SoundHandle,
+        options: PlayOptions,
+    ) -> Result<VoiceHandle, AudioError> {
+        self.ensure_open()?;
+        validate_gain(options.gain)?;
+        validate_rate(options.rate)?;
+        validate_pan(options.pan)?;
+        self.maintain();
+        let sound = self.live_sound(handle)?;
+        let class = sound.class;
+        let data = StaticSoundData {
+            sample_rate: sound.samples.rate,
+            frames: sound.samples.frames.clone(),
+            settings: StaticSoundSettings::new()
+                .volume(db(options.gain))
+                .playback_rate(options.rate)
+                .panning(options.pan),
+            slice: None,
+        };
+        let data = if options.looping {
+            data.loop_region(..)
+        } else {
+            data
+        };
+        if self
+            .voices
+            .iter()
+            .filter(|(_, voice)| voice.class == class)
+            .count()
+            >= class.voice_limit()
+        {
+            return Err(AudioError::Capacity("voice class"));
+        }
+        let id = self.voices.reserve()?;
+        let (control, lifetime) = self
+            .output
+            .track()
+            .ok_or(AudioError::Unavailable)?
+            .play(TrackedSound(data))
+            .map_err(|_| AudioError::Capacity("backend sound slots"))?;
+        self.voices.insert(
+            id,
+            VoiceRecord {
+                control,
+                lifetime,
+                class,
+                stopped: false,
+                pause_requested: false,
+            },
+        );
+        Ok(VoiceHandle(id))
+    }
+
+    pub fn voice_state(&mut self, handle: VoiceHandle) -> Result<VoiceState, AudioError> {
+        let voice = self.live_voice(handle)?;
+        Ok(VoiceState {
+            paused: voice.control.state() == PlaybackState::Paused,
+            pause_requested: voice.pause_requested,
+            position_seconds: voice.control.position(),
+        })
+    }
+
+    /// Records the desired state. Poll submits changes after the prior transition.
+    pub fn set_paused(&mut self, handle: VoiceHandle, paused: bool) -> Result<(), AudioError> {
+        self.live_voice(handle)?.pause_requested = paused;
+        Ok(())
+    }
+
+    /// Invalidates the external voice handle as soon as stop is requested.
+    pub fn stop(&mut self, handle: VoiceHandle) -> Result<(), AudioError> {
+        let voice = self.live_voice(handle)?;
+        voice.control.stop(Tween::default());
+        voice.stopped = true;
+        Ok(())
+    }
+
+    pub fn set_gain(&mut self, handle: VoiceHandle, gain: f32) -> Result<(), AudioError> {
+        validate_gain(gain)?;
+        self.live_voice(handle)?
+            .control
+            .set_volume(db(gain), Tween::default());
+        Ok(())
+    }
+
+    pub fn set_rate(&mut self, handle: VoiceHandle, rate: f64) -> Result<(), AudioError> {
+        validate_rate(rate)?;
+        self.live_voice(handle)?
+            .control
+            .set_playback_rate(rate, Tween::default());
+        Ok(())
+    }
+
+    pub fn set_pan(&mut self, handle: VoiceHandle, pan: f32) -> Result<(), AudioError> {
+        validate_pan(pan)?;
+        self.live_voice(handle)?
+            .control
+            .set_panning(pan, Tween::default());
+        Ok(())
+    }
+
+    pub fn set_looping(&mut self, handle: VoiceHandle, looping: bool) -> Result<(), AudioError> {
+        self.live_voice(handle)?
+            .control
+            .set_loop_region(looping.then_some(kira::sound::Region::from(..)));
+        Ok(())
+    }
+
+    pub fn set_master_gain(&mut self, gain: f32) -> Result<(), AudioError> {
+        self.ensure_open()?;
+        validate_gain(gain)?;
+        self.output
+            .track()
+            .ok_or(AudioError::Unavailable)?
+            .set_volume(db(gain), Tween::default());
+        Ok(())
+    }
+
+    /// Collects returned sounds without advancing the audio backend.
+    pub fn poll(&mut self) -> PollReport {
+        Self::poll_abandoned_native_shutdown();
+        if self.closing {
+            self.shutdown(Duration::ZERO);
+            return PollReport::default();
+        }
+
+        let report = self.maintain();
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Output::Native(session) = &mut self.output {
+            let mut report = report;
+            let backend = session.manager.backend_mut();
+            report.dropped_stream_errors = backend.num_stream_errors_discarded();
+            for _ in 0..16 {
+                let Some(error) = backend.pop_error() else {
+                    break;
+                };
+                report.stream_errors += 1;
+                report.last_stream_error = Some(error.to_string());
+            }
+            return report;
+        }
+        report
+    }
+
+    // Internal admission can reclaim slots without consuming diagnostics.
+    fn maintain(&mut self) -> PollReport {
+        let mut report = PollReport::default();
+        if let Some(track) = self.output.track() {
+            track.collect_finished_sounds();
+        }
+        self.voices.retain(|voice| {
+            let keep = voice.lifetime.strong_count() != 0;
+            report.reclaimed_voices += usize::from(!keep);
+            keep
+        });
+        self.sounds.retain(|sound| {
+            let keep = sound.live || Arc::strong_count(&sound.samples.frames) != 1;
+            report.reclaimed_sounds += usize::from(!keep);
+            keep
+        });
+        for voice in self.voices.iter_mut().filter(|voice| voice.visible()) {
+            match (voice.pause_requested, voice.control.state()) {
+                (true, PlaybackState::Playing) => voice.control.pause(Tween::default()),
+                (false, PlaybackState::Paused) => voice.control.resume(Tween::default()),
+                _ => {}
+            }
+        }
+        report
+    }
+
+    /// Stops new work and waits up to the given duration. Poll with zero in updates.
+    pub fn shutdown(&mut self, timeout: Duration) -> ShutdownStatus {
+        if let Some(status) = self.shutdown_result {
+            return status;
+        }
+        self.closing = true;
+        let status = match &mut self.output {
+            #[cfg(not(target_arch = "wasm32"))]
+            Output::Native(session) => session.shutdown(timeout),
+            _ => {
+                let _ = timeout;
+                ShutdownStatus::Complete
+            }
+        };
+        if status.confirmed() {
+            self.output = Output::Disabled;
+            self.voices.retain(|_| false);
+            self.sounds.retain(|_| false);
+            self.shutdown_result = Some(status);
+        }
+        status
+    }
+
+    fn ensure_open(&self) -> Result<(), AudioError> {
+        if self.closing {
+            Err(AudioError::Closing)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn available_bytes(&self) -> usize {
+        MAX_RETAINED_BYTES - self.stats().retained_bytes
+    }
+
+    fn live_sound(&mut self, handle: SoundHandle) -> Result<&mut SoundRecord, AudioError> {
+        let sound = self.sounds.get_mut(handle.0)?;
+        if sound.live {
+            Ok(sound)
+        } else {
+            Err(AudioError::StaleHandle)
+        }
+    }
+
+    fn live_voice(&mut self, handle: VoiceHandle) -> Result<&mut VoiceRecord, AudioError> {
+        self.ensure_open()?;
+        let voice = self.voices.get_mut(handle.0)?;
+        if voice.visible() {
+            Ok(voice)
+        } else {
+            Err(AudioError::StaleHandle)
+        }
+    }
+}
+
+impl Drop for AudioSystem {
+    fn drop(&mut self) {
+        if self.shutdown(Duration::ZERO).confirmed() {
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Output::Native(session) = std::mem::replace(&mut self.output, Output::Disabled) {
+            let samples = std::mem::replace(&mut self.sounds, SoundStore::new(0));
+            session.retain_for_shutdown(samples);
+        }
+    }
+}
+
+fn db(gain: f32) -> Decibels {
+    if gain == 0.0 {
+        Decibels::SILENCE
+    } else {
+        Decibels(20.0 * gain.log10())
+    }
+}
+
+fn validate_gain(gain: f32) -> Result<(), AudioError> {
+    if (0.0..=1.0).contains(&gain) {
+        Ok(())
+    } else {
+        Err(AudioError::InvalidPlayback("gain must be in [0, 1]"))
+    }
+}
+
+fn validate_pan(pan: f32) -> Result<(), AudioError> {
+    if (-1.0..=1.0).contains(&pan) {
+        Ok(())
+    } else {
+        Err(AudioError::InvalidPlayback("pan must be in [-1, 1]"))
+    }
+}
+
+fn validate_rate(rate: f64) -> Result<(), AudioError> {
+    if (0.25..=4.0).contains(&rate) {
+        Ok(())
+    } else {
+        Err(AudioError::InvalidPlayback("rate must be in [0.25, 4]"))
+    }
+}
+
+fn manager_settings<B: Backend>() -> AudioManagerSettings<B>
+where
+    B::Settings: Default,
+{
+    AudioManagerSettings {
+        main_track_builder: MainTrackBuilder::new().sound_capacity(VOICE_LIMIT),
+        capacities: Capacities {
+            sub_track_capacity: 0,
+            send_track_capacity: 0,
+            clock_capacity: 0,
+            modulator_capacity: 0,
+            listener_capacity: 0,
+        },
+        ..Default::default()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn shutdown_status(status: kira::backend::cpal::ShutdownStatus) -> ShutdownStatus {
+    use kira::backend::cpal::ShutdownStatus as Kira;
+    match status {
+        Kira::Complete => ShutdownStatus::Complete,
+        Kira::WorkerPanicked => ShutdownStatus::WorkerPanicked,
+        Kira::Pending => ShutdownStatus::Pending,
+        Kira::Unconfirmed => ShutdownStatus::Unconfirmed,
+    }
+}

@@ -1,5 +1,10 @@
 # Audio architecture and feasibility proposal
 
+010B.2 implements the initial asset and voice lifecycle described in the
+proposal. The current API and verified behavior are documented separately.
+The procedural audio extension path below remains a proposal.
+[Production audio](AUDIO.md)
+
 Assignment 010A.0. Reviewed upstream evidence on 2026-12-01 (Europe/Oslo).
 This is a source and metadata comparison. No candidate was fetched through
 Cargo, resolved in the workspace, built or run. Windows playback, disconnect,

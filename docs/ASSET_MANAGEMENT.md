@@ -171,17 +171,17 @@ nearest filtering. The measurement app registered two atlas bindings
 (one for each filter), three size probes, and one separately counted
 generated texture in each run.
 
-| PNG | Encoded bytes | RGBA bytes | Staging vector bytes | Read ?s | Decode ?s | Conversion ?s | CPU registration ?s | Cache-hit lookup ?s |
+| PNG | Encoded bytes | RGBA bytes | Staging vector bytes | Read µs | Decode µs | Conversion µs | CPU registration µs | Cache-hit lookup µs |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 64 ? 32 RGBA atlas | 260 | 8,192 | 8,452 | 125?3,673 | 51?84 | 1.1?1.2 | 104?119 | 116?137 |
-| 64 ? 64 RGB | 12,202 | 16,384 | 28,586 | 63?4,266 | 42?44 | 3.8?4.3 | 31?48 | 104?157 |
-| 256 ? 256 RGB with tRNS | 102,101 | 262,144 | 364,245 | 159?4,193 | 660?787 | 0.1?1.0 | 68?69 | 165?192 |
-| 1,024 ? 1,024 RGB | 810,583 | 4,194,304 | 5,004,887 | 398?4,925 | 2,715?3,109 | 846?961 | 247?471 | 191?279 |
+| 64 × 32 RGBA atlas | 260 | 8,192 | 8,452 | 125–3,673 | 51–84 | 1.1–1.2 | 104–119 | 116–137 |
+| 64 × 64 RGB | 12,202 | 16,384 | 28,586 | 63–4,266 | 42–44 | 3.8–4.3 | 31–48 | 104–157 |
+| 256 × 256 RGB with tRNS | 102,101 | 262,144 | 364,245 | 159–4,193 | 660–787 | 0.1–1.0 | 68–69 | 165–192 |
+| 1,024 × 1,024 RGB | 810,583 | 4,194,304 | 5,004,887 | 398–4,925 | 2,715–3,109 | 846–961 | 247–471 | 191–279 |
 
 The file-read variation is observed. The reason was not isolated
 and disk-cache state was uncontrolled. Decode and conversion work
 rise with pixel count and image layout. Hits still pay for path
 canonicalization. These small samples establish scale and stage
 boundaries without characterizing tail latency.
-[Raw baseline CSV](../evidence/010b1/baseline.csv) ?
+[Raw baseline CSV](../evidence/010b1/baseline.csv) ·
 [Final native atlas capture](../evidence/010b1/native-final/atlas.png)

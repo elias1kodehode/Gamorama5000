@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
+audio = ["gamorama5000-engine/audio"]
+audio-files = ["audio", "gamorama5000-engine/audio-files"]
 profiling = ["gamorama5000-engine/profiling"]
 asset-png = ["gamorama5000-engine/asset-png"]
 

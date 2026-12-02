@@ -1,0 +1,3 @@
+# Preserve the reviewed patch and its mixed line endings across checkouts.
+/experiments/audio/kira-lifecycle/kira-0.12.6-lifecycle.patch -text
+/third_party/kira-0.12.6/** -text

@@ -1,3 +1,6 @@
 [workspace]
 members = ["crates/engine", "sandbox", "benchmark", "experiments/ecs"]
 resolver = "3"
+
+[patch.crates-io]
+kira = { path = "third_party/kira-0.12.6" }

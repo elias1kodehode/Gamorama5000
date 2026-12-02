@@ -50,10 +50,9 @@ provenance and license review. Record original creator or licensor,
 source, license grant, required attribution, and redistribution or
 modification terms before releasing third-party content.
 
-## Initial inventory
+## 010B.1 inventory baseline
 
-[DEPENDENCY_INVENTORY.csv](DEPENDENCY_INVENTORY.csv) covers the 267
-locked packages and the sandbox release target
+The preserved 010B.1 inventory covers the 267 locked packages and the sandbox release target
 `x86_64-pc-windows-msvc` with `asset-png` and the existing
 `scene-json` engine feature. The tree with PNG reports 88 normal
 packages with proc-macro edges excluded, including the two local
@@ -81,12 +80,12 @@ flagged packages, all present before this assignment:
   on either branch. It is a normal dependency via naga as well as
   appearing in the Rust macro ecosystem.
 
-Review the legacy expressions against the packaged terms and decide
-whether to explicitly accept Unicode-3.0 before distribution. The
+The 010B.2 review below resolves those flagged packages. The baseline
 inventory retains the other nine legacy declarations even though they
-are inactive in this Windows sandbox configuration. A permitted
+were inactive in that Windows sandbox configuration. A permitted
 alternative in e.g. an LLVM-exception or LGPL OR expression can be
 selected without accepting that exception or LGPL alternative.
+[Preserved 010B.1 inventory](../evidence/010b2/010b1-inventory.csv) ·
 [Unicode license text](https://www.unicode.org/license.txt)
 
 ## Approved PNG resolution
@@ -123,15 +122,104 @@ filenames are recorded in the inventory.
 [PNG package metadata](https://docs.rs/crate/png/0.18.1) ·
 [PNG features](https://docs.rs/crate/png/0.18.1/features)
 
-Reproduce from the workspace with Python 3.11+ and cached workspace
-packages, including target-specific packages needed by unfiltered
-metadata.
+## Approved audio resolution and local Kira patch
+
+`audio` enables exact Kira 0.12.6 with `cpal` only. CPAL resolves to
+0.18.2. `audio-files` also enables exact Symphonia 0.6.1 with `wav`,
+`pcm`, `ogg` and `vorbis` only. Both direct dependencies disable their
+default features. The sandbox forwards these features. Audio does not
+enable PNG. The resulting graph adds 32 lock records to the 010B.1
+baseline without changing any existing third-party version or checksum.
+The production workspace substitutes one reviewed path source for the
+registry Kira record, preserving all versions, dependency edges and active
+features from the approved candidate. [Kira 0.12.6 package](https://docs.rs/crate/kira/0.12.6) ·
+[Symphonia 0.6.1 package](https://docs.rs/crate/symphonia/0.6.1)
+
+The local `third_party/kira-0.12.6` directory is modified third-party
+source. It comes from registry package SHA-256
+`92df3bfdb0c2f061c5899695d1c1c8616b427005970f4b7fb129f587435b4644`,
+upstream revision `b0325713c2cf090f980b46246505509f838d48f5`. The exact
+approved patch, SHA-256
+`5d176a3a1b44cf4902bed2102f1f5c68f8e8ea55c3d66cf8421fc1a6998744ea`,
+changes eight Rust files for native shutdown, resource collection and
+diagnostics. The vendor directory includes the MIT and Apache-2.0
+notices from that revision. The inventory selects MIT for review.
+Preserve upstream copyright, permission and disclaimer text and identify
+the local modifications in release records. Archive the exact shipped
+variant with its notices, source package, patch and lockfile. An upstream
+replacement requires separate approval and equivalence verification.
+[Reviewed patch](../experiments/audio/kira-lifecycle/kira-0.12.6-lifecycle.patch) ·
+[Lifecycle evidence](../evidence/010b2/lifecycle/handoff.md)
+
+The [current inventory](DEPENDENCY_INVENTORY.csv) lists 299 lock records.
+The Windows sandbox with PNG and audio files resolves 109 normal packages
+with proc macros excluded and 126 across the normal/build tree. The
+corresponding normal tree with optional PNG and audio disabled has 80.
+The full resolved package status counts are 269 permitted alternatives,
+16 exact-version reviews, four first-party packages, one modified
+third-party source and nine scoped exceptions.
+
+### Exact legacy and Unicode review
+
+The reviewed MIT terms and applicable notices cover the versions below.
+The declaration strings remain visible in the inventory. For packages
+missing packaged terms, the review records license text from the exact
+upstream revision or version, including `plain`'s 0.2.3 release. Preserve
+the selected MIT copyright, permission and disclaimer notices. This is
+a package-specific review of terms, with no general slash-syntax rule.
+[Source revisions, archive hashes and notice evidence](../evidence/010b2/package-license-review.csv)
+
+| Declaration | Exact packages reviewed |
+| --- | --- |
+| `MIT/Apache-2.0` | `bitflags` 1.3.2, `coreaudio-rs` 0.14.2, `downcast-rs` 1.2.1, `foreign-types` 0.5.0, `foreign-types-macros` 0.2.4, `foreign-types-shared` 0.3.1, `khronos-egl` 6.0.0, `plain` 0.2.3, `scoped-tls` 1.0.1, `send_wrapper` 0.6.0, `version_check` 0.9.5 |
+| `Apache-2.0/MIT` | `alsa` 0.11.0 and `rustc-hash` 1.1.0 |
+| `Unlicense/MIT` | `same-file` 1.0.6 and `walkdir` 2.5.0 |
+
+For `unicode-ident` 1.0.27, select `MIT AND Unicode-3.0`. Preserve the
+packaged MIT and Unicode permission and copyright notices in copies or
+associated documentation and observe the Unicode name-use condition.
+The Unicode term remains required if a future release picks Apache-2.0.
+[Unicode-3.0 terms](https://www.unicode.org/license.txt)
+
+### Scoped MPL-2.0 source availability
+
+The owner approved these eight Symphonia 0.6.1 packages under MPL-2.0.
+`symphonia`, `symphonia-codec-pcm`, `symphonia-codec-vorbis`,
+`symphonia-common`, `symphonia-core`, `symphonia-format-ogg`,
+`symphonia-format-riff` and `symphonia-metadata`. The owner separately
+approved `triple_buffer` 9.0.1 for Kira 0.12.6 under the same principles.
+Every covered package is unmodified. The patched Kira files retain their
+upstream licensing. This approval is limited to the listed versions.
+
+Exact checksum-matched `.crate` source packages and license files are
+preserved with their upstream revisions in `evidence/010b2/mpl-source/`
+and `evidence/010b2/license-files/`. For a release that contains covered
+executable code, publish or supply the exact corresponding covered source
+in a companion bundle. Identify its location and how recipients can obtain
+it in release notices. Include the applicable MPL license, copyright and
+attribution notices and preserve source notices. If covered files are
+later modified, preserve the modifications and distribute their covered
+source under the applicable terms. Keep independently authored Gamorama5000
+and gameplay files under owner-controlled licensing. Check the final target,
+features, shipped executable and notices against the actual release contents.
+[Source manifest with checksums and revisions](../evidence/010b2/mpl-covered-source.csv) ·
+[Mozilla MPL 2.0 text, sections 3.1–3.4](https://www.mozilla.org/en-US/MPL/2.0/)
+
+### Reproduction
+
+Run from the workspace with Python 3.12+ and cached workspace packages,
+including target-specific packages needed by unfiltered metadata. Restore
+the local 010B.2 evidence archives from the project evidence backup if
+needed. [Evidence backup and verification](EVIDENCE.md)
 
 ```powershell
 python -B tools/audit_dependencies.py target/dependency-audit --inventory target/DEPENDENCY_INVENTORY.csv
 ```
 
-The script validates the lock delta, optional feature behavior,
-checksums and SPDX cases. This inventory records the 010B.1
-resolution and may need a new baseline argument and scoped check
-update after a future approved dependency change.
+The script preserves 010B.1's historical checks against the retained
+revision and current PNG-only feature tree. It validates both sets of
+archive hashes, package-specific licensing, the original audio graph,
+the adopted path source and optional feature boundaries. It replays a
+checkout-independent copy of the checksum-verified patch on the exact
+package source and compares it to the vendored tree. A future approved
+graph change may require another scoped check and inventory update.

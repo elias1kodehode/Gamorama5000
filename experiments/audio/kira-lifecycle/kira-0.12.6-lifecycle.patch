@@ -1,0 +1,2346 @@
+diff --git a/src/backend/cpal.rs b/src/backend/cpal.rs
+--- a/src/backend/cpal.rs
++++ b/src/backend/cpal.rs
+@@ -1,32 +1,32 @@
+-//! Plays audio using [cpal](https://crates.io/crates/cpal).
+-
+-#![cfg_attr(docsrs, doc(cfg(feature = "cpal")))]
+-
+-mod error;
+-
+-pub use cpal;
+-pub use error::*;
+-
+-use cpal::{Device, StreamConfig};
+-
+-/// Settings for the cpal backend.
+-#[derive(Clone, Default)]
+-pub struct CpalBackendSettings {
+-	/// The output audio device to use. If [`None`], the default output
+-	/// device will be used.
+-	pub device: Option<Device>,
+-	/// A StreamConfig given by Cpal. If [`None`], the default supported
+-	/// config will be used. You can also get a supported config of your
+-	/// choosing using Cpal functions.
+-	pub config: Option<StreamConfig>,
+-}
+-
+-#[cfg(target_arch = "wasm32")]
+-mod wasm;
+-#[cfg(target_arch = "wasm32")]
+-pub use wasm::CpalBackend;
+-
+-#[cfg(not(target_arch = "wasm32"))]
+-mod desktop;
+-#[cfg(not(target_arch = "wasm32"))]
+-pub use desktop::CpalBackend;
++//! Plays audio using [cpal](https://crates.io/crates/cpal).
++
++#![cfg_attr(docsrs, doc(cfg(feature = "cpal")))]
++
++mod error;
++
++pub use cpal;
++pub use error::*;
++
++use cpal::{Device, StreamConfig};
++
++/// Settings for the cpal backend.
++#[derive(Clone, Default)]
++pub struct CpalBackendSettings {
++	/// The output audio device to use. If [`None`], the default output
++	/// device will be used.
++	pub device: Option<Device>,
++	/// A StreamConfig given by Cpal. If [`None`], the default supported
++	/// config will be used. You can also get a supported config of your
++	/// choosing using Cpal functions.
++	pub config: Option<StreamConfig>,
++}
++
++#[cfg(target_arch = "wasm32")]
++mod wasm;
++#[cfg(target_arch = "wasm32")]
++pub use wasm::CpalBackend;
++
++#[cfg(not(target_arch = "wasm32"))]
++mod desktop;
++#[cfg(not(target_arch = "wasm32"))]
++pub use desktop::{CpalBackend, ShutdownStatus};
+diff --git a/src/backend/cpal/desktop.rs b/src/backend/cpal/desktop.rs
+--- a/src/backend/cpal/desktop.rs
++++ b/src/backend/cpal/desktop.rs
+@@ -1,166 +1,201 @@
+-mod renderer_with_cpu_usage;
+-mod stream_manager;
+-
+-use std::sync::Mutex;
+-
+-use renderer_with_cpu_usage::RendererWithCpuUsage;
+-use rtrb::Consumer;
+-use stream_manager::{StreamManager, StreamManagerController};
+-
+-use crate::backend::{Backend, Renderer};
+-use cpal::{
+-	BufferSize, Device, StreamConfig,
+-	traits::{DeviceTrait, HostTrait},
+-};
+-
+-use super::{CpalBackendSettings, Error};
+-
+-enum State {
+-	Empty,
+-	Uninitialized {
+-		device: Device,
+-		config: StreamConfig,
+-	},
+-	Initialized {
+-		stream_manager_controller: StreamManagerController,
+-	},
+-}
+-
+-/// A backend that uses [cpal](https://crates.io/crates/cpal) to
+-/// connect a [`Renderer`] to the operating system's audio driver.
+-pub struct CpalBackend {
+-	state: State,
+-	/// Whether the device was specified by the user.
+-	custom_device: bool,
+-	buffer_size: BufferSize,
+-	cpu_usage_consumer: Option<Mutex<Consumer<f32>>>,
+-}
+-
+-impl CpalBackend {
+-	/**
+-	Returns the oldest reported CPU usage in the queue.
+-
+-	The formula for the CPU usage is time elapsed / time allotted, where
+-	- time elapsed is the amount of time it took to fill the audio buffer
+-	  requested by the OS
+-	- time allotted is the maximum amount of time Kira could take to process
+-	  audio and still finish in time to avoid audio stuttering (num frames / sample
+-	  rate)
+-	*/
+-	#[cfg_attr(docsrs, doc(cfg(not(wasm32))))]
+-	pub fn pop_cpu_usage(&mut self) -> Option<f32> {
+-		self.cpu_usage_consumer
+-			.as_mut()
+-			.unwrap()
+-			.get_mut()
+-			.unwrap()
+-			.pop()
+-			.ok()
+-	}
+-
+-	/// Returns the oldest available stream error in the queue.
+-	#[cfg_attr(docsrs, doc(cfg(not(wasm32))))]
+-	pub fn pop_error(&mut self) -> Option<cpal::Error> {
+-		if let State::Initialized {
+-			stream_manager_controller,
+-		} = &mut self.state
+-		{
+-			stream_manager_controller.pop_handled_error()
+-		} else {
+-			None
+-		}
+-	}
+-
+-	/**
+-	Returns the number of unhandled stream errors discarded because of overcrowding.
+-	This increases either:
+-
+-	1. When `cpal` produces errors faster than they are polled by `kira`, or
+-	2. When `kira` produces errors faster than they are polled by [`Self::pop_error`].
+-	*/
+-	#[must_use]
+-	#[cfg_attr(docsrs, doc(cfg(not(wasm32))))]
+-	pub fn num_stream_errors_discarded(&self) -> Option<u64> {
+-		if let State::Initialized {
+-			stream_manager_controller,
+-		} = &self.state
+-		{
+-			Some(stream_manager_controller.num_stream_errors_discarded())
+-		} else {
+-			None
+-		}
+-	}
+-}
+-
+-impl Backend for CpalBackend {
+-	type Settings = CpalBackendSettings;
+-
+-	type Error = Error;
+-
+-	fn setup(
+-		settings: Self::Settings,
+-		_internal_buffer_size: usize,
+-	) -> Result<(Self, u32), Self::Error> {
+-		let host = cpal::default_host();
+-
+-		let (device, custom_device) = if let Some(device) = settings.device {
+-			(device, true)
+-		} else {
+-			(
+-				host.default_output_device()
+-					.ok_or(Error::NoDefaultOutputDevice)?,
+-				false,
+-			)
+-		};
+-
+-		let config = if let Some(config) = settings.config {
+-			config
+-		} else {
+-			device.default_output_config()?.config()
+-		};
+-
+-		let sample_rate = config.sample_rate;
+-		let buffer_size = config.buffer_size;
+-
+-		Ok((
+-			Self {
+-				state: State::Uninitialized { device, config },
+-				custom_device,
+-				buffer_size,
+-				cpu_usage_consumer: None,
+-			},
+-			sample_rate,
+-		))
+-	}
+-
+-	fn start(&mut self, renderer: Renderer) -> Result<(), Self::Error> {
+-		let state = std::mem::replace(&mut self.state, State::Empty);
+-		if let State::Uninitialized { device, config } = state {
+-			let (renderer, cpu_usage_consumer) = RendererWithCpuUsage::new(renderer);
+-			self.state = State::Initialized {
+-				stream_manager_controller: StreamManager::start(
+-					renderer,
+-					device,
+-					config,
+-					self.custom_device,
+-					self.buffer_size,
+-				)?,
+-			};
+-			self.cpu_usage_consumer = Some(Mutex::new(cpu_usage_consumer));
+-		} else {
+-			panic!("Cannot initialize the backend multiple times")
+-		}
+-		Ok(())
+-	}
+-}
+-
+-impl Drop for CpalBackend {
+-	fn drop(&mut self) {
+-		if let State::Initialized {
+-			stream_manager_controller,
+-		} = &self.state
+-		{
+-			stream_manager_controller.stop();
+-		}
+-	}
+-}
++mod renderer_with_cpu_usage;
++mod stream_manager;
++
++use std::{sync::Mutex, time::Duration};
++
++use renderer_with_cpu_usage::RendererWithCpuUsage;
++use rtrb::Consumer;
++use stream_manager::{StreamManager, StreamManagerController};
++
++use crate::backend::{Backend, Renderer};
++use cpal::{
++	BufferSize, Device, StreamConfig,
++	traits::{DeviceTrait, HostTrait},
++};
++
++use super::{CpalBackendSettings, Error};
++
++enum State {
++	Empty,
++	Uninitialized {
++		device: Device,
++		config: StreamConfig,
++	},
++	Initialized {
++		stream_manager_controller: StreamManagerController,
++	},
++}
++
++/// A backend that uses [cpal](https://crates.io/crates/cpal) to
++/// connect a [`Renderer`] to the operating system's audio driver.
++pub struct CpalBackend {
++	state: State,
++	/// Whether the device was specified by the user.
++	custom_device: bool,
++	buffer_size: BufferSize,
++	cpu_usage_consumer: Option<Mutex<Consumer<f32>>>,
++}
++
++/// Outcome of a desktop CPAL shutdown request.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum ShutdownStatus {
++	/// Shutdown remains in progress. Keep protective sample ownership.
++	Pending,
++	/// Stream worker cleanup and renderer release are confirmed.
++	Complete,
++	/// Cleanup and renderer release are confirmed after a worker panic.
++	WorkerPanicked,
++	/// The worker ended without a trustworthy completion report.
++	Unconfirmed,
++}
++
++impl CpalBackend {
++	/// Requests shutdown and waits up to `timeout` for the worker's report.
++	///
++	/// Use a zero timeout for a nonblocking poll. Retry on `Pending` with the
++	/// manager and its protective sample owners retained. `Unconfirmed` is
++	/// also insufficient to release those owners. Do not submit more audio
++	/// once shutdown begins. After confirmed completion, drop the manager and
++	/// track handles to release any remaining application-side resources.
++	pub fn shutdown(&mut self, timeout: Duration) -> ShutdownStatus {
++		match &mut self.state {
++			State::Initialized {
++				stream_manager_controller,
++			} => stream_manager_controller.shutdown(timeout),
++			State::Uninitialized { .. } => {
++				self.state = State::Empty;
++				ShutdownStatus::Complete
++			}
++			State::Empty => ShutdownStatus::Complete,
++		}
++	}
++
++	/**
++	Returns the oldest reported CPU usage in the queue.
++
++	The formula for the CPU usage is time elapsed / time allotted, where
++	- time elapsed is the amount of time it took to fill the audio buffer
++	  requested by the OS
++	- time allotted is the maximum amount of time Kira could take to process
++	  audio and still finish in time to avoid audio stuttering (num frames / sample
++	  rate)
++	*/
++	#[cfg_attr(docsrs, doc(cfg(not(wasm32))))]
++	pub fn pop_cpu_usage(&mut self) -> Option<f32> {
++		self.cpu_usage_consumer
++			.as_mut()
++			.unwrap()
++			.get_mut()
++			.unwrap()
++			.pop()
++			.ok()
++	}
++
++	/// Returns the oldest available stream error in the queue.
++	#[cfg_attr(docsrs, doc(cfg(not(wasm32))))]
++	pub fn pop_error(&mut self) -> Option<cpal::Error> {
++		if let State::Initialized {
++			stream_manager_controller,
++		} = &mut self.state
++		{
++			stream_manager_controller.pop_handled_error()
++		} else {
++			None
++		}
++	}
++
++	/**
++	Returns the number of unhandled stream errors discarded because of overcrowding.
++	This increases either:
++
++	1. When `cpal` produces errors faster than they are polled by `kira`, or
++	2. When `kira` produces errors faster than they are polled by [`Self::pop_error`].
++	*/
++	#[must_use]
++	#[cfg_attr(docsrs, doc(cfg(not(wasm32))))]
++	pub fn num_stream_errors_discarded(&self) -> Option<u64> {
++		if let State::Initialized {
++			stream_manager_controller,
++		} = &self.state
++		{
++			Some(stream_manager_controller.num_stream_errors_discarded())
++		} else {
++			None
++		}
++	}
++}
++
++impl Backend for CpalBackend {
++	type Settings = CpalBackendSettings;
++
++	type Error = Error;
++
++	fn setup(
++		settings: Self::Settings,
++		_internal_buffer_size: usize,
++	) -> Result<(Self, u32), Self::Error> {
++		let host = cpal::default_host();
++
++		let (device, custom_device) = if let Some(device) = settings.device {
++			(device, true)
++		} else {
++			(
++				host.default_output_device()
++					.ok_or(Error::NoDefaultOutputDevice)?,
++				false,
++			)
++		};
++
++		let config = if let Some(config) = settings.config {
++			config
++		} else {
++			device.default_output_config()?.config()
++		};
++
++		let sample_rate = config.sample_rate;
++		let buffer_size = config.buffer_size;
++
++		Ok((
++			Self {
++				state: State::Uninitialized { device, config },
++				custom_device,
++				buffer_size,
++				cpu_usage_consumer: None,
++			},
++			sample_rate,
++		))
++	}
++
++	fn start(&mut self, renderer: Renderer) -> Result<(), Self::Error> {
++		let state = std::mem::replace(&mut self.state, State::Empty);
++		if let State::Uninitialized { device, config } = state {
++			let (renderer, cpu_usage_consumer, renderer_lifetime) =
++				RendererWithCpuUsage::new(renderer);
++			self.state = State::Initialized {
++				stream_manager_controller: StreamManager::start(
++					renderer,
++					renderer_lifetime,
++					device,
++					config,
++					self.custom_device,
++					self.buffer_size,
++				)?,
++			};
++			self.cpu_usage_consumer = Some(Mutex::new(cpu_usage_consumer));
++		} else {
++			panic!("Cannot initialize the backend multiple times")
++		}
++		Ok(())
++	}
++}
++
++impl Drop for CpalBackend {
++	fn drop(&mut self) {
++		if let State::Initialized {
++			stream_manager_controller,
++		} = &self.state
++		{
++			stream_manager_controller.stop();
++		}
++	}
++}
+diff --git a/src/backend/cpal/desktop/renderer_with_cpu_usage.rs b/src/backend/cpal/desktop/renderer_with_cpu_usage.rs
+--- a/src/backend/cpal/desktop/renderer_with_cpu_usage.rs
++++ b/src/backend/cpal/desktop/renderer_with_cpu_usage.rs
+@@ -1,53 +1,60 @@
+-use std::{
+-	ops::{Deref, DerefMut},
+-	time::Instant,
+-};
+-
+-use rtrb::{Consumer, Producer, RingBuffer};
+-
+-use crate::backend::Renderer;
+-
+-const CPU_USAGE_RINGBUFFER_CAPACITY: usize = 100;
+-
+-pub struct RendererWithCpuUsage {
+-	renderer: Renderer,
+-	cpu_usage_producer: Producer<f32>,
+-}
+-
+-impl RendererWithCpuUsage {
+-	pub fn new(renderer: Renderer) -> (Self, Consumer<f32>) {
+-		let (cpu_usage_producer, cpu_usage_consumer) =
+-			RingBuffer::new(CPU_USAGE_RINGBUFFER_CAPACITY);
+-		(
+-			Self {
+-				renderer,
+-				cpu_usage_producer,
+-			},
+-			cpu_usage_consumer,
+-		)
+-	}
+-
+-	pub fn process(&mut self, out: &mut [f32], num_channels: u16, sample_rate: u32) {
+-		let allotted_time = out.len() as f32 / num_channels as f32 / sample_rate as f32;
+-		let start_time = Instant::now();
+-		self.renderer.process(out, num_channels);
+-		let end_time = Instant::now();
+-		let process_duration = end_time - start_time;
+-		let cpu_usage = process_duration.as_secs_f32() / allotted_time;
+-		self.cpu_usage_producer.push(cpu_usage).ok();
+-	}
+-}
+-
+-impl Deref for RendererWithCpuUsage {
+-	type Target = Renderer;
+-
+-	fn deref(&self) -> &Self::Target {
+-		&self.renderer
+-	}
+-}
+-
+-impl DerefMut for RendererWithCpuUsage {
+-	fn deref_mut(&mut self) -> &mut Self::Target {
+-		&mut self.renderer
+-	}
+-}
++use std::{
++	ops::{Deref, DerefMut},
++	sync::{Arc, Weak},
++	time::Instant,
++};
++
++use rtrb::{Consumer, Producer, RingBuffer};
++
++use crate::backend::Renderer;
++
++const CPU_USAGE_RINGBUFFER_CAPACITY: usize = 100;
++
++pub struct RendererWithCpuUsage {
++	renderer: Renderer,
++	cpu_usage_producer: Producer<f32>,
++	// Declared after the renderer so observing release confirms its destruction.
++	_lifetime: Arc<()>,
++}
++
++impl RendererWithCpuUsage {
++	pub fn new(renderer: Renderer) -> (Self, Consumer<f32>, Weak<()>) {
++		let lifetime = Arc::new(());
++		let witness = Arc::downgrade(&lifetime);
++		let (cpu_usage_producer, cpu_usage_consumer) =
++			RingBuffer::new(CPU_USAGE_RINGBUFFER_CAPACITY);
++		(
++			Self {
++				renderer,
++				cpu_usage_producer,
++				_lifetime: lifetime,
++			},
++			cpu_usage_consumer,
++			witness,
++		)
++	}
++
++	pub fn process(&mut self, out: &mut [f32], num_channels: u16, sample_rate: u32) {
++		let allotted_time = out.len() as f32 / num_channels as f32 / sample_rate as f32;
++		let start_time = Instant::now();
++		self.renderer.process(out, num_channels);
++		let end_time = Instant::now();
++		let process_duration = end_time - start_time;
++		let cpu_usage = process_duration.as_secs_f32() / allotted_time;
++		self.cpu_usage_producer.push(cpu_usage).ok();
++	}
++}
++
++impl Deref for RendererWithCpuUsage {
++	type Target = Renderer;
++
++	fn deref(&self) -> &Self::Target {
++		&self.renderer
++	}
++}
++
++impl DerefMut for RendererWithCpuUsage {
++	fn deref_mut(&mut self) -> &mut Self::Target {
++		&mut self.renderer
++	}
++}
+diff --git a/src/backend/cpal/desktop/stream_manager.rs b/src/backend/cpal/desktop/stream_manager.rs
+--- a/src/backend/cpal/desktop/stream_manager.rs
++++ b/src/backend/cpal/desktop/stream_manager.rs
+@@ -1,285 +1,336 @@
+-mod send_on_drop;
+-
+-use std::{
+-	sync::{
+-		Arc, Mutex,
+-		atomic::{AtomicBool, AtomicU64, Ordering},
+-	},
+-	time::Duration,
+-};
+-
+-use super::renderer_with_cpu_usage::RendererWithCpuUsage;
+-use cpal::{
+-	BufferSize, Device, Stream, StreamConfig,
+-	traits::{DeviceTrait, HostTrait, StreamTrait},
+-};
+-use rtrb::{Consumer, Producer, PushError, RingBuffer};
+-use send_on_drop::SendOnDrop;
+-
+-use super::super::Error;
+-
+-const CHECK_STREAM_INTERVAL: Duration = Duration::from_millis(500);
+-
+-#[allow(clippy::large_enum_variant)]
+-enum State {
+-	Empty,
+-	Idle {
+-		renderer: RendererWithCpuUsage,
+-	},
+-	Running {
+-		stream: Stream,
+-		renderer_consumer: Consumer<RendererWithCpuUsage>,
+-	},
+-}
+-
+-pub(super) struct StreamManagerController {
+-	should_drop: Arc<AtomicBool>,
+-	num_stream_errors_discarded: Arc<AtomicU64>,
+-	handled_stream_error_consumer: Mutex<Consumer<cpal::Error>>,
+-}
+-
+-impl StreamManagerController {
+-	pub fn stop(&self) {
+-		self.should_drop.store(true, Ordering::SeqCst);
+-	}
+-
+-	#[must_use]
+-	pub fn num_stream_errors_discarded(&self) -> u64 {
+-		self.num_stream_errors_discarded.load(Ordering::Acquire)
+-	}
+-
+-	pub fn pop_handled_error(&mut self) -> Option<cpal::Error> {
+-		self.handled_stream_error_consumer
+-			.get_mut()
+-			.unwrap()
+-			.pop()
+-			.ok()
+-	}
+-}
+-
+-/// Starts a cpal stream and restarts it if needed
+-/// in the case of device changes or disconnections.
+-pub(super) struct StreamManager {
+-	state: State,
+-	device_id: String,
+-	sample_rate: u32,
+-	custom_device: bool,
+-	buffer_size: BufferSize,
+-}
+-
+-impl StreamManager {
+-	pub fn start(
+-		renderer: RendererWithCpuUsage,
+-		device: Device,
+-		mut config: StreamConfig,
+-		custom_device: bool,
+-		buffer_size: BufferSize,
+-	) -> Result<StreamManagerController, Error> {
+-		let should_drop = Arc::new(AtomicBool::new(false));
+-		let should_drop_clone = should_drop.clone();
+-
+-		let num_stream_errors_discarded = Arc::new(AtomicU64::new(0));
+-		let num_stream_errors_discarded_clone = num_stream_errors_discarded.clone();
+-
+-		let (mut handled_stream_error_producer, handled_stream_error_consumer) =
+-			RingBuffer::new(64);
+-
+-		let (mut initial_result_producer, mut initial_result_consumer) = RingBuffer::new(1);
+-
+-		std::thread::spawn(move || {
+-			let mut stream_manager = StreamManager {
+-				state: State::Idle { renderer },
+-				device_id: device_id(&device),
+-				sample_rate: config.sample_rate,
+-				custom_device,
+-				buffer_size,
+-			};
+-			let mut unhandled_stream_error_consumer = match stream_manager.start_stream(
+-				&device,
+-				&mut config,
+-				num_stream_errors_discarded.clone(),
+-			) {
+-				Ok(unhandled_stream_error_consumer) => {
+-					initial_result_producer.push(Ok(())).unwrap();
+-					unhandled_stream_error_consumer
+-				}
+-				Err(err) => {
+-					initial_result_producer.push(Err(err)).unwrap();
+-					return;
+-				}
+-			};
+-			loop {
+-				std::thread::sleep(CHECK_STREAM_INTERVAL);
+-				if should_drop.load(Ordering::SeqCst) {
+-					break;
+-				}
+-				stream_manager.check_stream(
+-					&mut unhandled_stream_error_consumer,
+-					&mut handled_stream_error_producer,
+-					&num_stream_errors_discarded,
+-				);
+-			}
+-		});
+-
+-		loop {
+-			if let Ok(result) = initial_result_consumer.pop() {
+-				result?;
+-				break;
+-			}
+-			std::thread::sleep(Duration::from_micros(100));
+-		}
+-
+-		Ok(StreamManagerController {
+-			should_drop: should_drop_clone,
+-			num_stream_errors_discarded: num_stream_errors_discarded_clone,
+-			handled_stream_error_consumer: Mutex::new(handled_stream_error_consumer),
+-		})
+-	}
+-
+-	/// Restarts the stream if the audio device gets disconnected.
+-	fn check_stream(
+-		&mut self,
+-		unhandled_stream_error_consumer: &mut Consumer<cpal::Error>,
+-		handled_stream_error_producer: &mut Producer<cpal::Error>,
+-		num_stream_errors_discarded: &Arc<AtomicU64>,
+-	) {
+-		if let State::Running { .. } = &self.state {
+-			while let Ok(error) = unhandled_stream_error_consumer.pop() {
+-				match error.kind() {
+-					// check for device disconnection
+-					cpal::ErrorKind::DeviceNotAvailable | cpal::ErrorKind::StreamInvalidated => {
+-						self.stop_stream();
+-						if let Ok((device, mut config)) = default_device_and_config() {
+-							// TODO: gracefully handle errors that occur in this function
+-							*unhandled_stream_error_consumer = self
+-								.start_stream(
+-									&device,
+-									&mut config,
+-									num_stream_errors_discarded.clone(),
+-								)
+-								.unwrap();
+-						}
+-					}
+-					// cpal::ErrorKind::BackendSpecific { err: _ } | StreamError::BufferUnderrun => {}
+-					_ => {}
+-				}
+-				match handled_stream_error_producer.push(error) {
+-					Ok(()) => {}
+-					Err(PushError::Full(_stream_error)) => {
+-						num_stream_errors_discarded.fetch_add(1, Ordering::AcqRel);
+-					}
+-				}
+-			}
+-			// check for device changes if a custom device hasn't been specified
+-			// Disabled on macos due to audio artifacts that seem to occur when the device is
+-			// queried while playing.
+-			// see: https://github.com/tesselode/kira/issues/38
+-			#[cfg(not(target_os = "macos"))]
+-			if !self.custom_device {
+-				if let Ok((device, mut config)) = default_device_and_config() {
+-					let device_id = device_id(&device);
+-					let sample_rate = config.sample_rate;
+-					if device_id != self.device_id || sample_rate != self.sample_rate {
+-						self.stop_stream();
+-						*unhandled_stream_error_consumer = self
+-							.start_stream(&device, &mut config, num_stream_errors_discarded.clone())
+-							.unwrap();
+-					}
+-				}
+-			}
+-		}
+-	}
+-
+-	fn start_stream(
+-		&mut self,
+-		device: &Device,
+-		config: &mut StreamConfig,
+-		num_stream_errors_discarded: Arc<AtomicU64>,
+-	) -> Result<Consumer<cpal::Error>, Error> {
+-		let mut renderer =
+-			if let State::Idle { renderer } = std::mem::replace(&mut self.state, State::Empty) {
+-				renderer
+-			} else {
+-				panic!("trying to start a stream when the stream manager is not idle");
+-			};
+-		config.buffer_size = self.buffer_size; // this won't change anything if the buffer size is BufferSize::Default
+-		let device_id = device_id(device);
+-		let sample_rate = config.sample_rate;
+-		if sample_rate != self.sample_rate {
+-			renderer.on_change_sample_rate(sample_rate);
+-		}
+-		self.device_id = device_id;
+-		self.sample_rate = sample_rate;
+-		let (mut renderer_wrapper, renderer_consumer) = SendOnDrop::new(renderer);
+-		let (mut unhandled_stream_error_producer, unhandled_stream_error_consumer) =
+-			RingBuffer::new(64);
+-		let channels = config.channels;
+-		let stream = device.build_output_stream(
+-			*config,
+-			move |data: &mut [f32], _| {
+-				#[cfg(feature = "assert_no_alloc")]
+-				assert_no_alloc::assert_no_alloc(|| {
+-					process_renderer(&mut renderer_wrapper, data, channels, sample_rate);
+-				});
+-				#[cfg(not(feature = "assert_no_alloc"))]
+-				process_renderer(&mut renderer_wrapper, data, channels, sample_rate);
+-			},
+-			move |error| match unhandled_stream_error_producer.push(error) {
+-				Ok(()) => {}
+-				Err(PushError::Full(_stream_error)) => {
+-					num_stream_errors_discarded.fetch_add(1, Ordering::AcqRel);
+-				}
+-			},
+-			None,
+-		)?;
+-		stream.play()?;
+-		self.state = State::Running {
+-			stream,
+-			renderer_consumer,
+-		};
+-		Ok(unhandled_stream_error_consumer)
+-	}
+-
+-	fn stop_stream(&mut self) {
+-		if let State::Running {
+-			mut renderer_consumer,
+-			stream,
+-			..
+-		} = std::mem::replace(&mut self.state, State::Empty)
+-		{
+-			drop(stream);
+-			let renderer = renderer_consumer
+-				.pop()
+-				.expect("Could not retrieve the renderer after dropping a stream");
+-			self.state = State::Idle { renderer };
+-		} else {
+-			panic!("Trying to stop the stream when it's not running")
+-		}
+-	}
+-}
+-
+-fn default_device_and_config() -> Result<(Device, StreamConfig), Error> {
+-	let host = cpal::default_host();
+-	let device = host
+-		.default_output_device()
+-		.ok_or(Error::NoDefaultOutputDevice)?;
+-	let config = device.default_output_config()?.config();
+-	Ok((device, config))
+-}
+-
+-fn device_id(device: &Device) -> String {
+-	match device.id() {
+-		Ok(id) => format!("{}", id),
+-		Err(_) => "device id unavailable".to_string(),
+-	}
+-}
+-
+-fn process_renderer(
+-	renderer: &mut SendOnDrop<RendererWithCpuUsage>,
+-	data: &mut [f32],
+-	channels: u16,
+-	sample_rate: u32,
+-) {
+-	renderer.on_start_processing();
+-	renderer.process(data, channels, sample_rate);
+-}
++mod send_on_drop;
++
++use std::{
++	panic::{AssertUnwindSafe, catch_unwind},
++	sync::{
++		Arc, Mutex, Weak,
++		atomic::{AtomicU64, Ordering},
++		mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
++	},
++	time::Duration,
++};
++
++use super::{ShutdownStatus, renderer_with_cpu_usage::RendererWithCpuUsage};
++use cpal::{
++	BufferSize, Device, Stream, StreamConfig,
++	traits::{DeviceTrait, HostTrait, StreamTrait},
++};
++use rtrb::{Consumer, Producer, PushError, RingBuffer};
++use send_on_drop::SendOnDrop;
++
++use super::super::Error;
++
++const CHECK_STREAM_INTERVAL: Duration = Duration::from_millis(500);
++
++#[allow(clippy::large_enum_variant)]
++enum State {
++	Empty,
++	Idle {
++		renderer: RendererWithCpuUsage,
++	},
++	Running {
++		stream: Stream,
++		renderer_consumer: Consumer<RendererWithCpuUsage>,
++	},
++}
++
++pub(super) struct StreamManagerController {
++	stop_request: SyncSender<()>,
++	completion: Mutex<Receiver<WorkerExit>>,
++	outcome: Option<WorkerExit>,
++	renderer_lifetime: Weak<()>,
++	num_stream_errors_discarded: Arc<AtomicU64>,
++	handled_stream_error_consumer: Mutex<Consumer<cpal::Error>>,
++}
++
++impl StreamManagerController {
++	pub fn stop(&self) {
++		let _ = self.stop_request.try_send(());
++	}
++
++	pub fn shutdown(&mut self, timeout: Duration) -> ShutdownStatus {
++		self.stop();
++		let outcome = match self.outcome {
++			Some(outcome) => outcome,
++			None => match self
++				.completion
++				.get_mut()
++				.expect("completion mutex poisoned")
++				.recv_timeout(timeout)
++			{
++				Ok(outcome) => {
++					self.outcome = Some(outcome);
++					outcome
++				}
++				Err(RecvTimeoutError::Timeout) => return ShutdownStatus::Pending,
++				Err(RecvTimeoutError::Disconnected) => return ShutdownStatus::Unconfirmed,
++			},
++		};
++		if self.renderer_lifetime.strong_count() != 0 {
++			return ShutdownStatus::Pending;
++		}
++		match outcome {
++			WorkerExit::Normal => ShutdownStatus::Complete,
++			WorkerExit::Panicked => ShutdownStatus::WorkerPanicked,
++		}
++	}
++
++	#[must_use]
++	pub fn num_stream_errors_discarded(&self) -> u64 {
++		self.num_stream_errors_discarded.load(Ordering::Acquire)
++	}
++
++	pub fn pop_handled_error(&mut self) -> Option<cpal::Error> {
++		self.handled_stream_error_consumer
++			.get_mut()
++			.unwrap()
++			.pop()
++			.ok()
++	}
++}
++
++#[derive(Clone, Copy)]
++enum WorkerExit {
++	Normal,
++	Panicked,
++}
++
++/// Starts a cpal stream and restarts it if needed
++/// in the case of device changes or disconnections.
++pub(super) struct StreamManager {
++	state: State,
++	device_id: String,
++	sample_rate: u32,
++	custom_device: bool,
++	buffer_size: BufferSize,
++}
++
++impl StreamManager {
++	pub fn start(
++		renderer: RendererWithCpuUsage,
++		renderer_lifetime: Weak<()>,
++		device: Device,
++		mut config: StreamConfig,
++		custom_device: bool,
++		buffer_size: BufferSize,
++	) -> Result<StreamManagerController, Error> {
++		let (stop_request, stop_receiver) = mpsc::sync_channel(1);
++		let (send_completion, completion) = mpsc::sync_channel(1);
++		let (send_startup, startup) = mpsc::sync_channel(1);
++
++		let num_stream_errors_discarded = Arc::new(AtomicU64::new(0));
++		let num_stream_errors_discarded_clone = num_stream_errors_discarded.clone();
++
++		let (mut handled_stream_error_producer, handled_stream_error_consumer) =
++			RingBuffer::new(64);
++
++		std::thread::Builder::new()
++			.name("kira-cpal-stream-manager".into())
++			.spawn(move || {
++				// The inner closure owns the stream manager and its state. Both a
++				// normal return and unwinding destroy that state before reporting.
++				let result = catch_unwind(AssertUnwindSafe(move || {
++					let mut stream_manager = StreamManager {
++						state: State::Idle { renderer },
++						device_id: device_id(&device),
++						sample_rate: config.sample_rate,
++						custom_device,
++						buffer_size,
++					};
++					let mut unhandled_stream_error_consumer = match stream_manager.start_stream(
++						&device,
++						&mut config,
++						num_stream_errors_discarded.clone(),
++					) {
++						Ok(consumer) => {
++							if send_startup.send(Ok(())).is_err() {
++								return;
++							}
++							consumer
++						}
++						Err(error) => {
++							drop(stream_manager);
++							let _ = send_startup.send(Err(error));
++							return;
++						}
++					};
++					while let Err(RecvTimeoutError::Timeout) =
++						stop_receiver.recv_timeout(CHECK_STREAM_INTERVAL)
++					{
++						stream_manager.check_stream(
++							&mut unhandled_stream_error_consumer,
++							&mut handled_stream_error_producer,
++							&num_stream_errors_discarded,
++						);
++					}
++				}));
++				let outcome = if result.is_ok() {
++					WorkerExit::Normal
++				} else {
++					WorkerExit::Panicked
++				};
++				let _ = send_completion.send(outcome);
++			})
++			.map_err(Error::StreamWorkerSpawn)?;
++
++		startup
++			.recv()
++			.map_err(|_| Error::StreamWorkerExitedBeforeStartup)??;
++
++		Ok(StreamManagerController {
++			stop_request,
++			completion: Mutex::new(completion),
++			outcome: None,
++			renderer_lifetime,
++			num_stream_errors_discarded: num_stream_errors_discarded_clone,
++			handled_stream_error_consumer: Mutex::new(handled_stream_error_consumer),
++		})
++	}
++
++	/// Restarts the stream if the audio device gets disconnected.
++	fn check_stream(
++		&mut self,
++		unhandled_stream_error_consumer: &mut Consumer<cpal::Error>,
++		handled_stream_error_producer: &mut Producer<cpal::Error>,
++		num_stream_errors_discarded: &Arc<AtomicU64>,
++	) {
++		if let State::Running { .. } = &self.state {
++			while let Ok(error) = unhandled_stream_error_consumer.pop() {
++				match error.kind() {
++					// check for device disconnection
++					cpal::ErrorKind::DeviceNotAvailable | cpal::ErrorKind::StreamInvalidated => {
++						self.stop_stream();
++						if let Ok((device, mut config)) = default_device_and_config() {
++							// TODO: gracefully handle errors that occur in this function
++							*unhandled_stream_error_consumer = self
++								.start_stream(
++									&device,
++									&mut config,
++									num_stream_errors_discarded.clone(),
++								)
++								.unwrap();
++						}
++					}
++					// cpal::ErrorKind::BackendSpecific { err: _ } | StreamError::BufferUnderrun => {}
++					_ => {}
++				}
++				match handled_stream_error_producer.push(error) {
++					Ok(()) => {}
++					Err(PushError::Full(_stream_error)) => {
++						num_stream_errors_discarded.fetch_add(1, Ordering::AcqRel);
++					}
++				}
++			}
++			// check for device changes if a custom device hasn't been specified
++			// Disabled on macos due to audio artifacts that seem to occur when the device is
++			// queried while playing.
++			// see: https://github.com/tesselode/kira/issues/38
++			#[cfg(not(target_os = "macos"))]
++			if !self.custom_device {
++				if let Ok((device, mut config)) = default_device_and_config() {
++					let device_id = device_id(&device);
++					let sample_rate = config.sample_rate;
++					if device_id != self.device_id || sample_rate != self.sample_rate {
++						self.stop_stream();
++						*unhandled_stream_error_consumer = self
++							.start_stream(&device, &mut config, num_stream_errors_discarded.clone())
++							.unwrap();
++					}
++				}
++			}
++		}
++	}
++
++	fn start_stream(
++		&mut self,
++		device: &Device,
++		config: &mut StreamConfig,
++		num_stream_errors_discarded: Arc<AtomicU64>,
++	) -> Result<Consumer<cpal::Error>, Error> {
++		let mut renderer =
++			if let State::Idle { renderer } = std::mem::replace(&mut self.state, State::Empty) {
++				renderer
++			} else {
++				panic!("trying to start a stream when the stream manager is not idle");
++			};
++		config.buffer_size = self.buffer_size; // this won't change anything if the buffer size is BufferSize::Default
++		let device_id = device_id(device);
++		let sample_rate = config.sample_rate;
++		if sample_rate != self.sample_rate {
++			renderer.on_change_sample_rate(sample_rate);
++		}
++		self.device_id = device_id;
++		self.sample_rate = sample_rate;
++		let (mut renderer_wrapper, renderer_consumer) = SendOnDrop::new(renderer);
++		let (mut unhandled_stream_error_producer, unhandled_stream_error_consumer) =
++			RingBuffer::new(64);
++		let channels = config.channels;
++		let stream = device.build_output_stream(
++			*config,
++			move |data: &mut [f32], _| {
++				#[cfg(feature = "assert_no_alloc")]
++				assert_no_alloc::assert_no_alloc(|| {
++					process_renderer(&mut renderer_wrapper, data, channels, sample_rate);
++				});
++				#[cfg(not(feature = "assert_no_alloc"))]
++				process_renderer(&mut renderer_wrapper, data, channels, sample_rate);
++			},
++			move |error| match unhandled_stream_error_producer.push(error) {
++				Ok(()) => {}
++				Err(PushError::Full(_stream_error)) => {
++					num_stream_errors_discarded.fetch_add(1, Ordering::AcqRel);
++				}
++			},
++			None,
++		)?;
++		stream.play()?;
++		self.state = State::Running {
++			stream,
++			renderer_consumer,
++		};
++		Ok(unhandled_stream_error_consumer)
++	}
++
++	fn stop_stream(&mut self) {
++		if let State::Running {
++			mut renderer_consumer,
++			stream,
++			..
++		} = std::mem::replace(&mut self.state, State::Empty)
++		{
++			drop(stream);
++			let renderer = renderer_consumer
++				.pop()
++				.expect("Could not retrieve the renderer after dropping a stream");
++			self.state = State::Idle { renderer };
++		} else {
++			panic!("Trying to stop the stream when it's not running")
++		}
++	}
++}
++
++fn default_device_and_config() -> Result<(Device, StreamConfig), Error> {
++	let host = cpal::default_host();
++	let device = host
++		.default_output_device()
++		.ok_or(Error::NoDefaultOutputDevice)?;
++	let config = device.default_output_config()?.config();
++	Ok((device, config))
++}
++
++fn device_id(device: &Device) -> String {
++	match device.id() {
++		Ok(id) => format!("{}", id),
++		Err(_) => "device id unavailable".to_string(),
++	}
++}
++
++fn process_renderer(
++	renderer: &mut SendOnDrop<RendererWithCpuUsage>,
++	data: &mut [f32],
++	channels: u16,
++	sample_rate: u32,
++) {
++	renderer.on_start_processing();
++	renderer.process(data, channels, sample_rate);
++}
+diff --git a/src/backend/cpal/error.rs b/src/backend/cpal/error.rs
+--- a/src/backend/cpal/error.rs
++++ b/src/backend/cpal/error.rs
+@@ -1,32 +1,43 @@
+-use std::fmt::{Display, Formatter};
+-/// Errors that can occur when using the cpal backend.
+-#[derive(Debug)]
+-pub enum Error {
+-	/// A default audio output device could not be determined.
+-	NoDefaultOutputDevice,
+-	/// An error occurred in the cpal backend.
+-	CpalError(cpal::Error),
+-}
+-impl Display for Error {
+-	fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+-		match self {
+-			Error::NoDefaultOutputDevice => {
+-				f.write_str("Cannot find the default audio output device")
+-			}
+-			Error::CpalError(error) => error.fmt(f),
+-		}
+-	}
+-}
+-impl std::error::Error for Error {
+-	fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+-		match self {
+-			Error::CpalError(error) => Some(error),
+-			_ => None,
+-		}
+-	}
+-}
+-impl From<cpal::Error> for Error {
+-	fn from(v: cpal::Error) -> Self {
+-		Self::CpalError(v)
+-	}
+-}
++use std::fmt::{Display, Formatter};
++/// Errors that can occur when using the cpal backend.
++#[derive(Debug)]
++pub enum Error {
++	/// A default audio output device could not be determined.
++	NoDefaultOutputDevice,
++	/// An error occurred in the cpal backend.
++	CpalError(cpal::Error),
++	/// The desktop stream worker could not be spawned.
++	StreamWorkerSpawn(std::io::Error),
++	/// The desktop stream worker exited before sending its startup result.
++	StreamWorkerExitedBeforeStartup,
++}
++impl Display for Error {
++	fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
++		match self {
++			Error::NoDefaultOutputDevice => {
++				f.write_str("Cannot find the default audio output device")
++			}
++			Error::CpalError(error) => error.fmt(f),
++			Error::StreamWorkerSpawn(error) => {
++				write!(f, "Could not start the audio stream worker: {error}")
++			}
++			Error::StreamWorkerExitedBeforeStartup => {
++				f.write_str("Audio stream worker exited before startup completed")
++			}
++		}
++	}
++}
++impl std::error::Error for Error {
++	fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
++		match self {
++			Error::CpalError(error) => Some(error),
++			Error::StreamWorkerSpawn(error) => Some(error),
++			_ => None,
++		}
++	}
++}
++impl From<cpal::Error> for Error {
++	fn from(v: cpal::Error) -> Self {
++		Self::CpalError(v)
++	}
++}
+diff --git a/src/backend/resources.rs b/src/backend/resources.rs
+--- a/src/backend/resources.rs
++++ b/src/backend/resources.rs
+@@ -1,309 +1,319 @@
+-pub(crate) mod clocks;
+-pub(crate) mod listeners;
+-pub(crate) mod mixer;
+-pub(crate) mod modulators;
+-
+-#[cfg(test)]
+-mod test;
+-
+-use std::{
+-	fmt::{Debug, Formatter},
+-	sync::Mutex,
+-};
+-
+-use crate::{
+-	ResourceLimitReached,
+-	listener::Listener,
+-	track::{MainTrackBuilder, MainTrackHandle, SendTrack, Track},
+-};
+-use atomic_arena::{Arena, Controller, Key};
+-use listeners::Listeners;
+-use rtrb::{Consumer, Producer, RingBuffer};
+-
+-use crate::{clock::Clock, manager::Capacities, modulator::Modulator};
+-
+-use self::{clocks::Clocks, mixer::Mixer, modulators::Modulators};
+-
+-pub(crate) struct ResourceStorage<T> {
+-	pub(crate) resources: Arena<T>,
+-	new_resource_consumer: Consumer<(Key, T)>,
+-	unused_resource_producer: Producer<T>,
+-}
+-
+-impl<T> ResourceStorage<T> {
+-	#[must_use]
+-	pub fn new(capacity: usize) -> (Self, ResourceController<T>) {
+-		let (new_resource_producer, new_resource_consumer) = RingBuffer::new(capacity);
+-		let (unused_resource_producer, unused_resource_consumer) = RingBuffer::new(capacity);
+-		let resources = Arena::new(capacity);
+-		let arena_controller = resources.controller();
+-		(
+-			Self {
+-				resources,
+-				new_resource_consumer,
+-				unused_resource_producer,
+-			},
+-			ResourceController {
+-				arena_controller,
+-				new_resource_producer: Mutex::new(new_resource_producer),
+-				unused_resource_consumer: Mutex::new(unused_resource_consumer),
+-			},
+-		)
+-	}
+-
+-	pub fn remove_and_add(&mut self, remove_test: impl FnMut(&T) -> bool) {
+-		for (_, resource) in self.resources.drain_filter(remove_test) {
+-			self.unused_resource_producer
+-				.push(resource)
+-				.unwrap_or_else(|_| panic!("unused resource producer is full"));
+-		}
+-		while let Ok((key, resource)) = self.new_resource_consumer.pop() {
+-			self.resources
+-				.insert_with_key(key, resource)
+-				.expect("error inserting resource");
+-		}
+-	}
+-
+-	#[must_use]
+-	pub fn get_mut(&mut self, key: Key) -> Option<&mut T> {
+-		self.resources.get_mut(key)
+-	}
+-
+-	#[must_use]
+-	pub fn iter(&self) -> atomic_arena::iter::Iter<'_, T> {
+-		self.resources.iter()
+-	}
+-
+-	#[must_use]
+-	pub fn iter_mut(&mut self) -> atomic_arena::iter::IterMut<'_, T> {
+-		self.resources.iter_mut()
+-	}
+-
+-	#[must_use]
+-	pub fn is_empty(&self) -> bool {
+-		self.resources.is_empty()
+-	}
+-}
+-
+-impl<'a, T> IntoIterator for &'a mut ResourceStorage<T> {
+-	type Item = (Key, &'a mut T);
+-
+-	type IntoIter = atomic_arena::iter::IterMut<'a, T>;
+-
+-	fn into_iter(self) -> Self::IntoIter {
+-		self.iter_mut()
+-	}
+-}
+-
+-pub(crate) struct SelfReferentialResourceStorage<T> {
+-	pub(crate) resources: Arena<T>,
+-	keys: Vec<Key>,
+-	new_resource_consumer: Consumer<(Key, T)>,
+-	unused_resource_producer: Producer<T>,
+-	dummy: T,
+-}
+-
+-impl<T> SelfReferentialResourceStorage<T> {
+-	pub fn new(capacity: usize) -> (Self, ResourceController<T>)
+-	where
+-		T: Default,
+-	{
+-		let (new_resource_producer, new_resource_consumer) = RingBuffer::new(capacity);
+-		let (unused_resource_producer, unused_resource_consumer) = RingBuffer::new(capacity);
+-		let resources = Arena::new(capacity);
+-		let arena_controller = resources.controller();
+-		(
+-			Self {
+-				resources,
+-				keys: Vec::with_capacity(capacity),
+-				new_resource_consumer,
+-				unused_resource_producer,
+-				dummy: T::default(),
+-			},
+-			ResourceController {
+-				arena_controller,
+-				new_resource_producer: Mutex::new(new_resource_producer),
+-				unused_resource_consumer: Mutex::new(unused_resource_consumer),
+-			},
+-		)
+-	}
+-
+-	pub fn remove_and_add(&mut self, remove_test: impl FnMut(&T) -> bool) {
+-		self.remove_unused(remove_test);
+-		while let Ok((key, resource)) = self.new_resource_consumer.pop() {
+-			self.resources
+-				.insert_with_key(key, resource)
+-				.expect("error inserting resource");
+-			self.keys.push(key);
+-		}
+-	}
+-
+-	#[cfg(test)]
+-	#[must_use]
+-	pub fn get_mut(&mut self, key: Key) -> Option<&mut T> {
+-		self.resources.get_mut(key)
+-	}
+-
+-	#[must_use]
+-	pub fn iter_mut(&mut self) -> atomic_arena::iter::IterMut<'_, T> {
+-		self.resources.iter_mut()
+-	}
+-
+-	pub fn for_each(&mut self, mut f: impl FnMut(&mut T, &mut Arena<T>)) {
+-		for key in &self.keys {
+-			std::mem::swap(&mut self.resources[*key], &mut self.dummy);
+-			f(&mut self.dummy, &mut self.resources);
+-			std::mem::swap(&mut self.resources[*key], &mut self.dummy);
+-		}
+-	}
+-
+-	fn remove_unused(&mut self, mut remove_test: impl FnMut(&T) -> bool) {
+-		let mut i = 0;
+-		while i < self.keys.len() && !self.unused_resource_producer.is_full() {
+-			let key = self.keys[i];
+-			let resource = &mut self.resources[key];
+-			if remove_test(resource) {
+-				let resource = self.resources.remove(key).unwrap();
+-				self.unused_resource_producer
+-					.push(resource)
+-					.unwrap_or_else(|_| panic!("unused resource producer is full"));
+-				self.keys.remove(i);
+-			} else {
+-				i += 1;
+-			}
+-		}
+-	}
+-}
+-
+-impl<'a, T> IntoIterator for &'a mut SelfReferentialResourceStorage<T> {
+-	type Item = (Key, &'a mut T);
+-
+-	type IntoIter = atomic_arena::iter::IterMut<'a, T>;
+-
+-	fn into_iter(self) -> Self::IntoIter {
+-		self.iter_mut()
+-	}
+-}
+-
+-pub(crate) struct ResourceController<T> {
+-	pub arena_controller: Controller,
+-	pub new_resource_producer: Mutex<Producer<(Key, T)>>,
+-	pub unused_resource_consumer: Mutex<Consumer<T>>,
+-}
+-
+-impl<T> ResourceController<T> {
+-	pub fn insert(&mut self, resource: T) -> Result<Key, ResourceLimitReached> {
+-		let key = self.try_reserve()?;
+-		self.insert_with_key(key, resource);
+-		Ok(key)
+-	}
+-
+-	pub fn try_reserve(&self) -> Result<Key, ResourceLimitReached> {
+-		self.arena_controller
+-			.try_reserve()
+-			.map_err(|_| ResourceLimitReached)
+-	}
+-
+-	pub fn insert_with_key(&mut self, key: Key, resource: T) {
+-		self.remove_unused();
+-		self.new_resource_producer
+-			.get_mut()
+-			.expect("new resource producer mutex poisoned")
+-			.push((key, resource))
+-			.unwrap_or_else(|_| panic!("new resource producer full"));
+-	}
+-
+-	fn remove_unused(&mut self) {
+-		let unused_resource_consumer = &mut self
+-			.unused_resource_consumer
+-			.get_mut()
+-			.expect("unused resource consumer mutex poisoned");
+-		while unused_resource_consumer.pop().is_ok() {}
+-	}
+-
+-	#[must_use]
+-	pub fn capacity(&self) -> usize {
+-		self.arena_controller.capacity()
+-	}
+-
+-	#[must_use]
+-	pub fn len(&self) -> usize {
+-		self.arena_controller.len()
+-	}
+-}
+-
+-impl<T> Debug for ResourceController<T> {
+-	fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+-		f.debug_struct("ResourceController")
+-			.field("arena_controller", &self.arena_controller)
+-			.field("new_resource_producer", &ProducerDebug)
+-			.field("unused_resource_consumer", &ConsumerDebug)
+-			.finish()
+-	}
+-}
+-
+-struct ProducerDebug;
+-
+-impl Debug for ProducerDebug {
+-	fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+-		f.debug_struct("Producer").finish()
+-	}
+-}
+-
+-struct ConsumerDebug;
+-
+-impl Debug for ConsumerDebug {
+-	fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+-		f.debug_struct("Consumer").finish()
+-	}
+-}
+-
+-pub(crate) struct Resources {
+-	pub mixer: Mixer,
+-	pub clocks: Clocks,
+-	pub modulators: Modulators,
+-	pub listeners: Listeners,
+-}
+-
+-pub(crate) struct ResourceControllers {
+-	pub sub_track_controller: ResourceController<Track>,
+-	pub send_track_controller: ResourceController<SendTrack>,
+-	pub clock_controller: ResourceController<Clock>,
+-	pub modulator_controller: ResourceController<Box<dyn Modulator>>,
+-	pub listener_controller: ResourceController<Listener>,
+-	pub main_track_handle: MainTrackHandle,
+-}
+-
+-pub(crate) fn create_resources(
+-	capacities: Capacities,
+-	main_track_builder: MainTrackBuilder,
+-	sample_rate: u32,
+-	internal_buffer_size: usize,
+-) -> (Resources, ResourceControllers) {
+-	let (mixer, sub_track_controller, send_track_controller, main_track_handle) = Mixer::new(
+-		capacities.sub_track_capacity,
+-		capacities.send_track_capacity,
+-		sample_rate,
+-		internal_buffer_size,
+-		main_track_builder,
+-	);
+-	let (clocks, clock_controller) = Clocks::new(capacities.clock_capacity);
+-	let (modulators, modulator_controller) = Modulators::new(capacities.modulator_capacity);
+-	let (listeners, listener_controller) = Listeners::new(capacities.listener_capacity);
+-	(
+-		Resources {
+-			mixer,
+-			clocks,
+-			modulators,
+-			listeners,
+-		},
+-		ResourceControllers {
+-			sub_track_controller,
+-			send_track_controller,
+-			clock_controller,
+-			modulator_controller,
+-			listener_controller,
+-			main_track_handle,
+-		},
+-	)
+-}
++pub(crate) mod clocks;
++pub(crate) mod listeners;
++pub(crate) mod mixer;
++pub(crate) mod modulators;
++
++#[cfg(test)]
++mod test;
++
++use std::{
++	fmt::{Debug, Formatter},
++	sync::Mutex,
++};
++
++use crate::{
++	ResourceLimitReached,
++	listener::Listener,
++	track::{MainTrackBuilder, MainTrackHandle, SendTrack, Track},
++};
++use atomic_arena::{Arena, Controller, Key};
++use listeners::Listeners;
++use rtrb::{Consumer, Producer, RingBuffer};
++
++use crate::{clock::Clock, manager::Capacities, modulator::Modulator};
++
++use self::{clocks::Clocks, mixer::Mixer, modulators::Modulators};
++
++pub(crate) struct ResourceStorage<T> {
++	pub(crate) resources: Arena<T>,
++	new_resource_consumer: Consumer<(Key, T)>,
++	unused_resource_producer: Producer<T>,
++}
++
++impl<T> ResourceStorage<T> {
++	#[must_use]
++	pub fn new(capacity: usize) -> (Self, ResourceController<T>) {
++		let (new_resource_producer, new_resource_consumer) = RingBuffer::new(capacity);
++		let (unused_resource_producer, unused_resource_consumer) = RingBuffer::new(capacity);
++		let resources = Arena::new(capacity);
++		let arena_controller = resources.controller();
++		(
++			Self {
++				resources,
++				new_resource_consumer,
++				unused_resource_producer,
++			},
++			ResourceController {
++				arena_controller,
++				new_resource_producer: Mutex::new(new_resource_producer),
++				unused_resource_consumer: Mutex::new(unused_resource_consumer),
++			},
++		)
++	}
++
++	pub fn remove_and_add(&mut self, remove_test: impl FnMut(&T) -> bool) {
++		for (_, resource) in self.resources.drain_filter(remove_test) {
++			self.unused_resource_producer
++				.push(resource)
++				.unwrap_or_else(|_| panic!("unused resource producer is full"));
++		}
++		while let Ok((key, resource)) = self.new_resource_consumer.pop() {
++			self.resources
++				.insert_with_key(key, resource)
++				.expect("error inserting resource");
++		}
++	}
++
++	#[must_use]
++	pub fn get_mut(&mut self, key: Key) -> Option<&mut T> {
++		self.resources.get_mut(key)
++	}
++
++	#[must_use]
++	pub fn iter(&self) -> atomic_arena::iter::Iter<'_, T> {
++		self.resources.iter()
++	}
++
++	#[must_use]
++	pub fn iter_mut(&mut self) -> atomic_arena::iter::IterMut<'_, T> {
++		self.resources.iter_mut()
++	}
++
++	#[must_use]
++	pub fn is_empty(&self) -> bool {
++		self.resources.is_empty()
++	}
++}
++
++impl<'a, T> IntoIterator for &'a mut ResourceStorage<T> {
++	type Item = (Key, &'a mut T);
++
++	type IntoIter = atomic_arena::iter::IterMut<'a, T>;
++
++	fn into_iter(self) -> Self::IntoIter {
++		self.iter_mut()
++	}
++}
++
++pub(crate) struct SelfReferentialResourceStorage<T> {
++	pub(crate) resources: Arena<T>,
++	keys: Vec<Key>,
++	new_resource_consumer: Consumer<(Key, T)>,
++	unused_resource_producer: Producer<T>,
++	dummy: T,
++}
++
++impl<T> SelfReferentialResourceStorage<T> {
++	pub fn new(capacity: usize) -> (Self, ResourceController<T>)
++	where
++		T: Default,
++	{
++		let (new_resource_producer, new_resource_consumer) = RingBuffer::new(capacity);
++		let (unused_resource_producer, unused_resource_consumer) = RingBuffer::new(capacity);
++		let resources = Arena::new(capacity);
++		let arena_controller = resources.controller();
++		(
++			Self {
++				resources,
++				keys: Vec::with_capacity(capacity),
++				new_resource_consumer,
++				unused_resource_producer,
++				dummy: T::default(),
++			},
++			ResourceController {
++				arena_controller,
++				new_resource_producer: Mutex::new(new_resource_producer),
++				unused_resource_consumer: Mutex::new(unused_resource_consumer),
++			},
++		)
++	}
++
++	pub fn remove_and_add(&mut self, remove_test: impl FnMut(&T) -> bool) {
++		self.remove_unused(remove_test);
++		while let Ok((key, resource)) = self.new_resource_consumer.pop() {
++			self.resources
++				.insert_with_key(key, resource)
++				.expect("error inserting resource");
++			self.keys.push(key);
++		}
++	}
++
++	#[cfg(test)]
++	#[must_use]
++	pub fn get_mut(&mut self, key: Key) -> Option<&mut T> {
++		self.resources.get_mut(key)
++	}
++
++	#[must_use]
++	pub fn iter_mut(&mut self) -> atomic_arena::iter::IterMut<'_, T> {
++		self.resources.iter_mut()
++	}
++
++	pub fn for_each(&mut self, mut f: impl FnMut(&mut T, &mut Arena<T>)) {
++		for key in &self.keys {
++			std::mem::swap(&mut self.resources[*key], &mut self.dummy);
++			f(&mut self.dummy, &mut self.resources);
++			std::mem::swap(&mut self.resources[*key], &mut self.dummy);
++		}
++	}
++
++	fn remove_unused(&mut self, mut remove_test: impl FnMut(&T) -> bool) {
++		let mut i = 0;
++		while i < self.keys.len() && !self.unused_resource_producer.is_full() {
++			let key = self.keys[i];
++			let resource = &mut self.resources[key];
++			if remove_test(resource) {
++				let resource = self.resources.remove(key).unwrap();
++				self.unused_resource_producer
++					.push(resource)
++					.unwrap_or_else(|_| panic!("unused resource producer is full"));
++				self.keys.remove(i);
++			} else {
++				i += 1;
++			}
++		}
++	}
++}
++
++impl<'a, T> IntoIterator for &'a mut SelfReferentialResourceStorage<T> {
++	type Item = (Key, &'a mut T);
++
++	type IntoIter = atomic_arena::iter::IterMut<'a, T>;
++
++	fn into_iter(self) -> Self::IntoIter {
++		self.iter_mut()
++	}
++}
++
++pub(crate) struct ResourceController<T> {
++	pub arena_controller: Controller,
++	pub new_resource_producer: Mutex<Producer<(Key, T)>>,
++	pub unused_resource_consumer: Mutex<Consumer<T>>,
++}
++
++impl<T> ResourceController<T> {
++	pub fn insert(&mut self, resource: T) -> Result<Key, ResourceLimitReached> {
++		let key = self.try_reserve()?;
++		self.insert_with_key(key, resource);
++		Ok(key)
++	}
++
++	pub fn try_reserve(&self) -> Result<Key, ResourceLimitReached> {
++		self.arena_controller
++			.try_reserve()
++			.map_err(|_| ResourceLimitReached)
++	}
++
++	pub fn insert_with_key(&mut self, key: Key, resource: T) {
++		self.remove_unused();
++		self.new_resource_producer
++			.get_mut()
++			.expect("new resource producer mutex poisoned")
++			.push((key, resource))
++			.unwrap_or_else(|_| panic!("new resource producer full"));
++	}
++
++	// Drain only the snapshot visible at entry so this call has a finite bound
++	// even when the rendering thread is concurrently returning resources.
++	pub(crate) fn collect_returned(&mut self) -> usize {
++		let consumer = self
++			.unused_resource_consumer
++			.get_mut()
++			.expect("unused resource consumer mutex poisoned");
++		(0..consumer.slots()).take_while(|_| consumer.pop().is_ok()).count()
++	}
++
++	fn remove_unused(&mut self) {
++		let unused_resource_consumer = &mut self
++			.unused_resource_consumer
++			.get_mut()
++			.expect("unused resource consumer mutex poisoned");
++		while unused_resource_consumer.pop().is_ok() {}
++	}
++
++	#[must_use]
++	pub fn capacity(&self) -> usize {
++		self.arena_controller.capacity()
++	}
++
++	#[must_use]
++	pub fn len(&self) -> usize {
++		self.arena_controller.len()
++	}
++}
++
++impl<T> Debug for ResourceController<T> {
++	fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
++		f.debug_struct("ResourceController")
++			.field("arena_controller", &self.arena_controller)
++			.field("new_resource_producer", &ProducerDebug)
++			.field("unused_resource_consumer", &ConsumerDebug)
++			.finish()
++	}
++}
++
++struct ProducerDebug;
++
++impl Debug for ProducerDebug {
++	fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
++		f.debug_struct("Producer").finish()
++	}
++}
++
++struct ConsumerDebug;
++
++impl Debug for ConsumerDebug {
++	fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
++		f.debug_struct("Consumer").finish()
++	}
++}
++
++pub(crate) struct Resources {
++	pub mixer: Mixer,
++	pub clocks: Clocks,
++	pub modulators: Modulators,
++	pub listeners: Listeners,
++}
++
++pub(crate) struct ResourceControllers {
++	pub sub_track_controller: ResourceController<Track>,
++	pub send_track_controller: ResourceController<SendTrack>,
++	pub clock_controller: ResourceController<Clock>,
++	pub modulator_controller: ResourceController<Box<dyn Modulator>>,
++	pub listener_controller: ResourceController<Listener>,
++	pub main_track_handle: MainTrackHandle,
++}
++
++pub(crate) fn create_resources(
++	capacities: Capacities,
++	main_track_builder: MainTrackBuilder,
++	sample_rate: u32,
++	internal_buffer_size: usize,
++) -> (Resources, ResourceControllers) {
++	let (mixer, sub_track_controller, send_track_controller, main_track_handle) = Mixer::new(
++		capacities.sub_track_capacity,
++		capacities.send_track_capacity,
++		sample_rate,
++		internal_buffer_size,
++		main_track_builder,
++	);
++	let (clocks, clock_controller) = Clocks::new(capacities.clock_capacity);
++	let (modulators, modulator_controller) = Modulators::new(capacities.modulator_capacity);
++	let (listeners, listener_controller) = Listeners::new(capacities.listener_capacity);
++	(
++		Resources {
++			mixer,
++			clocks,
++			modulators,
++			listeners,
++		},
++		ResourceControllers {
++			sub_track_controller,
++			send_track_controller,
++			clock_controller,
++			modulator_controller,
++			listener_controller,
++			main_track_handle,
++		},
++	)
++}
+diff --git a/src/track/main/handle.rs b/src/track/main/handle.rs
+--- a/src/track/main/handle.rs
++++ b/src/track/main/handle.rs
+@@ -1,49 +1,58 @@
+-use crate::{
+-	Decibels, PlaySoundError, Tween, Value,
+-	backend::resources::ResourceController,
+-	command::{CommandWriter, ValueChangeCommand},
+-	sound::{Sound, SoundData},
+-};
+-
+-/// Controls the main mixer track.
+-#[derive(Debug)]
+-pub struct MainTrackHandle {
+-	pub(crate) set_volume_command_writer: CommandWriter<ValueChangeCommand<Decibels>>,
+-	pub(crate) sound_controller: ResourceController<Box<dyn Sound>>,
+-}
+-
+-impl MainTrackHandle {
+-	/// Plays a sound.
+-	pub fn play<D: SoundData>(
+-		&mut self,
+-		sound_data: D,
+-	) -> Result<D::Handle, PlaySoundError<D::Error>> {
+-		let (sound, handle) = sound_data
+-			.into_sound()
+-			.map_err(PlaySoundError::IntoSoundError)?;
+-		self.sound_controller
+-			.insert(sound)
+-			.map_err(|_| PlaySoundError::SoundLimitReached)?;
+-		Ok(handle)
+-	}
+-
+-	/// Sets the (post-effects) volume of the mixer track.
+-	pub fn set_volume(&mut self, volume: impl Into<Value<Decibels>>, tween: Tween) {
+-		self.set_volume_command_writer.write(ValueChangeCommand {
+-			target: volume.into(),
+-			tween,
+-		})
+-	}
+-
+-	/// Returns the maximum number of sounds that can play simultaneously on this track.
+-	#[must_use]
+-	pub fn sound_capacity(&self) -> usize {
+-		self.sound_controller.capacity()
+-	}
+-
+-	/// Returns the number of sounds currently playing on this track.
+-	#[must_use]
+-	pub fn num_sounds(&self) -> usize {
+-		self.sound_controller.len()
+-	}
+-}
++use crate::{
++	Decibels, PlaySoundError, Tween, Value,
++	backend::resources::ResourceController,
++	command::{CommandWriter, ValueChangeCommand},
++	sound::{Sound, SoundData},
++};
++
++/// Controls the main mixer track.
++#[derive(Debug)]
++pub struct MainTrackHandle {
++	pub(crate) set_volume_command_writer: CommandWriter<ValueChangeCommand<Decibels>>,
++	pub(crate) sound_controller: ResourceController<Box<dyn Sound>>,
++}
++
++impl MainTrackHandle {
++	/// Plays a sound.
++	pub fn play<D: SoundData>(
++		&mut self,
++		sound_data: D,
++	) -> Result<D::Handle, PlaySoundError<D::Error>> {
++		let (sound, handle) = sound_data
++			.into_sound()
++			.map_err(PlaySoundError::IntoSoundError)?;
++		self.sound_controller
++			.insert(sound)
++			.map_err(|_| PlaySoundError::SoundLimitReached)?;
++		Ok(handle)
++	}
++
++	/// Sets the (post-effects) volume of the mixer track.
++	pub fn set_volume(&mut self, volume: impl Into<Value<Decibels>>, tween: Tween) {
++		self.set_volume_command_writer.write(ValueChangeCommand {
++			target: volume.into(),
++			tween,
++		})
++	}
++
++	/// Drops finished sounds already returned by the audio thread.
++	///
++	/// Call from the application thread. This leaves active and paused sounds
++	/// alone. A finished sound can still await return on the audio thread, so
++	/// a zero result, or an empty track, does not establish final reclamation.
++	pub fn collect_finished_sounds(&mut self) -> usize {
++		self.sound_controller.collect_returned()
++	}
++
++	/// Returns the maximum number of sounds that can play simultaneously on this track.
++	#[must_use]
++	pub fn sound_capacity(&self) -> usize {
++		self.sound_controller.capacity()
++	}
++
++	/// Returns the number of sounds currently playing on this track.
++	#[must_use]
++	pub fn num_sounds(&self) -> usize {
++		self.sound_controller.len()
++	}
++}
+diff --git a/src/track/sub/handle.rs b/src/track/sub/handle.rs
+--- a/src/track/sub/handle.rs
++++ b/src/track/sub/handle.rs
+@@ -1,165 +1,174 @@
+-use std::{
+-	collections::HashMap,
+-	sync::{Arc, atomic::Ordering},
+-};
+-
+-use crate::{
+-	Decibels, PlaySoundError, ResourceLimitReached, StartTime, Tween, Value,
+-	backend::{RendererShared, resources::ResourceController},
+-	command::{CommandWriter, ValueChangeCommand},
+-	listener::ListenerId,
+-	sound::{Sound, SoundData},
+-	track::TrackPlaybackState,
+-};
+-
+-use super::{
+-	CommandWriters, NonexistentRoute, SendTrackId, SpatialTrackBuilder, SpatialTrackHandle, Track,
+-	TrackBuilder, TrackShared,
+-};
+-
+-/// Controls a mixer track.
+-///
+-/// When a [`TrackHandle`] is dropped, the corresponding mixer
+-/// track will be removed.
+-#[derive(Debug)]
+-pub struct TrackHandle {
+-	pub(crate) renderer_shared: Arc<RendererShared>,
+-	pub(crate) shared: Arc<TrackShared>,
+-	pub(crate) command_writers: CommandWriters,
+-	pub(crate) sound_controller: ResourceController<Box<dyn Sound>>,
+-	pub(crate) sub_track_controller: ResourceController<Track>,
+-	pub(crate) send_volume_command_writers:
+-		HashMap<SendTrackId, CommandWriter<ValueChangeCommand<Decibels>>>,
+-	pub(crate) internal_buffer_size: usize,
+-}
+-
+-impl TrackHandle {
+-	/// Returns the current playback state of the track.
+-	#[must_use]
+-	pub fn state(&self) -> TrackPlaybackState {
+-		self.shared.state()
+-	}
+-
+-	/// Plays a sound.
+-	pub fn play<D: SoundData>(
+-		&mut self,
+-		sound_data: D,
+-	) -> Result<D::Handle, PlaySoundError<D::Error>> {
+-		let (sound, handle) = sound_data
+-			.into_sound()
+-			.map_err(PlaySoundError::IntoSoundError)?;
+-		self.sound_controller
+-			.insert(sound)
+-			.map_err(|_| PlaySoundError::SoundLimitReached)?;
+-		Ok(handle)
+-	}
+-
+-	/// Adds a child track to this track.
+-	pub fn add_sub_track(
+-		&mut self,
+-		builder: TrackBuilder,
+-	) -> Result<TrackHandle, ResourceLimitReached> {
+-		let (mut track, handle) =
+-			builder.build(self.renderer_shared.clone(), self.internal_buffer_size);
+-		track.init_effects(self.renderer_shared.sample_rate.load(Ordering::SeqCst));
+-		self.sub_track_controller.insert(track)?;
+-		Ok(handle)
+-	}
+-
+-	/// Adds a spatial child track to this track.
+-	pub fn add_spatial_sub_track(
+-		&mut self,
+-		listener: impl Into<ListenerId>,
+-		position: impl Into<Value<mint::Vector3<f32>>>,
+-		builder: SpatialTrackBuilder,
+-	) -> Result<SpatialTrackHandle, ResourceLimitReached> {
+-		let (mut track, handle) = builder.build(
+-			self.renderer_shared.clone(),
+-			self.internal_buffer_size,
+-			listener.into(),
+-			position.into().to_(),
+-		);
+-		track.init_effects(self.renderer_shared.sample_rate.load(Ordering::SeqCst));
+-		self.sub_track_controller.insert(track)?;
+-		Ok(handle)
+-	}
+-
+-	/// Sets the (post-effects) volume of the mixer track.
+-	pub fn set_volume(&mut self, volume: impl Into<Value<Decibels>>, tween: Tween) {
+-		self.command_writers.set_volume.write(ValueChangeCommand {
+-			target: volume.into(),
+-			tween,
+-		})
+-	}
+-
+-	/// Sets the volume of this track's route to a send track.
+-	///
+-	/// This can only be used to change the volume of existing routes,
+-	/// not to add new routes.
+-	pub fn set_send(
+-		&mut self,
+-		to: impl Into<SendTrackId>,
+-		volume: impl Into<Value<Decibels>>,
+-		tween: Tween,
+-	) -> Result<(), NonexistentRoute> {
+-		let to = to.into();
+-		self.send_volume_command_writers
+-			.get_mut(&to)
+-			.ok_or(NonexistentRoute)?
+-			.write(ValueChangeCommand {
+-				target: volume.into(),
+-				tween,
+-			});
+-		Ok(())
+-	}
+-
+-	/// Fades out the track to silence with the given tween and then
+-	/// pauses playback, pausing all sounds and emitters playing on this
+-	/// track.
+-	pub fn pause(&mut self, tween: Tween) {
+-		self.command_writers.pause.write(tween)
+-	}
+-
+-	/// Resumes playback and fades in the sound from silence
+-	/// with the given tween, resuming all sounds and emitters
+-	/// playing on this track.
+-	pub fn resume(&mut self, tween: Tween) {
+-		self.resume_at(StartTime::Immediate, tween)
+-	}
+-
+-	/// Resumes playback at the given start time and fades in
+-	/// the sound from silence with the given tween.
+-	pub fn resume_at(&mut self, start_time: StartTime, tween: Tween) {
+-		self.command_writers.resume.write((start_time, tween))
+-	}
+-
+-	/// Returns the maximum number of sounds that can play simultaneously on this track.
+-	#[must_use]
+-	pub fn sound_capacity(&self) -> usize {
+-		self.sound_controller.capacity()
+-	}
+-
+-	/// Returns the number of sounds currently playing on this track.
+-	#[must_use]
+-	pub fn num_sounds(&self) -> usize {
+-		self.sound_controller.len()
+-	}
+-
+-	/// Returns the maximum number of child tracks this track can have.
+-	#[must_use]
+-	pub fn sub_track_capacity(&self) -> usize {
+-		self.sub_track_controller.capacity()
+-	}
+-
+-	/// Returns the number of child tracks this track has.
+-	#[must_use]
+-	pub fn num_sub_tracks(&self) -> usize {
+-		self.sub_track_controller.len()
+-	}
+-}
+-
+-impl Drop for TrackHandle {
+-	fn drop(&mut self) {
+-		self.shared.mark_for_removal();
+-	}
+-}
++use std::{
++	collections::HashMap,
++	sync::{Arc, atomic::Ordering},
++};
++
++use crate::{
++	Decibels, PlaySoundError, ResourceLimitReached, StartTime, Tween, Value,
++	backend::{RendererShared, resources::ResourceController},
++	command::{CommandWriter, ValueChangeCommand},
++	listener::ListenerId,
++	sound::{Sound, SoundData},
++	track::TrackPlaybackState,
++};
++
++use super::{
++	CommandWriters, NonexistentRoute, SendTrackId, SpatialTrackBuilder, SpatialTrackHandle, Track,
++	TrackBuilder, TrackShared,
++};
++
++/// Controls a mixer track.
++///
++/// When a [`TrackHandle`] is dropped, the corresponding mixer
++/// track will be removed.
++#[derive(Debug)]
++pub struct TrackHandle {
++	pub(crate) renderer_shared: Arc<RendererShared>,
++	pub(crate) shared: Arc<TrackShared>,
++	pub(crate) command_writers: CommandWriters,
++	pub(crate) sound_controller: ResourceController<Box<dyn Sound>>,
++	pub(crate) sub_track_controller: ResourceController<Track>,
++	pub(crate) send_volume_command_writers:
++		HashMap<SendTrackId, CommandWriter<ValueChangeCommand<Decibels>>>,
++	pub(crate) internal_buffer_size: usize,
++}
++
++impl TrackHandle {
++	/// Returns the current playback state of the track.
++	#[must_use]
++	pub fn state(&self) -> TrackPlaybackState {
++		self.shared.state()
++	}
++
++	/// Plays a sound.
++	pub fn play<D: SoundData>(
++		&mut self,
++		sound_data: D,
++	) -> Result<D::Handle, PlaySoundError<D::Error>> {
++		let (sound, handle) = sound_data
++			.into_sound()
++			.map_err(PlaySoundError::IntoSoundError)?;
++		self.sound_controller
++			.insert(sound)
++			.map_err(|_| PlaySoundError::SoundLimitReached)?;
++		Ok(handle)
++	}
++
++	/// Adds a child track to this track.
++	pub fn add_sub_track(
++		&mut self,
++		builder: TrackBuilder,
++	) -> Result<TrackHandle, ResourceLimitReached> {
++		let (mut track, handle) =
++			builder.build(self.renderer_shared.clone(), self.internal_buffer_size);
++		track.init_effects(self.renderer_shared.sample_rate.load(Ordering::SeqCst));
++		self.sub_track_controller.insert(track)?;
++		Ok(handle)
++	}
++
++	/// Adds a spatial child track to this track.
++	pub fn add_spatial_sub_track(
++		&mut self,
++		listener: impl Into<ListenerId>,
++		position: impl Into<Value<mint::Vector3<f32>>>,
++		builder: SpatialTrackBuilder,
++	) -> Result<SpatialTrackHandle, ResourceLimitReached> {
++		let (mut track, handle) = builder.build(
++			self.renderer_shared.clone(),
++			self.internal_buffer_size,
++			listener.into(),
++			position.into().to_(),
++		);
++		track.init_effects(self.renderer_shared.sample_rate.load(Ordering::SeqCst));
++		self.sub_track_controller.insert(track)?;
++		Ok(handle)
++	}
++
++	/// Sets the (post-effects) volume of the mixer track.
++	pub fn set_volume(&mut self, volume: impl Into<Value<Decibels>>, tween: Tween) {
++		self.command_writers.set_volume.write(ValueChangeCommand {
++			target: volume.into(),
++			tween,
++		})
++	}
++
++	/// Sets the volume of this track's route to a send track.
++	///
++	/// This can only be used to change the volume of existing routes,
++	/// not to add new routes.
++	pub fn set_send(
++		&mut self,
++		to: impl Into<SendTrackId>,
++		volume: impl Into<Value<Decibels>>,
++		tween: Tween,
++	) -> Result<(), NonexistentRoute> {
++		let to = to.into();
++		self.send_volume_command_writers
++			.get_mut(&to)
++			.ok_or(NonexistentRoute)?
++			.write(ValueChangeCommand {
++				target: volume.into(),
++				tween,
++			});
++		Ok(())
++	}
++
++	/// Fades out the track to silence with the given tween and then
++	/// pauses playback, pausing all sounds and emitters playing on this
++	/// track.
++	pub fn pause(&mut self, tween: Tween) {
++		self.command_writers.pause.write(tween)
++	}
++
++	/// Resumes playback and fades in the sound from silence
++	/// with the given tween, resuming all sounds and emitters
++	/// playing on this track.
++	pub fn resume(&mut self, tween: Tween) {
++		self.resume_at(StartTime::Immediate, tween)
++	}
++
++	/// Resumes playback at the given start time and fades in
++	/// the sound from silence with the given tween.
++	pub fn resume_at(&mut self, start_time: StartTime, tween: Tween) {
++		self.command_writers.resume.write((start_time, tween))
++	}
++
++	/// Drops finished sounds already returned by the audio thread.
++	///
++	/// Call from the application thread. This leaves active and paused sounds
++	/// alone. A finished sound can still await return on the audio thread, so
++	/// a zero result, or an empty track, does not establish final reclamation.
++	pub fn collect_finished_sounds(&mut self) -> usize {
++		self.sound_controller.collect_returned()
++	}
++
++	/// Returns the maximum number of sounds that can play simultaneously on this track.
++	#[must_use]
++	pub fn sound_capacity(&self) -> usize {
++		self.sound_controller.capacity()
++	}
++
++	/// Returns the number of sounds currently playing on this track.
++	#[must_use]
++	pub fn num_sounds(&self) -> usize {
++		self.sound_controller.len()
++	}
++
++	/// Returns the maximum number of child tracks this track can have.
++	#[must_use]
++	pub fn sub_track_capacity(&self) -> usize {
++		self.sub_track_controller.capacity()
++	}
++
++	/// Returns the number of child tracks this track has.
++	#[must_use]
++	pub fn num_sub_tracks(&self) -> usize {
++		self.sub_track_controller.len()
++	}
++}
++
++impl Drop for TrackHandle {
++	fn drop(&mut self) {
++		self.shared.mark_for_removal();
++	}
++}

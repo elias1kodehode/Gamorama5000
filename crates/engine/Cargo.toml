@@ -4,11 +4,15 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
+audio = ["dep:kira"]
+audio-files = ["audio", "dep:symphonia"]
 profiling = []
 asset-png = ["dep:png"]
 scene-json = ["dep:serde", "dep:serde_json"]
 
 [dependencies]
+kira = { version = "=0.12.6", optional = true, default-features = false, features = ["cpal"] }
+symphonia = { version = "=0.6.1", optional = true, default-features = false, features = ["wav", "pcm", "ogg", "vorbis"] }
 png = { version = "=0.18.1", optional = true, default-features = false }
 pollster = "1.0.3"
 serde = { version = "=1.0.229", optional = true, default-features = false, features = ["std"] }

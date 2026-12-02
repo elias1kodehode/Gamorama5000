@@ -5,6 +5,8 @@ import hashlib
 import json
 import re
 import subprocess
+import tarfile
+import tempfile
 import tomllib
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -107,7 +109,7 @@ def cargo_tree(edges, enabled):
                "-p", "gamorama5000-sandbox", "--no-default-features", "-e", edges,
                "--prefix", "none", "--format", "{p}|{f}"]
     if enabled:
-        command.extend(["--features", "asset-png"])
+        command.extend(["--features", enabled])
     output = subprocess.check_output(command, text=True)
     features = defaultdict(set)
     for line in output.splitlines():
@@ -119,11 +121,80 @@ def cargo_tree(edges, enabled):
     return output, features
 
 
+def graph(metadata):
+    keys = {p["id"]: (p["name"], p["version"]) for p in metadata["packages"]}
+    return {
+        keys[node["id"]]: (
+            sorted(node["features"]),
+            sorted((keys[dep["pkg"]], dep["name"], json.dumps(dep["dep_kinds"], sort_keys=True))
+                   for dep in node["deps"]),
+        )
+        for node in metadata["resolve"]["nodes"]
+    }
+
+
+def locked_packages(path):
+    return {(p["name"], p["version"]): p
+            for p in tomllib.loads(path.read_text(encoding="utf-8"))["package"]}
+
+
+def check_adopted_kira(checkpoint, full, locked):
+    registry = locked_packages(checkpoint / "candidate-Cargo.lock")
+    kira = ("kira", "0.12.6")
+    assert len(registry) == 299 and registry.keys() == locked.keys()
+    assert {key for key in registry if registry[key] != locked[key]} == {kira}
+    assert locked[kira] == {field: value for field, value in registry[kira].items()
+                            if field not in {"checksum", "source"}}
+    approved = json.loads((checkpoint / "restored-metadata-full.json").read_bytes())
+    assert graph(full) == graph(approved)
+
+    vendor = Path("third_party/kira-0.12.6").resolve()
+    candidates = [p for p in full["packages"] if (p["name"], p["version"]) == kira]
+    assert len(candidates) == 1 and candidates[0]["source"] is None
+    assert Path(candidates[0]["manifest_path"]).resolve() == vendor / "Cargo.toml"
+    archive = checkpoint / "lifecycle/kira-0.12.6.crate"
+    checksum = registry[kira]["checksum"]
+    assert hashlib.sha256(archive.read_bytes()).hexdigest() == checksum
+    patch = Path("experiments/audio/kira-lifecycle/kira-0.12.6-lifecycle.patch")
+    approved_patch = "5d176a3a1b44cf4902bed2102f1f5c68f8e8ea55c3d66cf8421fc1a6998744ea"
+    patch_bytes = patch.read_bytes()
+    assert hashlib.sha256(patch_bytes).hexdigest() == approved_patch
+    omitted = {".cargo-ok", ".gitignore", "Cargo.lock", "Cargo.toml.orig"}
+    notices = {"LICENSE-MIT", "LICENSE-APACHE"}
+    target = Path("target").resolve()
+    assert target.is_relative_to(Path.cwd())
+    target.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="audit-kira-", dir=target) as temporary:
+        temporary = Path(temporary).resolve()
+        assert temporary.is_relative_to(target)
+        with tarfile.open(archive) as package:
+            package.extractall(temporary, filter="data")
+        replay = temporary / "kira-0.12.6"
+        # Replay on LF source independently of checkout settings. Keep the
+        # checksum-verified archive and reviewed patch byte-for-byte intact.
+        for source in (replay / "src").rglob("*.rs"):
+            source.write_bytes(source.read_bytes().replace(b"\r\n", b"\n"))
+        subprocess.run(["git", "-c", "core.autocrlf=false", "-c", "core.safecrlf=false",
+                        "apply", "--directory=" + replay.relative_to(Path.cwd()).as_posix(), "-"],
+                       input=patch_bytes.replace(b"\r\n", b"\n"), check=True)
+        expected = {p.relative_to(replay).as_posix() for p in replay.rglob("*") if p.is_file()} - omitted
+        expected = {name for name in expected if not name.startswith(".github/")}
+        actual = {p.relative_to(vendor).as_posix() for p in vendor.rglob("*") if p.is_file()}
+        assert actual == expected | notices
+        for name in expected:
+            assert (vendor / name).read_bytes().replace(b"\r\n", b"\n") == (replay / name).read_bytes().replace(b"\r\n", b"\n"), name
+    for name in notices:
+        source = patch.parent / name
+        assert (vendor / name).read_bytes().replace(b"\r\n", b"\n") == source.read_bytes().replace(b"\r\n", b"\n")
+    return checksum
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="evidence output directory")
     parser.add_argument("--inventory", type=Path, default=Path("docs/DEPENDENCY_INVENTORY.csv"))
     parser.add_argument("--base", default="b928da020cb0dfcbd507e3cf091a4d55bfeb04f7")
+    parser.add_argument("--audio-checkpoint", type=Path, default=Path("evidence/010b2"))
     args = parser.parse_args()
     validate_policy()
     args.output.mkdir(parents=True, exist_ok=True)
@@ -143,9 +214,9 @@ def main():
                 targets[dep["pkg"]].add(f"{kind}:{edge['target'] or '*'}")
 
     for name, edges, enabled in (
-        ("windows-runtime-tree", "normal,no-proc-macro", True),
-        ("windows-build-tree", "normal,build", True),
-        ("windows-no-png-tree", "normal,no-proc-macro", False),
+        ("windows-runtime-tree", "normal,no-proc-macro", "asset-png,audio-files"),
+        ("windows-build-tree", "normal,build", "asset-png,audio-files"),
+        ("windows-no-png-tree", "normal,no-proc-macro", None),
     ):
         raw, features = cargo_tree(edges, enabled)
         (args.output / f"{name}.txt").write_text(raw, encoding="utf-8")
@@ -163,17 +234,37 @@ def main():
     )["package"]}
     assert set(by_id.values()) == set(locked)
     assert previous.keys() <= locked.keys()
-    assert [k for k in previous if previous[k] != locked[k]] == [("gamorama5000-engine", "0.1.0")]
-    new = locked.keys() - previous.keys()
+    checkpoint = args.audio_checkpoint
+    kira_checksum = check_adopted_kira(checkpoint, full, locked)
+    # Re-run 010B.1's original assertions against its retained lock and
+    # the current PNG-only target tree, independently of audio.
+    png_locked = {(p["name"], p["version"]): p for p in tomllib.loads(
+        subprocess.check_output(["git", "show", "41802e14928880b7a0dab45730def34564851f50:Cargo.lock"]).decode()
+    )["package"]}
+    assert previous.keys() <= png_locked.keys()
+    assert [k for k in previous if previous[k] != png_locked[k]] == [("gamorama5000-engine", "0.1.0")]
+    new = png_locked.keys() - previous.keys()
     assert len(new) == 9
-    assert runtime.keys() - disabled.keys() == new - {("zlib-rs", "0.6.9")}
+    _, png_runtime = cargo_tree("normal,no-proc-macro", "asset-png")
+    assert png_runtime.keys() - disabled.keys() == new - {("zlib-rs", "0.6.9")}
     png_id, = [i for i, k in by_id.items() if k == ("png", "0.18.1")]
     assert not nodes[png_id]["features"]
-    assert not runtime["png", "0.18.1"]
+    assert not png_runtime["png", "0.18.1"]
     assert ("zlib-rs", "0.6.9") not in build
-    assert "rust_backend" in runtime["flate2", "1.1.11"]
-    assert all(k[0] not in {"kira", "cpal", "symphonia", "image"} for k in locked)
-    rows, newly_resolved = [], []
+    assert "rust_backend" in png_runtime["flate2", "1.1.11"]
+    assert all(k[0] not in {"kira", "cpal", "symphonia", "image"} for k in png_locked)
+    assert all(k[0] not in {"kira", "cpal", "symphonia", "png"} for k in disabled)
+    audio = locked.keys() - png_locked.keys()
+    assert len(audio) == 32
+    legacy = {(r["package"], r["version"]): r for r in csv.DictReader(
+        (checkpoint / "package-license-review.csv").open(encoding="utf-8"))}
+    mpl = {(r["package"], r["version"]): r for r in csv.DictReader(
+        (checkpoint / "mpl-covered-source.csv").open(encoding="utf-8"))}
+    assert len(legacy) == 16 and len(mpl) == 9
+    for key, record in mpl.items():
+        assert record["sha256"] == locked[key]["checksum"]
+        assert hashlib.sha256((checkpoint / "mpl-source" / record["archive"]).read_bytes()).hexdigest() == record["sha256"]
+    rows, newly_resolved, audio_resolved = [], [], []
     for pkg in sorted(full["packages"], key=lambda p: (p["name"], p["version"])):
         package_id = pkg["id"]
         name, version = key = by_id[package_id]
@@ -187,11 +278,25 @@ def main():
         if pkg["license_file"] and pkg["license_file"] not in notice_files:
             notice_files.append(pkg["license_file"])
         checksum = locked[key].get("checksum", "")
+        if key in legacy:
+            record = legacy[key]
+            assert record["archive_sha256"] == checksum and record["declared"] == expression
+            status, permitted_option, terms = "reviewed-exact-version", record["verified_option"], record["requirements"]
+        if key in mpl:
+            assert expression == "MPL-2.0"
+            status, permitted_option = "approved-scoped-exception", "MPL-2.0"
+            terms = "Preserve notices and make exact covered source available to executable recipients."
+        modified = key == ("kira", "0.12.6")
+        if modified:
+            assert not own and not checksum
+            status = "permitted-modified-third-party"
         row = dict(package=name, version=version, license_expression=expression,
                    status=status, permitted_option=permitted_option, terms=terms,
                    packaged_notice_files="; ".join(notice_files),
                    repository_or_source=pkg["repository"] or pkg["source"] or "workspace",
-                   checksum=checksum, rust_version=pkg["rust_version"] or "",
+                   checksum=checksum, original_registry_checksum=kira_checksum if modified else "",
+                   resolved_source="third_party/kira-0.12.6" if modified else pkg["source"] or "workspace",
+                   rust_version=pkg["rust_version"] or "",
                    resolved_edge_kinds="; ".join(sorted(roles[package_id])),
                    resolved_direct_edge_targets="; ".join(sorted(targets[package_id])),
                    resolved_features="; ".join(sorted(nodes[package_id]["features"])),
@@ -199,16 +304,22 @@ def main():
                                  "build-or-host" if key in build else "inactive"),
                    windows_enabled_features="; ".join(sorted(build.get(key, ()))),
                    windows_normal_without_asset_png=key in disabled,
-                   added_in_010b1=key in new)
-        if key in new:
-            assert status == "permitted-alternative"
+                   added_in_010b1=key in new, added_in_010b2=key in audio)
+        if key in new or (key in audio and not modified):
+            assert not status.startswith("review-")
             registry = source_dir.parents[2]
             archive = registry / "cache" / source_dir.parent.name / f"{name}-{version}.crate"
             assert hashlib.sha256(archive.read_bytes()).hexdigest() == checksum, key
+        if key in new:
             newly_resolved.append(row)
+        if key in audio:
+            audio_resolved.append(row)
         rows.append(row)
 
-    for path, records in ((args.inventory, rows), (args.output / "png-resolved.csv", newly_resolved)):
+    for path, records in (
+        (args.inventory, rows), (args.output / "png-resolved.csv", newly_resolved),
+        (args.output / "audio-resolved.csv", audio_resolved),
+    ):
         with path.open("w", encoding="utf-8", newline="") as output:
             writer = csv.DictWriter(output, list(rows[0]), lineterminator="\n")
             writer.writeheader()
@@ -219,9 +330,9 @@ def main():
           f"Windows normal or host/build: {len(build)}. Baseline Windows normal: {len(disabled)}.")
     print("Statuses:", dict(Counter(row["status"] for row in rows)))
     for row in rows:
-        if row["status"].startswith("review"):
+        if row["status"].startswith("review-"):
             print(row["package"], row["version"], row["license_expression"], row["windows_mode"])
-    print("SPDX examples, exact lock scope, all nine new archive checksums and PNG feature assertions passed.")
+    print("Historical PNG checks, adopted audio graph, exact Kira patch replay, and scoped license assertions passed.")
 
 
 if __name__ == "__main__":

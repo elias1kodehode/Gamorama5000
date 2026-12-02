@@ -2,6 +2,8 @@
 
 mod application;
 pub mod assets;
+#[cfg(feature = "audio")]
+pub mod audio;
 mod drawing;
 pub mod ecs;
 mod input;

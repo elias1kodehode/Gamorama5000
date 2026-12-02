@@ -418,6 +418,27 @@ preload examples, asset-root selection and diagnostics. See the
 [dependency licensing policy](docs/DEPENDENCY_LICENSING.md) for the
 resolved inventory and the pre-distribution review.
 
+### Audio sandbox
+
+```powershell
+cargo run --offline --locked --release -p gamorama5000-sandbox --features audio-files -- --audio
+cargo run --offline --locked --release -p gamorama5000-sandbox --features audio-files -- --audio --strict-audio
+cargo run --offline --locked --release -p gamorama5000-sandbox --features audio-files -- --audio --disabled-audio
+```
+
+The first command falls back to disabled audio if native initialization fails. Use `--strict-audio` to require native output. Disabled mode still loads the demo sounds. The `audio` feature alone runs the generated sounds. Start from the workspace root to locate file fixtures.
+
+| Keys | Action |
+| --- | --- |
+| 1 / 2 / 3 | Play the original coin tone, laser sweep or impact noise. |
+| 4 / 5 | Play the WAV or Ogg Vorbis stereo chime with `audio-files`. |
+| L, Space, X | Toggle the test loop, pause or resume it, or stop all voices. |
+| Up / Down | Adjust master gain. |
+| Left / Right | Adjust loop pan and the pan applied to new voices. |
+| R / F2 | Reset playback controls or print help. |
+
+Start at low device volume when checking the sounds. The terminal reports availability and voice counts at transitions. [Audio API, resource limits and listening checklist](docs/AUDIO.md)
+
 ## Manual Windows smoke check
 
 In `--sprites`, inspect the red, green, blue, and transparent cells.

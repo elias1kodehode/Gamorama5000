@@ -415,12 +415,24 @@ stay separate from transient handles. The owner approved optional PNG
 distinguish permissible SPDX choices from required follow-up.
 [Asset management](ASSET_MANAGEMENT.md) ? [License policy](DEPENDENCY_LICENSING.md)
 
+010B.2 implements the audio asset and voice boundary proposed in 010A.0.
+One `AudioSystem` owns the sound records, voice records and backend. Shared
+immutable PCM is charged through the final backend reference. Per-voice
+reclamation witnesses distinguish backend object destruction from transport
+state. Native sessions use a single permit and bounded closing slot so even
+ordinary `Drop` can retain protected memory through an unconfirmed exit.
+The owner approved the exact Kira 0.12.6 lifecycle patch after isolated
+feasibility verification. Optional Symphonia 0.6.1 handles WAV and Ogg
+Vorbis, with the existing asset path checks. The owner scoped MPL approval
+to the eight resolved Symphonia packages and `triple_buffer` 9.0.1, subject
+to corresponding source and notices. [Production audio](AUDIO.md) ·
+[Dependency licensing](DEPENDENCY_LICENSING.md)
+
 ## Future proposals
 
-010A.0 proposes bounded immutable PCM assets and independently controlled
-voices, with explicit disabled-audio operation. Kira with CPAL and
-Symphonia remain proposals for the separate approval and Windows
-feasibility checkpoint. [Audio proposal](AUDIO_ARCHITECTURE.md)
+Group mixing, positional audio and potential procedural audio extensions
+remain proposals. The current audio asset interface already accepts
+application-generated PCM. [Audio design proposal](AUDIO_ARCHITECTURE.md)
 
 Render interpolation requires a separate decision. Viewport policy,
 render resolution and UI scaling are separate future developer controls.

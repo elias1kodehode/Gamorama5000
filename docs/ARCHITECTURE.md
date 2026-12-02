@@ -381,7 +381,7 @@ live state, keeps the accepted authored document for reset and save,
 and retains its camera and texture resources across reconstruction.
 [Scene architecture](SCENE_ARCHITECTURE.md)
 
-## Assets and planned audio
+## Assets and audio
 
 010B.1 adds canonical asset roots, checked portable logical paths,
 bounded regular-file reads and typed asset errors. Optional static PNG
@@ -392,10 +392,14 @@ catalogs resolve authored keys at activation boundaries.
 [Asset management](ASSET_MANAGEMENT.md) ?
 [Dependency licensing](DEPENDENCY_LICENSING.md)
 
-The proposed audio store would share immutable decoded frames with
-independent playback instances. Device callbacks and backend mixing
-would run independently of game updates.
-[Audio architecture and feasibility](AUDIO_ARCHITECTURE.md)
+010B.2 adds one optional application-side `AudioSystem` per native session.
+Its bounded sound store shares immutable PCM with independently controlled
+Kira voices. The renderer-drop witness for each voice separates a transport
+state change from safe reclamation. Native mixing runs independently of game
+updates. App-side maintenance collects retired voices and samples. A bounded
+closing slot holds an abandoned native session until teardown is confirmed.
+Optional file decoding reuses canonical asset paths and runs synchronously
+at explicit load boundaries. [Production audio](AUDIO.md)
 
 ## Planned systems
 

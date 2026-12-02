@@ -8,6 +8,8 @@ use gamorama5000_engine::{
 
 #[cfg(feature = "asset-png")]
 mod assets_demo;
+#[cfg(feature = "audio")]
+mod audio_demo;
 mod ecs_demo;
 mod physics_demo;
 mod physics_lab;
@@ -37,7 +39,8 @@ fn main() -> ExitCode {
             | "--physics-scene"
             | "--physics-interaction"
             | "--physics-lab"
-            | "--assets",
+            | "--assets"
+            | "--audio",
         ) => {}
         Some("-h" | "--help") => {
             println!(
@@ -48,6 +51,8 @@ fn main() -> ExitCode {
             println!(
                 "--assets [--asset-root DIR] [--scene-texture KEY] opens the PNG atlas demonstration."
             );
+            #[cfg(feature = "audio")]
+            println!("--audio [--disabled-audio | --strict-audio] opens the audio demonstration.");
             return ExitCode::SUCCESS;
         }
         _ => {
@@ -64,6 +69,13 @@ fn main() -> ExitCode {
         height: 720,
     };
     match mode {
+        #[cfg(feature = "audio")]
+        Some("--audio") => return audio_demo::run_demo(config, arguments),
+        #[cfg(not(feature = "audio"))]
+        Some("--audio") => {
+            eprintln!("The audio demonstration requires the audio feature.");
+            return ExitCode::FAILURE;
+        }
         #[cfg(feature = "asset-png")]
         Some("--assets") => return assets_demo::run(config, arguments),
         #[cfg(not(feature = "asset-png"))]
