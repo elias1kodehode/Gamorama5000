@@ -459,6 +459,15 @@ The blue triangle is the listener and its short line points to its right. The di
 
 F5 replaces the scene loop and leaves any global music playing. F6 keeps both. [Spatial API, physics delivery and listening checklist](docs/AUDIO.md#spatial-sandbox-verification)
 
+### Interactive audio laboratory
+
+```powershell
+cargo run --offline --locked --release -p gamorama5000-sandbox --features audio-files -- --audio-lab --strict-audio
+cargo run --offline --locked --release -p gamorama5000-sandbox --features audio -- --audio-lab --disabled-audio
+```
+
+F1 cycles Spatial, Stereo, Resources and Physics. F2 prints controls and F3 reports the current audio snapshot. Compare three pan models on a single looping source, verify stereo content separately from panning, and observe rejection and reclamation at the live voice limits. [Complete controls and listening procedure](docs/AUDIO_LAB.md)
+
 ## Manual Windows smoke check
 
 In `--sprites`, inspect the red, green, blue, and transparent cells.

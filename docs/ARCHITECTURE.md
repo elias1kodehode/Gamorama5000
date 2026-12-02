@@ -409,6 +409,11 @@ world coordinates. The sandbox derives playback requests from committed
 physics events and owns scene loops separately from global music.
 Physics, scene and audio remain independently usable. [Routing and spatial API](AUDIO.md#routing-and-static-music)
 
+010C adds a sandbox-side audio laboratory for coordinated stereo,
+spatial, resource and contact-event experiments. The engine provides a
+read-only occupied count by sound class. Experimental formulas and
+fixture ownership stay in the sandbox. [Audio laboratory](AUDIO_LAB.md)
+
 ## Planned systems
 
 The project plans to build its own rendering engine, entity component system,

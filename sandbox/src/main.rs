@@ -43,7 +43,8 @@ fn main() -> ExitCode {
             | "--physics-lab"
             | "--assets"
             | "--audio"
-            | "--audio-spatial",
+            | "--audio-spatial"
+            | "--audio-lab",
         ) => {}
         Some("-h" | "--help") => {
             println!(
@@ -56,7 +57,7 @@ fn main() -> ExitCode {
             );
             #[cfg(feature = "audio")]
             println!(
-                "--audio and --audio-spatial [--disabled-audio | --strict-audio] open audio demonstrations."
+                "--audio, --audio-spatial and --audio-lab [--disabled-audio | --strict-audio] open audio demonstrations."
             );
             return ExitCode::SUCCESS;
         }
@@ -78,8 +79,10 @@ fn main() -> ExitCode {
         Some("--audio") => return audio_demo::run_demo(config, arguments),
         #[cfg(feature = "audio")]
         Some("--audio-spatial") => return audio_spatial::run_demo(config, arguments),
+        #[cfg(feature = "audio")]
+        Some("--audio-lab") => return audio_spatial::run_lab(config, arguments),
         #[cfg(not(feature = "audio"))]
-        Some("--audio" | "--audio-spatial") => {
+        Some("--audio" | "--audio-spatial" | "--audio-lab") => {
             eprintln!("The audio demonstration requires the audio feature.");
             return ExitCode::FAILURE;
         }

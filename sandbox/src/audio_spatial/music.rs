@@ -1,5 +1,5 @@
 use gamorama5000_engine::audio::{
-    AudioError, AudioSystem, PlayOptions, SoundClass, SoundHandle, VoiceHandle,
+    AudioError, AudioSystem, PlayOptions, SoundClass, SoundHandle, VoiceHandle, VoiceState,
 };
 use gamorama5000_engine::{InputState, Key};
 
@@ -32,6 +32,20 @@ impl Music {
         self.current.is_some()
     }
 
+    pub fn observed(&self, audio: &mut AudioSystem) -> Option<VoiceState> {
+        audio.voice_state(self.current?).ok()
+    }
+
+    pub fn stop(&mut self, audio: &mut AudioSystem) {
+        for voice in [self.current.take(), self.fade_out.take()]
+            .into_iter()
+            .flatten()
+        {
+            let _ = audio.stop(voice);
+        }
+        self.paused = false;
+    }
+
     fn play(
         &self,
         audio: &mut AudioSystem,
@@ -57,14 +71,8 @@ impl Music {
             self.current = None;
         }
         if input.is_key_pressed(Key::X) {
-            for voice in [self.current.take(), self.fade_out.take()]
-                .into_iter()
-                .flatten()
-            {
-                let _ = audio.stop(voice);
-            }
+            self.stop(audio);
             println!("Spatial music stop requested");
-            self.paused = false;
             return;
         }
         let start_loop = input.is_key_pressed(Key::M);

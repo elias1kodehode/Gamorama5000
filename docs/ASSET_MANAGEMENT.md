@@ -3,8 +3,8 @@
 010B.1 provides reusable synchronous asset access and optional
 static PNG textures. Enable engine feature `asset-png` for PNG
 decoding and the cache. `AssetRoot`, `AssetPath` and bounded file
-reading work without it. Audio stays at the
-[architecture proposal](AUDIO_ARCHITECTURE.md) stage.
+reading work without it. The optional audio file loader uses the same
+root and logical-path policy. [Production audio file loading](AUDIO.md#sound-data-file-policy-and-budgets)
 
 ## Configure and read assets
 

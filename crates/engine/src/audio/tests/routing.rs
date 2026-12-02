@@ -323,3 +323,71 @@ fn routing_baseline() {
         );
     }
 }
+
+#[test]
+fn channel_probes_distinguish_interleaved_content_from_hard_pan() {
+    let mut audio = headless();
+    for (source, pan, left, right) in [
+        ([0.07, 0.0], 0.0, 0.07, 0.0),
+        ([0.07, 0.07], 0.0, 0.07, 0.07),
+        ([0.0, 0.07], 0.0, 0.0, 0.07),
+        ([0.07, 0.07], -1.0, 0.07 * std::f32::consts::SQRT_2, 0.0),
+        ([0.07, 0.07], 1.0, 0.0, 0.07 * std::f32::consts::SQRT_2),
+    ] {
+        let sound = if source == [0.07, 0.07] {
+            audio
+                .insert_pcm(48_000, 1, &[0.07; 512], SoundClass::Effect)
+                .unwrap()
+        } else {
+            register(&mut audio, SoundClass::Effect, source)
+        };
+        let voice = audio.play(sound, PlayOptions { pan, ..looping() }).unwrap();
+        expect_stereo(&mut audio, left, right);
+        audio.stop(voice).unwrap();
+        render(&mut audio, 4096);
+        assert_eq!(audio.poll().reclaimed_voices, 1);
+    }
+}
+
+#[test]
+fn occupied_class_counts_include_stopped_retired_and_muted_transport_advances() {
+    let mut audio = headless();
+    let effect = register(&mut audio, SoundClass::Effect, [0.07; 2]);
+    let music = audio
+        .insert_pcm(48_000, 1, &[0.04; 12_000], SoundClass::Music)
+        .unwrap();
+    let bytes = audio.stats().retained_bytes;
+    let voices: Vec<_> = (0..30)
+        .map(|_| audio.play(effect, looping()).unwrap())
+        .collect();
+    let song = audio.play(music, looping()).unwrap();
+    let _second = audio.play(music, looping()).unwrap();
+    assert!(matches!(
+        audio.play(effect, looping()),
+        Err(AudioError::Capacity(_))
+    ));
+    assert!(matches!(
+        audio.play(music, looping()),
+        Err(AudioError::Capacity(_))
+    ));
+    assert_eq!(audio.stats().retained_bytes, bytes);
+    assert_eq!(audio.occupied_voices(SoundClass::Effect), 30);
+    assert_eq!(audio.occupied_voices(SoundClass::Music), 2);
+    audio.set_group_muted(MixGroup::Music, true).unwrap();
+    let before = audio.voice_state(song).unwrap().position_seconds;
+    render(&mut audio, 2048);
+    assert!(audio.voice_state(song).unwrap().position_seconds > before);
+    audio.unload(effect).unwrap();
+    assert_eq!(audio.stats().retired_sounds, 1);
+    assert_eq!(audio.stats().retained_bytes, bytes);
+    for voice in voices {
+        audio.stop(voice).unwrap();
+    }
+    assert_eq!(audio.occupied_voices(SoundClass::Effect), 30);
+    assert_eq!(audio.stats().controllable_voices, 2);
+    render(&mut audio, 4096);
+    assert_eq!(audio.poll().reclaimed_voices, 30);
+    assert_eq!(audio.occupied_voices(SoundClass::Effect), 0);
+    assert_eq!(audio.stats().occupied_voices, 2);
+    assert_eq!(audio.stats().retained_bytes, 96_000);
+}

@@ -411,6 +411,14 @@ impl AudioSystem {
         stats
     }
 
+    /// Occupied slots for this class, including paused, stopping, and unreclaimed voices.
+    pub fn occupied_voices(&self, class: SoundClass) -> usize {
+        self.voices
+            .iter()
+            .filter(|(_, voice)| voice.class == class)
+            .count()
+    }
+
     /// Requests an independent voice. Success indicates admission to the backend.
     pub fn play(
         &mut self,
@@ -438,13 +446,7 @@ impl AudioSystem {
         } else {
             data
         };
-        if self
-            .voices
-            .iter()
-            .filter(|(_, voice)| voice.class == class)
-            .count()
-            >= class.voice_limit()
-        {
+        if self.occupied_voices(class) >= class.voice_limit() {
             return Err(AudioError::Capacity("voice class"));
         }
         let id = self.voices.reserve()?;

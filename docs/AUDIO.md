@@ -158,3 +158,9 @@ For listening, start at a low device volume and press M while the disks are fall
 The 010B.3 release capture repeated the same 1/8/30 effects-only fixture with routed playback. Rendering took 0.664, 2.919 and 10.125 ms for the same 48,000 output frames. A separate 8-effect/2-music capture median over three batches was 8.567 ms, with noncentral panning and different gain settings. The median batch of 10,000 operations took 33.7 µs for positional math, 181.1 µs for positional voice updates, 77.4 µs for mix gain requests and 380.5 µs for maintenance. The requests run on the application side and may coalesce before rendering. The captures include harness overhead. The measurements do not establish native callback deadlines, device latency or underruns. [Raw routing and capture measurements](../evidence/010b3/audio-baseline.txt)
 
 Streaming, real-time procedural sources and automated device recovery remain future work.
+
+## Laboratory and occupancy
+
+The interactive sandbox uses `occupied_voices(SoundClass)` to read charged slots by class from the same engine records as admission. An occupied slot includes paused, stopping and unreclaimed voices. `AudioStats` continues to expose total occupancy, controllable voices and retained payload. [Interactive audio laboratory](AUDIO_LAB.md)
+
+The laboratory compares experimental pan and attenuation models with the production formula. The production formula remains range-relative with linear attenuation. Runtime terminal health remains an open milestone item. [Backend-health proposal](AUDIO_BACKEND_HEALTH.md)

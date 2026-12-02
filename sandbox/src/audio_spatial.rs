@@ -12,8 +12,11 @@ use gamorama5000_engine::{Color, Draw2d, InputState, Key, WindowConfig, run};
 use self::music::Music;
 use self::scene::{ContactAudioCounts, Stage};
 
+mod lab;
 mod music;
 mod scene;
+
+pub(super) use lab::run_lab;
 
 type Point = [f64; 2];
 const RATE: u32 = 48_000;

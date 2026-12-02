@@ -438,11 +438,20 @@ The reviewed backend and its dependencies remain pinned. Stream errors
 stay diagnostic because the available backend interface cannot confirm
 runtime worker liveness. [Production audio](AUDIO.md)
 
+010C implements a sandbox laboratory and a read-only per-class voice
+occupancy query backed by admission records. The production positional
+defaults remain in use while direction-based and near-centered models
+are available for controlled listening in the laboratory.
+[Audio laboratory](AUDIO_LAB.md)
+
 ## Future proposals
 
 A nonblocking backend health signal and potential procedural audio
 extensions remain proposals. The current audio asset interface already
-accepts application-generated PCM. [Audio design proposal](AUDIO_ARCHITECTURE.md)
+accepts application-generated PCM. Milestone 010 stays open pending a
+terminal-health solution or owner acceptance of the limitation.
+[Backend health proposal](AUDIO_BACKEND_HEALTH.md) ·
+[Audio design proposal](AUDIO_ARCHITECTURE.md)
 
 Render interpolation requires a separate decision. Viewport policy,
 render resolution and UI scaling are separate future developer controls.
