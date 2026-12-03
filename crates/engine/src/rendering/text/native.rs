@@ -91,6 +91,10 @@ impl NativeText {
         .map_err(|e| e.to_string())
     }
 
+    pub(in crate::rendering) fn layout(&self) -> &wgpu::BindGroupLayout {
+        &self.gpu.layout
+    }
+
     pub fn update_target(&mut self, device: &wgpu::Device, target: wgpu::TextureFormat) {
         self.pipeline =
             super::super::sprites::pipeline(device, target, &self.gpu.layout, "text_fragment");

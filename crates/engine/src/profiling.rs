@@ -25,12 +25,9 @@ pub enum ProfileControl {
 
 /// Measurements emitted from the application thread.
 #[derive(Debug)]
-#[cfg_attr(
-    feature = "text",
-    allow(
-        clippy::large_enum_variant,
-        reason = "Inline samples avoid a heap allocation per redraw"
-    )
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Inline samples avoid a heap allocation per redraw"
 )]
 pub enum ProfileEvent {
     Started(WindowSample),
@@ -72,6 +69,8 @@ pub struct UpdateSample {
 pub struct RenderSample {
     pub at: Instant,
     pub geometry: Duration,
+    pub world_preparation: Duration,
+    pub world_resources: Duration,
     pub serialization: Duration,
     pub buffer_growth: Duration,
     pub write_buffer: Duration,
@@ -92,6 +91,13 @@ pub struct RenderSample {
     pub buffer_capacity: u64,
     pub reallocations: u32,
     pub draw_calls: u32,
+    pub render_passes: u32,
+    pub composite_draws: u32,
+    pub world_vertices: u64,
+    pub overlay_vertices: u64,
+    pub world_batches: u32,
+    pub overlay_batches: u32,
+    pub world_attachment_bytes: u64,
     pub presented: bool,
     pub skipped: bool,
     pub recoverable_failures: u32,
@@ -105,6 +111,8 @@ impl RenderSample {
         Self {
             at,
             geometry: Duration::ZERO,
+            world_preparation: Duration::ZERO,
+            world_resources: Duration::ZERO,
             serialization: Duration::ZERO,
             buffer_growth: Duration::ZERO,
             write_buffer: Duration::ZERO,
@@ -124,6 +132,13 @@ impl RenderSample {
             buffer_capacity: 0,
             reallocations: 0,
             draw_calls: 0,
+            render_passes: 0,
+            composite_draws: 0,
+            world_vertices: 0,
+            overlay_vertices: 0,
+            world_batches: 0,
+            overlay_batches: 0,
+            world_attachment_bytes: 0,
             presented: false,
             skipped: false,
             recoverable_failures: 0,

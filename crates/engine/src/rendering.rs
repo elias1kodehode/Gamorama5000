@@ -8,7 +8,10 @@ use winit::window::Window;
 
 use crate::Color;
 use crate::drawing::{Batch, BatchKind, Draw2d, LayerProjection, SpriteFrame, Vertex};
-use crate::presentation::{NativeViewport, PresentationFrame};
+use crate::presentation::{
+    NativeViewport, PreparedPresentation, PresentationFrame, WorldRenderIssue, WorldRenderMode,
+    WorldRenderOutcome, WorldRenderReport,
+};
 #[cfg(feature = "profiling")]
 use crate::profiling::{RenderSample, WindowSample};
 use crate::{TextureError, TextureRegistry};
@@ -35,7 +38,9 @@ macro_rules! measure_stage {
     }};
 }
 
+mod offscreen;
 mod sprites;
+use offscreen::Pipelines;
 #[cfg(feature = "text")]
 mod text;
 
@@ -70,10 +75,23 @@ impl<'a> RenderFrame<'a> {
     }
 }
 
+struct Acquired {
+    texture: CurrentSurfaceTexture,
+    fixed: Option<PreparedPresentation>,
+}
+
 struct Encoding {
     background: Color,
     batched: bool,
-    world: Option<(NativeViewport, usize)>,
+    world: Option<WorldEncoding>,
+}
+
+#[derive(Clone, Copy)]
+struct WorldEncoding {
+    destination: NativeViewport,
+    raster: NativeViewport,
+    at_overlay: usize,
+    mode: WorldRenderMode,
 }
 
 #[cfg(feature = "profiling")]
@@ -104,6 +122,7 @@ pub(crate) struct Renderer {
     vertex_buffer: Option<wgpu::Buffer>,
     sprites: Option<sprites::SpriteRenderer>,
     textured: sprites::TexturedBuffer,
+    offscreen: offscreen::Offscreen,
     #[cfg(feature = "text")]
     text: Option<text::NativeText>,
     presentation_started: Instant,
@@ -169,6 +188,7 @@ impl Renderer {
             vertex_buffer: None,
             sprites: None,
             textured: Default::default(),
+            offscreen: Default::default(),
             #[cfg(feature = "text")]
             text: None,
             presentation_started: Instant::now(),
@@ -254,9 +274,51 @@ impl Renderer {
         mut source: RenderFrame<'_>,
         #[cfg(feature = "profiling")] mut profile: Option<&mut RenderSample>,
     ) -> Result<(), String> {
+        let mut report = match &source {
+            RenderFrame::Legacy(_) => None,
+            RenderFrame::Configured(frame) => {
+                self.offscreen.poll_retirement(&self.device);
+                if frame.world_rendering() == WorldRenderMode::Direct {
+                    self.offscreen.direct(&self.queue);
+                }
+                Some(WorldRenderReport {
+                    mode: frame.world_rendering(),
+                    outcome: WorldRenderOutcome::Skipped(WorldRenderIssue::SurfaceUnavailable),
+                    requested: None,
+                    displayed: None,
+                    attachments: Default::default(),
+                })
+            }
+        };
+        let result = self.render_source(
+            &mut source,
+            report.as_mut(),
+            #[cfg(feature = "profiling")]
+            profile.as_deref_mut(),
+        );
+        if let (RenderFrame::Configured(frame), Some(mut report)) = (source, report) {
+            if matches!(report.outcome, WorldRenderOutcome::Skipped(_)) {
+                self.offscreen.skip();
+            }
+            report.attachments = self.offscreen.stats();
+            #[cfg(feature = "profiling")]
+            if let Some(sample) = profile {
+                sample.world_attachment_bytes = report.attachments.active_bytes;
+            }
+            frame.report_world_render(report);
+        }
+        result
+    }
+
+    fn render_source(
+        &mut self,
+        source: &mut RenderFrame<'_>,
+        mut report: Option<&mut WorldRenderReport>,
+        #[cfg(feature = "profiling")] mut profile: Option<&mut RenderSample>,
+    ) -> Result<(), String> {
         #[cfg(feature = "profiling")]
         if let Some(sample) = profile.as_deref_mut() {
-            let (commands, sprites) = match &source {
+            let (commands, sprites) = match &*source {
                 RenderFrame::Legacy(drawing) => (drawing.command_count(), drawing.sprite_count()),
                 RenderFrame::Configured(frame) => (
                     frame.world.command_count() + frame.overlay.command_count(),
@@ -275,18 +337,26 @@ impl Renderer {
         let observed_size = self.window.inner_size();
         source.observe(observed_size, self.window.scale_factor());
         let Some(mut size) = drawable_size(observed_size) else {
+            if let Some(report) = report {
+                report.outcome = WorldRenderOutcome::Skipped(WorldRenderIssue::DrawableUnavailable);
+            }
             return Ok(());
         };
         if self.configured_size != Some(size) {
             self.configure_surface(size)?;
         }
 
-        let mut frame = self.acquire_frame(
+        let Some(mut acquired) = self.acquire_source(
+            source,
+            report.as_deref_mut(),
             #[cfg(feature = "profiling")]
             profile.as_deref_mut(),
-        )?;
-        let surface_was_lost = matches!(frame, CurrentSurfaceTexture::Lost);
-        if surface_was_lost || matches!(frame, CurrentSurfaceTexture::Outdated) {
+        )?
+        else {
+            return Ok(());
+        };
+        let surface_was_lost = matches!(acquired.texture, CurrentSurfaceTexture::Lost);
+        if surface_was_lost || matches!(acquired.texture, CurrentSurfaceTexture::Outdated) {
             if surface_was_lost {
                 self.recreate_surface()?;
             }
@@ -294,28 +364,38 @@ impl Renderer {
             let latest_size = self.window.inner_size();
             source.observe(latest_size, self.window.scale_factor());
             let Some(latest_size) = drawable_size(latest_size) else {
+                if let Some(report) = report.take() {
+                    report.outcome =
+                        WorldRenderOutcome::Skipped(WorldRenderIssue::DrawableUnavailable);
+                }
                 return Ok(());
             };
             size = latest_size;
             self.configure_surface(size)?;
-            frame = self.acquire_frame(
+            let Some(recovered) = self.acquire_source(
+                source,
+                report.as_deref_mut(),
                 #[cfg(feature = "profiling")]
                 profile.as_deref_mut(),
-            )?;
+            )?
+            else {
+                return Ok(());
+            };
+            acquired = recovered;
         }
 
-        check_acquisition(&frame, surface_was_lost)?;
-        let suboptimal = matches!(frame, CurrentSurfaceTexture::Suboptimal(_));
-        match frame {
+        check_acquisition(&acquired.texture, surface_was_lost)?;
+        let suboptimal = matches!(acquired.texture, CurrentSurfaceTexture::Suboptimal(_));
+        match acquired.texture {
             CurrentSurfaceTexture::Success(texture)
             | CurrentSurfaceTexture::Suboptimal(texture) => {
                 if suboptimal {
                     self.configured_size = None;
                 }
                 self.present_frame(
-                    texture,
+                    (texture, size, acquired.fixed),
                     source,
-                    size,
+                    report,
                     #[cfg(feature = "profiling")]
                     profile,
                 )
@@ -330,6 +410,68 @@ impl Renderer {
             // The next drawable game update requests another redraw.
             _ => Ok(()),
         }
+    }
+
+    fn acquire_source(
+        &mut self,
+        source: &RenderFrame<'_>,
+        report: Option<&mut WorldRenderReport>,
+        #[cfg(feature = "profiling")] mut profile: Option<&mut RenderSample>,
+    ) -> Result<Option<Acquired>, String> {
+        let mut fixed = None;
+        if let RenderFrame::Configured(drawing) = source
+            && let WorldRenderMode::Fixed(settings) = drawing.world_rendering()
+        {
+            let report = report.expect("configured redraw has a report");
+            // Deliberate policy skips must happen before swapchain acquisition.
+            // Repeated discards can otherwise exhaust native swapchain images.
+            let prepared = match drawing.prepare_world() {
+                Ok(prepared) => prepared,
+                Err((issue, requested)) => {
+                    report.requested = requested;
+                    report.outcome = WorldRenderOutcome::Skipped(issue);
+                    return Ok(None);
+                }
+            };
+            report.requested = Some(prepared.requested);
+            #[cfg(feature = "text")]
+            self.ensure_text_renderer(drawing)?;
+            let request = offscreen::Request {
+                size: settings.size(),
+                surface: self.pipeline_format,
+                sprite_layout: self.sprites.as_ref().map(|s| &s.store.layout),
+                #[cfg(feature = "text")]
+                text_layout: self.text.as_ref().map(text::NativeText::layout),
+            };
+            if let Err(issue) = measure_stage!(
+                profile,
+                world_resources,
+                self.offscreen
+                    .prepare(&self.adapter, &self.device, &self.queue, request)
+            ) {
+                self.check_error()?;
+                report.outcome = WorldRenderOutcome::Skipped(issue);
+                return Ok(None);
+            }
+            fixed = Some(prepared);
+        }
+        let texture = self.acquire_frame(
+            #[cfg(feature = "profiling")]
+            profile,
+        )?;
+        Ok(Some(Acquired { texture, fixed }))
+    }
+
+    #[cfg(feature = "text")]
+    fn ensure_text_renderer(&mut self, drawing: &PresentationFrame) -> Result<(), String> {
+        if self.text.is_none() && (drawing.world.has_text() || drawing.overlay.has_text()) {
+            self.text = Some(text::NativeText::new(
+                &self.adapter,
+                &self.device,
+                self.pipeline_format,
+            )?);
+        }
+        Ok(())
     }
 
     fn recreate_surface(&mut self) -> Result<(), String> {
@@ -457,9 +599,13 @@ impl Renderer {
 
     fn present_frame(
         &mut self,
-        frame: wgpu::SurfaceTexture,
-        source: RenderFrame<'_>,
-        size: PhysicalSize<u32>,
+        (frame, size, fixed): (
+            wgpu::SurfaceTexture,
+            PhysicalSize<u32>,
+            Option<PreparedPresentation>,
+        ),
+        source: &mut RenderFrame<'_>,
+        mut report: Option<&mut WorldRenderReport>,
         #[cfg(feature = "profiling")] mut profile: Option<&mut RenderSample>,
     ) -> Result<(), String> {
         let (encoding, publication) = match source {
@@ -495,20 +641,28 @@ impl Renderer {
                 drawing.observe([observed.width, observed.height], scale, drawable);
                 if [observed.width, observed.height]
                     != [frame.texture.width(), frame.texture.height()]
+                    || fixed.is_some_and(|p| drawing.metrics() != Some(p.mapping.metrics()))
                 {
+                    if fixed.is_some() {
+                        // Recover the swapchain if it raced the approved mapping.
+                        self.configured_size = None;
+                    }
                     return Ok(());
                 }
-                let Some(prepared) = drawing.prepare() else {
-                    return Ok(());
+                let world_report = report
+                    .as_deref_mut()
+                    .expect("configured redraw has a report");
+                let prepared = match fixed.map_or_else(|| drawing.prepare_world(), Ok) {
+                    Ok(prepared) => prepared,
+                    Err((issue, requested)) => {
+                        world_report.requested = requested;
+                        world_report.outcome = WorldRenderOutcome::Skipped(issue);
+                        return Ok(());
+                    }
                 };
+                world_report.requested = Some(prepared.requested);
                 #[cfg(feature = "text")]
-                if self.text.is_none() && (drawing.world.has_text() || drawing.overlay.has_text()) {
-                    self.text = Some(text::NativeText::new(
-                        &self.adapter,
-                        &self.device,
-                        self.pipeline_format,
-                    )?);
-                }
+                self.ensure_text_renderer(drawing)?;
                 #[cfg(feature = "text")]
                 if let Some(text) = &mut self.text {
                     text.begin_redraw(
@@ -516,7 +670,9 @@ impl Renderer {
                         profile.is_some(),
                     );
                 }
-                let at_overlay = measure_stage!(profile, geometry, {
+                #[cfg(feature = "profiling")]
+                let geometry_started = profile.as_ref().map(|_| Instant::now());
+                let at_overlay = {
                     self.vertices.clear();
                     self.sprite_frame.vertices.clear();
                     self.sprite_frame.batches.clear();
@@ -529,20 +685,29 @@ impl Renderer {
                                 &self.device,
                                 &self.queue,
                                 prepared.mapping.metrics(),
-                                Some(prepared.viewport),
+                                Some(prepared.world_viewport),
                                 draw,
                             )
                     };
-                    drawing.world.append_layer(
-                        LayerProjection::Configured {
-                            extent: prepared.mapping.reference_extent(),
-                            camera: Some(prepared.mapping.camera()),
-                        },
-                        &mut self.vertices,
-                        &mut self.sprite_frame,
-                        #[cfg(feature = "text")]
-                        Some(&mut world_text),
+                    measure_stage!(
+                        profile,
+                        world_preparation,
+                        drawing.world.append_layer(
+                            LayerProjection::Configured {
+                                extent: prepared.mapping.reference_extent(),
+                                camera: Some(prepared.mapping.camera()),
+                            },
+                            &mut self.vertices,
+                            &mut self.sprite_frame,
+                            #[cfg(feature = "text")]
+                            Some(&mut world_text),
+                        )
                     )?;
+                    #[cfg(feature = "profiling")]
+                    if let Some(sample) = profile.as_deref_mut() {
+                        sample.world_vertices =
+                            (self.vertices.len() + self.sprite_frame.vertices.len()) as u64;
+                    }
                     let at_overlay = self.sprite_frame.batches.len();
                     #[cfg(feature = "text")]
                     let mut overlay_text = |draw: crate::drawing::TextDraw<'_>| {
@@ -567,8 +732,19 @@ impl Renderer {
                         #[cfg(feature = "text")]
                         Some(&mut overlay_text),
                     )?;
-                    Ok::<_, String>(at_overlay)
-                })?;
+                    at_overlay
+                };
+                #[cfg(feature = "profiling")]
+                if let Some(sample) = profile.as_deref_mut() {
+                    sample.geometry = geometry_started
+                        .expect("configured profile timer")
+                        .elapsed();
+                    sample.world_batches = at_overlay as u32;
+                    sample.overlay_batches = (self.sprite_frame.batches.len() - at_overlay) as u32;
+                    sample.overlay_vertices =
+                        (self.vertices.len() + self.sprite_frame.vertices.len()) as u64
+                            - sample.world_vertices;
+                }
                 #[cfg(all(feature = "text", feature = "profiling"))]
                 if let (Some(sample), Some(text)) = (profile.as_deref_mut(), self.text.as_ref()) {
                     sample.text = text.sample();
@@ -587,7 +763,12 @@ impl Renderer {
                     Encoding {
                         background: prepared.background,
                         batched: true,
-                        world: Some((prepared.viewport, at_overlay)),
+                        world: Some(WorldEncoding {
+                            destination: prepared.viewport,
+                            raster: prepared.world_viewport,
+                            at_overlay,
+                            mode: prepared.mode,
+                        }),
                     },
                     Some((drawing, prepared)),
                 )
@@ -612,13 +793,18 @@ impl Renderer {
             encoding,
             self.encode_frame(&frame, vertex_count, &encoding)
         )?;
+        let fixed = encoding
+            .world
+            .is_some_and(|world| matches!(world.mode, WorldRenderMode::Fixed(_)));
         #[cfg(feature = "profiling")]
         if let Some(sample) = profile.as_deref_mut() {
+            sample.render_passes = 1 + u32::from(fixed);
+            sample.composite_draws = u32::from(fixed);
             sample.buffer_capacity = self.vertex_capacity();
             sample.draw_calls = u32::from(vertex_count != 0);
             if encoding.batched {
                 let batches = &self.sprite_frame.batches;
-                sample.draw_calls = batches.len() as u32;
+                sample.draw_calls = batches.len() as u32 + sample.composite_draws;
                 sample.texture_binds = batches
                     .iter()
                     .filter(|batch| matches!(batch.kind, BatchKind::Sprite(_)))
@@ -626,12 +812,18 @@ impl Renderer {
             }
         }
         measure_stage!(profile, submit, self.queue.submit([commands]));
+        if fixed {
+            self.offscreen.note_submitted();
+        }
         self.check_error()?;
         self.window.pre_present_notify();
         measure_stage!(profile, present, self.queue.present(frame));
         self.check_error()?;
         if let Some((drawing, prepared)) = publication {
             drawing.did_present(prepared);
+            let report = report.expect("configured redraw has a report");
+            report.displayed = Some(prepared.mapping.content());
+            report.outcome = WorldRenderOutcome::Presented;
         }
         #[cfg(feature = "profiling")]
         if let Some(sample) = profile {
@@ -647,52 +839,57 @@ impl Renderer {
         vertex_count: u32,
         encoding: &Encoding,
     ) -> Result<wgpu::CommandBuffer, String> {
-        let [r, g, b, a] = encoding.background.components().map(f64::from);
-        // Source-over blends into a premultiplied target.
-        let clear = wgpu::Color {
-            r: r * a,
-            g: g * a,
-            b: b * a,
-            a,
-        };
         let target = frame.texture.create_view(&Default::default());
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("2D frame commands"),
             });
+
+        if let Some(world) = encoding.world
+            && let WorldRenderMode::Fixed(fixed) = world.mode
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("2D geometry pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &target,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(clear),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
-            if let Some((world, at_overlay)) = encoding.world {
-                let (before, after) = self.sprite_frame.batches.split_at(at_overlay);
-                let [x, y] = world.origin;
-                let [width, height] = world.size;
-                pass.set_viewport(x, y, width, height, 0.0, 1.0);
-                let [x, y] = world.scissor.origin;
-                let [width, height] = world.scissor.size;
-                pass.set_scissor_rect(x, y, width, height);
-                self.encode_batches(&mut pass, before)?;
+            let mut pass = color_pass(
+                &mut encoder,
+                "Fixed world pass",
+                self.offscreen.world_view(),
+                fixed.clear(),
+            );
+            set_viewport(&mut pass, world.raster);
+            self.encode_batches(
+                &mut pass,
+                &self.sprite_frame.batches[..world.at_overlay],
+                &self.offscreen.world_pipelines(),
+            )?;
+        }
+        {
+            let mut pass = color_pass(
+                &mut encoder,
+                "2D surface pass",
+                &target,
+                encoding.background,
+            );
+            let pipelines = self.surface_pipelines();
+            if let Some(world) = encoding.world {
+                let (before, after) = self.sprite_frame.batches.split_at(world.at_overlay);
+                set_viewport(&mut pass, world.destination);
+                match world.mode {
+                    WorldRenderMode::Direct => {
+                        self.encode_batches(&mut pass, before, &pipelines)?
+                    }
+                    WorldRenderMode::Fixed(fixed) => {
+                        self.offscreen.composite(&mut pass, fixed.sampling())
+                    }
+                }
                 if !after.is_empty() {
                     let width = frame.texture.width();
                     let height = frame.texture.height();
                     pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
                     pass.set_scissor_rect(0, 0, width, height);
-                    self.encode_batches(&mut pass, after)?;
+                    self.encode_batches(&mut pass, after, &pipelines)?;
                 }
             } else if encoding.batched {
-                self.encode_batches(&mut pass, &self.sprite_frame.batches)?;
+                self.encode_batches(&mut pass, &self.sprite_frame.batches, &pipelines)?;
             } else if vertex_count != 0 {
                 let buffer = self
                     .vertex_buffer
@@ -707,15 +904,25 @@ impl Renderer {
         Ok(encoder.finish())
     }
 
+    fn surface_pipelines(&self) -> Pipelines<'_> {
+        Pipelines {
+            geometry: &self.pipeline,
+            sprite: self.sprites.as_ref().map(|sprite| &sprite.pipeline),
+            #[cfg(feature = "text")]
+            text: self.text.as_ref().map(|text| &text.pipeline),
+        }
+    }
+
     fn encode_batches(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         batches: &[Batch],
+        pipelines: &Pipelines<'_>,
     ) -> Result<(), String> {
         for batch in batches {
             match batch.kind {
                 BatchKind::Primitive => {
-                    self.bind_primitive(pass);
+                    self.bind_primitive(pass, pipelines.geometry);
                 }
                 BatchKind::Sprite(texture) => {
                     let sprites = self.sprites.as_ref().expect("sprite batch has a pipeline");
@@ -728,7 +935,11 @@ impl Renderer {
                         .store
                         .binding(texture)
                         .ok_or("Sprite batch references an unknown texture")?;
-                    pass.set_pipeline(&sprites.pipeline);
+                    pass.set_pipeline(
+                        pipelines
+                            .sprite
+                            .expect("sprite batch has a target pipeline"),
+                    );
                     pass.set_bind_group(0, binding, &[]);
                     pass.set_vertex_buffer(0, buffer.slice(..));
                 }
@@ -743,23 +954,23 @@ impl Renderer {
                     let binding = text
                         .binding(page)
                         .ok_or("Text batch references an unpublished atlas page")?;
-                    pass.set_pipeline(&text.pipeline);
+                    pass.set_pipeline(pipelines.text.expect("text batch has a target pipeline"));
                     pass.set_bind_group(0, binding, &[]);
                     pass.set_vertex_buffer(0, buffer.slice(..));
                 }
                 #[cfg(feature = "text")]
-                BatchKind::TextFallback => self.bind_primitive(pass),
+                BatchKind::TextFallback => self.bind_primitive(pass, pipelines.geometry),
             }
             pass.draw(batch.vertices.start as u32..batch.vertices.end as u32, 0..1);
         }
         Ok(())
     }
-    fn bind_primitive(&self, pass: &mut wgpu::RenderPass<'_>) {
+    fn bind_primitive(&self, pass: &mut wgpu::RenderPass<'_>, pipeline: &wgpu::RenderPipeline) {
         let buffer = self
             .vertex_buffer
             .as_ref()
             .expect("primitive batch has a buffer");
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(pipeline);
         pass.set_vertex_buffer(0, buffer.slice(..));
     }
 
@@ -768,6 +979,44 @@ impl Renderer {
         self.vertex_buffer.as_ref().map_or(0, wgpu::Buffer::size)
             + self.textured.buffer.as_ref().map_or(0, wgpu::Buffer::size)
     }
+}
+
+fn set_viewport(pass: &mut wgpu::RenderPass<'_>, viewport: NativeViewport) {
+    let [x, y] = viewport.origin;
+    let [w, h] = viewport.size;
+    pass.set_viewport(x, y, w, h, 0.0, 1.0);
+    let [x, y] = viewport.scissor.origin;
+    let [w, h] = viewport.scissor.size;
+    pass.set_scissor_rect(x, y, w, h);
+}
+
+fn color_pass<'a>(
+    encoder: &'a mut wgpu::CommandEncoder,
+    label: &str,
+    view: &wgpu::TextureView,
+    color: Color,
+) -> wgpu::RenderPass<'a> {
+    let [r, g, b, a] = color.components().map(f64::from);
+    // Straight-source alpha accumulates premultiplied destination color.
+    let clear = wgpu::Color {
+        r: r * a,
+        g: g * a,
+        b: b * a,
+        a,
+    };
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            resolve_target: None,
+            depth_slice: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(clear),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        ..Default::default()
+    })
 }
 
 pub(crate) fn drawable_size(size: PhysicalSize<u32>) -> Option<PhysicalSize<u32>> {

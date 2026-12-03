@@ -519,6 +519,15 @@ without coupling UI policy to rendering, input state or game simulation.
 Require a newer presentation after changes to the interaction layout.
 [UI contract](NATIVE_UI.md)
 
+## 011E fixed-resolution world rendering
+
+Configured presentation can opt into one opaque fixed RGBA8 sRGB world
+attachment. Direct remains the default. The world pass and native overlay
+share ordered draw preparation and one glyph cache. Continuous and integer
+fit publish the actual displayed destination for picking. The 128 MiB raw
+payload cap includes a candidate or one retired attachment, charged through
+observed queue completion. [Native offscreen contract](OFFSCREEN_WORLD_RENDERING.md)
+
 ## Future proposals
 
 Procedural audio extensions and explicit backend replacement remain

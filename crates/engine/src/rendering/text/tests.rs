@@ -83,6 +83,80 @@ fn prepared_world_and_overlay_use_their_own_physical_mapping() {
     }
 }
 
+#[test]
+fn offscreen_world_bucket_uses_attachment_density_and_overlay_shares_the_atlas_budget() {
+    use crate::Color;
+    use crate::presentation::{
+        CompositePlacement, CompositeSampling, FixedWorldTarget, PresentationConfig,
+        PresentationFrame, WorldRenderMode,
+    };
+    let extent = [800.0, 600.0];
+    let camera = Camera2d::new([400.0, 300.0], 0.3, 1.0).unwrap();
+    let mut frame = PresentationFrame::new(PresentationConfig {
+        visibility: Visibility2d::Fit { reference: extent },
+        camera,
+        ..Default::default()
+    });
+    frame.begin_frame(None);
+    frame.observe([1600, 1200], 1.25, true);
+    let direct = frame.prepare_world().unwrap();
+    let target = FixedWorldTarget::new(
+        [400, 300],
+        CompositeSampling::Linear,
+        CompositePlacement::ContinuousFit,
+        Color::WHITE,
+    )
+    .unwrap();
+    frame
+        .set_world_rendering(WorldRenderMode::Fixed(target))
+        .unwrap();
+    let fixed = frame.prepare_world().unwrap();
+    let world = camera
+        .local_to_view(Transform2d::IDENTITY, [400.0, 300.0])
+        .unwrap();
+    let world_bucket = |prepared: crate::presentation::PreparedPresentation| {
+        Bucket::world(18.0, world, extent, prepared.world_viewport).unwrap()
+    };
+    let hud_bucket = |prepared: crate::presentation::PreparedPresentation| {
+        Bucket::overlay(18.0, Transform2d::IDENTITY, prepared.mapping.metrics()).unwrap()
+    };
+    assert_eq!(
+        (
+            world_bucket(direct),
+            world_bucket(fixed),
+            hud_bucket(direct),
+            hud_bucket(fixed)
+        ),
+        (Bucket(40), Bucket(10), Bucket(24), Bucket(24))
+    );
+    let (mut fonts, font) = catalog();
+    let label = fonts
+        .layout(
+            font,
+            "ABCDEFGHIJKLMNO PQRSTUVWXYZabcdefghi jklmnopqrstuvwxyz",
+            STYLE,
+        )
+        .unwrap();
+    let mut cache = GlyphCache::default();
+    cache.begin_redraw();
+    for i in label.drawable_indices() {
+        cache
+            .prepare(&label, i, world_bucket(fixed), |_, _| Ok::<_, ()>(()))
+            .unwrap();
+    }
+    assert_eq!(cache.atlas.redraw.attempts, 52);
+    let mut deferred = 0;
+    for i in label.drawable_indices() {
+        let glyph = cache
+            .prepare(&label, i, hud_bucket(fixed), |_, _| Ok::<_, ()>(()))
+            .unwrap();
+        deferred += usize::from(glyph == PreparedGlyph::Deferred);
+    }
+    assert_eq!(cache.atlas.redraw.attempts, 64);
+    assert_eq!(deferred, 40);
+    assert!(cache.atlas.redraw.accepted_bytes <= 256 * 1024);
+}
+
 fn prepare(cache: &mut GlyphCache, layout: &TextLayout, index: usize, ppem: u16) -> PreparedGlyph {
     cache
         .prepare(layout, index, Bucket(ppem), |_, _| Ok::<_, ()>(()))

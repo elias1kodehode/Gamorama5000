@@ -280,10 +280,48 @@ impl ViewportMapping {
         } else {
             (panel_min, panel_max)
         };
-        let content = ContentRect {
-            min: PhysicalPoint(min),
-            max: PhysicalPoint(max),
-        };
+        Self::with_content(
+            metrics,
+            panel,
+            reference_extent,
+            camera,
+            ContentRect {
+                min: PhysicalPoint(min),
+                max: PhysicalPoint(max),
+            },
+        )
+    }
+
+    /// Replace only the displayed content, preserving the outer panel for picking.
+    pub(crate) fn with_integer_content(self, rect: PhysicalRect) -> Result<Self, ViewportError> {
+        let min = rect.origin.map(f64::from);
+        let max = std::array::from_fn(|i| min[i] + f64::from(rect.size[i]));
+        if (0..2).any(|i| {
+            rect.size[i] == 0
+                || rect.origin[i] < self.panel.origin[i]
+                || max[i] > f64::from(self.panel.origin[i]) + f64::from(self.panel.size[i])
+        }) {
+            return Err(ViewportError::InvalidPanel);
+        }
+        Self::with_content(
+            self.metrics,
+            self.panel,
+            self.reference_extent,
+            self.camera,
+            ContentRect {
+                min: PhysicalPoint(min),
+                max: PhysicalPoint(max),
+            },
+        )
+    }
+
+    fn with_content(
+        metrics: WindowMetrics,
+        panel: PhysicalRect,
+        reference_extent: [f64; 2],
+        camera: Camera2d,
+        content: ContentRect,
+    ) -> Result<Self, ViewportError> {
         let raster_coverage = content.pixel_coverage(metrics.physical_size)?;
         let extent = content.size();
         let physical_per_view = std::array::from_fn(|i| extent[i] / reference_extent[i]);

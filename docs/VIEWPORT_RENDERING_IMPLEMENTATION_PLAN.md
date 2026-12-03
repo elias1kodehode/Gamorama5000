@@ -30,11 +30,18 @@ application decides when to pause simulation and routes world picks
 only after UI capture. Editor controls and general clipping are deferred.
 [UI contract and demonstration](NATIVE_UI.md)
 
+### 011E · Fixed-resolution world and native overlay
+
+Implemented opt-in fixed sRGB world targets with continuous and strict
+integer fit, native overlay, and bounded replacement and retirement.
+The prepared displayed rectangle drives both composition and picking.
+Relative resolution and post-processing are future capabilities.
+[Offscreen world rendering](OFFSCREEN_WORLD_RENDERING.md)
+
 ## Optional branches after the direct-view checkpoint
 
 | Candidate assignment | Objective and prerequisite | Scope and API impact | Acceptance and review checkpoint |
 | --- | --- | --- | --- |
-| 011E · Offscreen world and native overlay | Support fixed internal resolution when asset direction or post-processing warrants it. Requires 011C and an approved attachment budget. | Renderer owns a bounded LDR target, sampleable view, compositor and explicit nearest/linear sampling. Start with fixed target, integer-fit refusal or explicit downscale, and existing native UI. Relative scale can be a follow-up. | Validate colors, pixel alignment, GPU allocation and recovery fallback, fixed-target reuse, and native UI/picking against direct. Review resource limits, cleanup and measured pass costs before public expansion. |
 | 011F · Optional interpolation | Smooth independently paced draw samples if movement warrants it. Requires a runtime capture contract and an explicit draw opportunity. Can start from latest-pose parity without 011E. | Add consecutive committed pose history in runtime integration, sample using admitted remainder and expose a read-only draw-time pose. Account for bounded catch-up, pause, edits, slot reuse and failures. No simulation, contact or ECS storage redesign. | Test discontinuities and last-success semantics, then measure real redraw cadence, visual stepping and latency. Review runtime snapshot and redraw contract separately before changing cadence. |
 | 011G · Presentation laboratory | Make approved features diagnosable together once the core steps land. | An isolated sandbox mode or a separately approved diagnostic application. Compare policies, resolutions, camera, DPI, picking, overlay anchoring and timing. | Review on representative screens and report unsupported platforms. The experiments in 011A provide the starting probes. |
 

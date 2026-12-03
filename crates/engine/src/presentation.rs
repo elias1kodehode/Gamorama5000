@@ -6,7 +6,13 @@ use crate::viewport::{
 };
 use crate::{Camera2d, Color, Draw2d, MouseButton, TextureHandle, Transform2d};
 
+mod offscreen;
 mod pointer;
+pub use offscreen::{
+    CompositePlacement, CompositeSampling, FixedWorldTarget, WorldAttachmentStats,
+    WorldRenderIssue, WorldRenderMode, WorldRenderOutcome, WorldRenderReport,
+    WorldRenderSettingsError,
+};
 use pointer::PresentationInput;
 pub use pointer::{PointerButtonEvent, PointerObservation};
 
@@ -46,6 +52,8 @@ pub struct PresentationFrame {
     state: PresentationState,
     input: PresentationInput,
     submitted: bool,
+    world_rendering: WorldRenderMode,
+    world_report: Option<WorldRenderReport>,
     #[cfg(feature = "text")]
     update_id: u64,
     #[cfg(feature = "text")]
@@ -61,6 +69,8 @@ impl PresentationFrame {
             state: PresentationState::default(),
             input: PresentationInput::new(),
             submitted: false,
+            world_rendering: WorldRenderMode::Direct,
+            world_report: None,
             #[cfg(feature = "text")]
             update_id: 0,
             #[cfg(feature = "text")]
@@ -72,6 +82,30 @@ impl PresentationFrame {
     pub fn set_view(&mut self, visibility: Visibility2d, camera: Camera2d) {
         self.settings.visibility = visibility;
         self.settings.camera = camera;
+    }
+
+    /// Select world rasterization for the retained commands at the next redraw.
+    /// An incompatible fixed configuration leaves the current mode intact.
+    pub fn set_world_rendering(
+        &mut self,
+        mode: WorldRenderMode,
+    ) -> Result<(), WorldRenderSettingsError> {
+        mode.check_visibility(self.settings.visibility)?;
+        self.world_rendering = mode;
+        Ok(())
+    }
+
+    /// Outcome and resource observations from the most recent redraw attempt.
+    pub fn world_render_report(&self) -> Option<WorldRenderReport> {
+        self.world_report
+    }
+
+    pub(crate) fn world_rendering(&self) -> WorldRenderMode {
+        self.world_rendering
+    }
+
+    pub(crate) fn report_world_render(&mut self, report: WorldRenderReport) {
+        self.world_report = Some(report);
     }
 
     /// Set the clear color for the full surface, including presentation bars.
@@ -183,21 +217,61 @@ impl PresentationFrame {
         self.update_id
     }
 
+    #[cfg(test)]
     pub(crate) fn prepare(&self) -> Option<PreparedPresentation> {
+        self.prepare_world().ok()
+    }
+
+    pub(crate) fn prepare_world(
+        &self,
+    ) -> Result<PreparedPresentation, offscreen::PreparationIssue> {
+        use WorldRenderIssue as Issue;
         if !self.submitted {
-            return None;
+            return Err((Issue::DrawableUnavailable, None));
         }
-        let metrics = self.state.metrics?;
-        let mapping = ViewportMapping::new(
+        let metrics = self
+            .state
+            .metrics
+            .ok_or((Issue::DrawableUnavailable, None))?;
+        self.world_rendering
+            .check_visibility(self.settings.visibility)
+            .map_err(|_| (Issue::IncompatibleSettings, None))?;
+        let continuous = ViewportMapping::new(
             metrics,
             metrics.full_panel(),
             self.settings.visibility,
             self.settings.camera,
-        )
-        .ok()?;
-        Some(PreparedPresentation {
+        );
+        let requested = continuous.as_ref().ok().map(ViewportMapping::content);
+        let integer = match self.world_rendering {
+            WorldRenderMode::Fixed(fixed)
+                if fixed.placement() == CompositePlacement::IntegerFit =>
+            {
+                Some(
+                    offscreen::integer_destination(metrics.full_panel(), fixed.size())
+                        .map_err(|issue| (issue, requested))?,
+                )
+            }
+            _ => None,
+        };
+        let mut mapping = continuous.map_err(|_| (Issue::InvalidDestination, requested))?;
+        if let Some(rect) = integer {
+            mapping = mapping
+                .with_integer_content(rect)
+                .map_err(|_| (Issue::InvalidDestination, requested))?;
+        }
+        let viewport =
+            NativeViewport::new(mapping).ok_or((Issue::InvalidDestination, requested))?;
+        let world_viewport = match self.world_rendering {
+            WorldRenderMode::Direct => viewport,
+            WorldRenderMode::Fixed(fixed) => NativeViewport::attachment(fixed.size()),
+        };
+        Ok(PreparedPresentation {
             mapping,
-            viewport: NativeViewport::new(mapping)?,
+            viewport,
+            world_viewport,
+            requested: requested.expect("valid continuous fit"),
+            mode: self.world_rendering,
             generation: self.state.generation,
             background: self.settings.background,
         })
@@ -356,6 +430,9 @@ impl PresentationState {
 pub(crate) struct PreparedPresentation {
     pub mapping: ViewportMapping,
     pub viewport: NativeViewport,
+    pub world_viewport: NativeViewport,
+    pub requested: crate::viewport::ContentRect,
+    pub mode: WorldRenderMode,
     pub background: Color,
     generation: u64,
 }
@@ -368,6 +445,17 @@ pub(crate) struct NativeViewport {
 }
 
 impl NativeViewport {
+    fn attachment(size: [u32; 2]) -> Self {
+        Self {
+            origin: [0.0; 2],
+            size: size.map(|n| n as f32),
+            scissor: PhysicalRect {
+                origin: [0; 2],
+                size,
+            },
+        }
+    }
+
     pub(crate) fn new(mapping: ViewportMapping) -> Option<Self> {
         let content = mapping.content();
         let min = content.min().0;
