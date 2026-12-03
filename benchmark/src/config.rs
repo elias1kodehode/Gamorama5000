@@ -34,6 +34,8 @@ Options
       Apply alternating object transforms and a camera to the scene.
   --sprites shared|regions|alternating|interleaved|transformed
       Use the selected sprite workload in window mode.
+  --presented
+      Use the configured direct world path with --mode window --sprites shared.
   --csv PATH
       Write a CSV result to this path.
   -h, --help
@@ -132,6 +134,7 @@ pub(crate) struct Config {
     pub(crate) radius: Radius,
     pub(crate) transformed: bool,
     pub(crate) sprites: Option<SpriteCase>,
+    pub(crate) presented: bool,
     pub(crate) csv: Option<PathBuf>,
 }
 
@@ -148,6 +151,7 @@ impl Default for Config {
             radius: Radius::Small,
             transformed: false,
             sprites: None,
+            presented: false,
             csv: None,
         }
     }
@@ -173,6 +177,7 @@ impl Config {
             };
             match flag.as_str() {
                 "--transformed" => config.transformed = true,
+                "--presented" => config.presented = true,
                 "--sprites" => {
                     config.sprites = Some(parse_choice(
                         &flag,
@@ -230,6 +235,9 @@ impl Config {
             }
         }
 
+        if config.presented && config.sprites != Some(SpriteCase::Shared) {
+            return Err("--presented requires --mode window --sprites shared".into());
+        }
         if let Some(case) = config.sprites {
             if config.mode != Mode::Window
                 || config.transformed
@@ -396,9 +404,31 @@ mod tests {
                 radius: Radius::Medium,
                 transformed: true,
                 sprites: None,
+                presented: false,
                 csv: Some(PathBuf::from("benchmark results.csv")),
             }
         );
+    }
+
+    #[test]
+    fn presented_requires_the_comparable_window_workload() {
+        assert!(
+            parse(&["--mode", "window", "--sprites", "shared", "--presented"])
+                .unwrap()
+                .unwrap()
+                .presented
+        );
+        assert!(
+            parse(&[
+                "--mode",
+                "window",
+                "--sprites",
+                "interleaved",
+                "--presented"
+            ])
+            .is_err()
+        );
+        assert!(parse(&["--sprites", "shared", "--presented"]).is_err());
     }
 
     #[test]

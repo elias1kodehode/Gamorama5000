@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 use crate::drawing::{Draw2d, Vertex};
 use crate::rendering::VertexBytes;
 
-pub use crate::application::{run_profiled, run_profiled_with_textures};
+pub use crate::application::{
+    run_profiled, run_profiled_presented_with_textures, run_profiled_with_textures,
+};
 
 /// The engine package version used by this build.
 pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");

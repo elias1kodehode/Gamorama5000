@@ -1,0 +1,289 @@
+//! Opt-in, direct-to-surface 2D presentation.
+
+use crate::viewport::{
+    PhysicalRect, PresentationFrameId, PresentationIdentity, ViewportMapping, Visibility2d,
+    WindowMetrics, WindowMetricsGeneration,
+};
+use crate::{Camera2d, Color, Draw2d, TextureHandle, Transform2d};
+
+/// Persistent settings for one world view. The default maps world coordinates
+/// to full-client logical coordinates, with an opaque black background.
+#[derive(Clone, Copy, Debug)]
+pub struct PresentationConfig {
+    pub visibility: Visibility2d,
+    pub camera: Camera2d,
+    pub background: Color,
+}
+
+impl Default for PresentationConfig {
+    fn default() -> Self {
+        Self {
+            visibility: Visibility2d::LegacyLogical,
+            camera: Camera2d::new([0.0; 2], 0.0, 1.0).expect("valid default camera"),
+            background: Color::rgba(0.0, 0.0, 0.0, 1.0),
+        }
+    }
+}
+
+/// A successful application-side presentation for the current metrics. The
+/// identity does not measure compositor or display scanout.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PresentedFrame {
+    pub identity: PresentationIdentity,
+    pub mapping: ViewportMapping,
+}
+
+/// Commands for a configured application update. World and overlay commands
+/// are cleared at each update. Settings persist until the application edits them.
+pub struct PresentationFrame {
+    pub(crate) world: Draw2d,
+    pub(crate) overlay: Draw2d,
+    settings: PresentationConfig,
+    state: PresentationState,
+    submitted: bool,
+}
+
+impl PresentationFrame {
+    pub(crate) fn new(settings: PresentationConfig) -> Self {
+        Self {
+            world: Draw2d::default(),
+            overlay: Draw2d::default(),
+            settings,
+            state: PresentationState::default(),
+            submitted: false,
+        }
+    }
+
+    /// Replace the view settings for the retained frame's entire world layer.
+    pub fn set_view(&mut self, visibility: Visibility2d, camera: Camera2d) {
+        self.settings.visibility = visibility;
+        self.settings.camera = camera;
+    }
+
+    /// Set the clear color for the full surface, including presentation bars.
+    pub fn set_background(&mut self, background: Color) {
+        self.settings.background = background;
+    }
+
+    /// Returns the last observed drawable client metrics, when valid.
+    pub fn metrics(&self) -> Option<WindowMetrics> {
+        self.state.metrics
+    }
+
+    /// The last successful presentation for these metrics. It can have an
+    /// earlier camera than the one selected for the current update.
+    pub fn last_presented(&self) -> Option<PresentedFrame> {
+        self.state.presented
+    }
+
+    /// Records in game world coordinates through the frame's single camera.
+    pub fn world(&mut self) -> DrawLayer2d<'_> {
+        DrawLayer2d(&mut self.world)
+    }
+
+    /// Records in full-client logical coordinates, above the world and bars.
+    pub fn overlay(&mut self) -> DrawLayer2d<'_> {
+        DrawLayer2d(&mut self.overlay)
+    }
+
+    pub(crate) fn observe(&mut self, size: [u32; 2], scale: f64, drawable: bool) {
+        self.state.observe(size, scale, drawable);
+    }
+
+    pub(crate) fn begin_frame(&mut self, owner: Option<u64>) {
+        self.world.begin_frame((0.0, 0.0));
+        self.overlay.begin_frame((0.0, 0.0));
+        self.world.texture_owner = owner;
+        self.overlay.texture_owner = owner;
+        self.submitted = true;
+    }
+
+    pub(crate) fn prepare(&self) -> Option<PreparedPresentation> {
+        if !self.submitted {
+            return None;
+        }
+        let metrics = self.state.metrics?;
+        let mapping = ViewportMapping::new(
+            metrics,
+            metrics.full_panel(),
+            self.settings.visibility,
+            self.settings.camera,
+        )
+        .ok()?;
+        Some(PreparedPresentation {
+            mapping,
+            viewport: NativeViewport::new(mapping)?,
+            generation: self.state.generation,
+            background: self.settings.background,
+        })
+    }
+
+    pub(crate) fn did_present(&mut self, prepared: PreparedPresentation) {
+        self.state.did_present(prepared);
+    }
+}
+
+/// A drawing scope with object transforms, shapes and sprites. Camera selection
+/// belongs to the frame. A layer has no per-command camera or clear operation.
+pub struct DrawLayer2d<'a>(&'a mut Draw2d);
+
+impl DrawLayer2d<'_> {
+    pub fn set_transform(&mut self, transform: Transform2d) {
+        self.0.set_transform(transform);
+    }
+
+    pub fn reset_transform(&mut self) {
+        self.0.reset_transform();
+    }
+
+    pub fn fill_rectangle(&mut self, x: f32, y: f32, width: f32, height: f32, color: Color) {
+        self.0.fill_rectangle(x, y, width, height, color);
+    }
+
+    pub fn stroke_rectangle(
+        &mut self,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        thickness: f32,
+        color: Color,
+    ) {
+        self.0
+            .stroke_rectangle(x, y, width, height, thickness, color);
+    }
+
+    pub fn fill_triangle(&mut self, a: [f32; 2], b: [f32; 2], c: [f32; 2], color: Color) {
+        self.0.fill_triangle(a, b, c, color);
+    }
+
+    pub fn fill_circle(&mut self, x: f32, y: f32, radius: f32, color: Color) {
+        self.0.fill_circle(x, y, radius, color);
+    }
+
+    pub fn stroke_circle(&mut self, x: f32, y: f32, radius: f32, thickness: f32, color: Color) {
+        self.0.stroke_circle(x, y, radius, thickness, color);
+    }
+
+    pub fn draw_line(&mut self, start: [f32; 2], end: [f32; 2], thickness: f32, color: Color) {
+        self.0.draw_line(start, end, thickness, color);
+    }
+
+    pub fn draw_sprite(
+        &mut self,
+        texture: TextureHandle,
+        destination: [f32; 4],
+        tint: Color,
+    ) -> bool {
+        self.0.draw_sprite(texture, destination, tint)
+    }
+
+    pub fn draw_sprite_region(
+        &mut self,
+        texture: TextureHandle,
+        source: [u32; 4],
+        destination: [f32; 4],
+        tint: Color,
+    ) -> bool {
+        self.0
+            .draw_sprite_region(texture, source, destination, tint)
+    }
+}
+
+#[derive(Default)]
+struct PresentationState {
+    observed: Option<([u32; 2], u64, bool)>,
+    metrics: Option<WindowMetrics>,
+    generation: u64,
+    frame: u64,
+    presented: Option<PresentedFrame>,
+}
+
+impl PresentationState {
+    fn observe(&mut self, size: [u32; 2], scale: f64, drawable: bool) {
+        let observation = (size, scale.to_bits(), drawable);
+        if self.observed != Some(observation) {
+            self.observed = Some(observation);
+            self.metrics = drawable
+                .then(|| WindowMetrics::new(size, scale).ok())
+                .flatten();
+            self.generation = self
+                .generation
+                .checked_add(1)
+                .expect("window metrics generation exhausted");
+            self.presented = None;
+        }
+    }
+
+    fn did_present(&mut self, prepared: PreparedPresentation) {
+        if self.generation == prepared.generation
+            && self.metrics == Some(prepared.mapping.metrics())
+        {
+            self.frame = self
+                .frame
+                .checked_add(1)
+                .expect("presentation frame identity exhausted");
+            self.presented = Some(PresentedFrame {
+                identity: PresentationIdentity {
+                    metrics_generation: WindowMetricsGeneration(self.generation),
+                    frame_id: PresentationFrameId(self.frame),
+                },
+                mapping: prepared.mapping,
+            });
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct PreparedPresentation {
+    pub mapping: ViewportMapping,
+    pub viewport: NativeViewport,
+    pub background: Color,
+    generation: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct NativeViewport {
+    pub origin: [f32; 2],
+    pub size: [f32; 2],
+    pub scissor: PhysicalRect,
+}
+
+impl NativeViewport {
+    pub(crate) fn new(mapping: ViewportMapping) -> Option<Self> {
+        let content = mapping.content();
+        let min = content.min().0;
+        let max = content.max().0;
+        let origin = min.map(|v| v as f32);
+        let size = content.size().map(|v| v as f32);
+        let scissor = mapping.raster_coverage();
+        for i in 0..2 {
+            let start = f64::from(origin[i]);
+            let end = start + f64::from(size[i]);
+            let rounded_sum = f64::from(origin[i] + size[i]);
+            let limit = f64::from(mapping.metrics().physical_size()[i]);
+            // Validate both the mathematical sum of the narrowed parameters
+            // and the sum rounded by f32 arithmetic in the graphics backend.
+            if size[i] <= 0.0
+                || (start - min[i]).abs() > 1.0 / 64.0
+                || (end - max[i]).abs() > 1.0 / 64.0
+                || end > limit
+                || rounded_sum > limit
+                || (start - 0.5).ceil() != f64::from(scissor.origin[i])
+                || [end, rounded_sum].into_iter().any(|edge| {
+                    (edge - 0.5).ceil() != f64::from(scissor.origin[i] + scissor.size[i])
+                })
+            {
+                return None;
+            }
+        }
+        Some(Self {
+            origin,
+            size,
+            scissor,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

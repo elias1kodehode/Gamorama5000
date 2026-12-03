@@ -462,6 +462,16 @@ identity are separate values so a camera change can identify a new frame
 without a resize. Native integration and resource policies require their own
 review. [Viewport mapping](VIEWPORT_MAPPING.md)
 
+## 011C.1 native presentation
+
+Configured presentation uses one world camera and an independent logical
+overlay in a single surface pass. A validated continuous viewport and
+pixel-center scissor come from the same immutable mapping. The last successful
+mapping is published with separate metrics and frame identities. Layers retain
+shape/sprite order and reuse renderer-owned resources. The original entry
+points retain their original drawing semantics.
+[Native viewport presentation](NATIVE_VIEWPORT_PRESENTATION.md)
+
 ## Future proposals
 
 Procedural audio extensions and explicit backend replacement remain

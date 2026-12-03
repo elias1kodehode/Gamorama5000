@@ -2,7 +2,7 @@ mod geometry;
 mod sprites;
 
 use sprites::SpriteCommand;
-pub(crate) use sprites::{BatchKind, SpriteFrame};
+pub(crate) use sprites::{Batch, BatchKind, LayerProjection, SpriteFrame};
 
 use crate::{Camera2d, Transform2d};
 

@@ -15,7 +15,7 @@ pub(super) fn sprite_corners(
         Some([[left, top], [left, bottom], [right, top], [right, bottom]])
     } else {
         let projection = TransformedProjection {
-            viewport,
+            viewport: [f64::from(viewport.0), f64::from(viewport.1)],
             transform,
             scale: 1.0,
         };
@@ -26,6 +26,29 @@ pub(super) fn sprite_corners(
             projection.point([right, bottom])?,
         ])
     }
+}
+
+pub(super) fn layer_sprite_corners(
+    [[left, top], [right, bottom]]: [[f32; 2]; 2],
+    viewport: [f64; 2],
+    transform: Transform2d,
+) -> Option<[[f32; 2]; 4]> {
+    if transform == Transform2d::IDENTITY {
+        let [left, top] = project_viewport([f64::from(left), f64::from(top)], viewport)?;
+        let [right, bottom] = project_viewport([f64::from(right), f64::from(bottom)], viewport)?;
+        return Some([[left, top], [left, bottom], [right, top], [right, bottom]]);
+    }
+    let projection = TransformedProjection {
+        viewport,
+        transform,
+        scale: 1.0,
+    };
+    Some([
+        projection.point([left, top])?,
+        projection.point([left, bottom])?,
+        projection.point([right, top])?,
+        projection.point([right, bottom])?,
+    ])
 }
 
 const MAX_CIRCLE_SAGITTA: f64 = 0.25;
@@ -82,6 +105,22 @@ pub(super) fn append_transformed(
         }
         return;
     }
+    append_layer(
+        commands,
+        [f64::from(viewport.0), f64::from(viewport.1)],
+        transform,
+        output,
+        circle_directions,
+    );
+}
+
+pub(super) fn append_layer(
+    commands: &[DrawCommand],
+    viewport: [f64; 2],
+    transform: Transform2d,
+    output: &mut Vec<Vertex>,
+    circle_directions: &mut CircleDirections,
+) {
     let projection = TransformedProjection {
         viewport,
         transform,
@@ -305,7 +344,7 @@ impl Projection for DirectProjection {
 
 #[derive(Clone, Copy)]
 struct TransformedProjection {
-    viewport: (f32, f32),
+    viewport: [f64; 2],
     transform: Transform2d,
     scale: f64,
 }
@@ -318,21 +357,23 @@ impl Projection for TransformedProjection {
     }
 
     fn precise_point(self, point: [f64; 2]) -> Option<[f32; 2]> {
-        let [x, y] = self.transform.transform_point(point)?;
-        let (width, height) = self.viewport;
-        let projected = [
-            (x / f64::from(width) * 2.0 - 1.0) as f32,
-            (1.0 - y / f64::from(height) * 2.0) as f32,
-        ];
-        projected
-            .into_iter()
-            .all(f32::is_finite)
-            .then_some(projected)
+        project_viewport(self.transform.transform_point(point)?, self.viewport)
     }
 
     fn screen_radius(self, radius: f64) -> f64 {
         radius * self.scale
     }
+}
+
+fn project_viewport([x, y]: [f64; 2], [width, height]: [f64; 2]) -> Option<[f32; 2]> {
+    let projected = [
+        (x / width * 2.0 - 1.0) as f32,
+        (1.0 - y / height * 2.0) as f32,
+    ];
+    projected
+        .into_iter()
+        .all(f32::is_finite)
+        .then_some(projected)
 }
 
 fn circle_segment_count(radius: f64) -> usize {

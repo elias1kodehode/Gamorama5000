@@ -124,9 +124,17 @@ impl Camera2d {
         object: Transform2d,
         viewport: (f32, f32),
     ) -> Option<Transform2d> {
+        self.local_to_view(object, viewport_center(viewport)?)
+    }
+
+    pub(crate) fn local_to_view(
+        self,
+        object: Transform2d,
+        center: [f64; 2],
+    ) -> Option<Transform2d> {
         Transform2d::from_parts(
             multiply(self.inverse_rotation(), object.linear).map(|v| v * self.zoom),
-            self.world_to_screen(object.translation, viewport)?,
+            self.world_to_view(object.translation, center)?,
         )
     }
 

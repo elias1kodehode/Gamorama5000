@@ -12,9 +12,10 @@ use winit::window::{Window, WindowAttributes, WindowId};
 
 use crate::drawing::Draw2d;
 use crate::input::{InputState, Key, MouseButton};
+use crate::presentation::{PresentationConfig, PresentationFrame};
 #[cfg(feature = "profiling")]
 use crate::profiling::{ProfileControl, ProfileEvent, RenderSample, UpdateSample};
-use crate::rendering::{Renderer, drawable_size};
+use crate::rendering::{RenderFrame, Renderer, drawable_size};
 use crate::timing::UpdateTiming;
 use crate::{TextureError, TextureRegistry};
 
@@ -97,8 +98,9 @@ pub fn run(
 ) -> Result<(), ApplicationError> {
     run_with_state(
         config,
+        None,
         |_| Ok(()),
-        move |_, delta, input, drawing| update(delta, input, drawing),
+        move |_, delta, input, drawing| update(delta, input, drawing.legacy()),
     )
 }
 
@@ -111,19 +113,53 @@ pub fn run_with_textures<T>(
 ) -> Result<(), ApplicationError> {
     run_with_state(
         config,
+        None,
         |renderer| initialize(&mut renderer.texture_registry()?),
-        update,
+        {
+            let mut update = update;
+            move |state, delta, input, drawing| update(state, delta, input, drawing.legacy())
+        },
+    )
+}
+
+/// Runs a configured world view and a full-client logical overlay.
+pub fn run_presented(
+    config: WindowConfig,
+    presentation: PresentationConfig,
+    mut update: impl FnMut(Duration, &InputState, &mut PresentationFrame),
+) -> Result<(), ApplicationError> {
+    run_with_state(
+        config,
+        Some(presentation),
+        |_| Ok(()),
+        move |_, delta, input, drawing| update(delta, input, drawing.configured()),
+    )
+}
+
+/// Initializes texture-backed application state, then runs configured presentation.
+pub fn run_presented_with_textures<T>(
+    config: WindowConfig,
+    presentation: PresentationConfig,
+    initialize: impl FnOnce(&mut TextureRegistry<'_>) -> Result<T, TextureError>,
+    mut update: impl FnMut(&mut T, Duration, &InputState, &mut PresentationFrame),
+) -> Result<(), ApplicationError> {
+    run_with_state(
+        config,
+        Some(presentation),
+        |renderer| initialize(&mut renderer.texture_registry()?),
+        move |state, delta, input, drawing| update(state, delta, input, drawing.configured()),
     )
 }
 
 fn run_with_state<T>(
     config: WindowConfig,
+    presentation: Option<PresentationConfig>,
     initialize: impl FnOnce(&mut Renderer) -> Result<T, TextureError>,
-    update: impl FnMut(&mut T, Duration, &InputState, &mut Draw2d),
+    update: impl FnMut(&mut T, Duration, &InputState, RenderFrame<'_>),
 ) -> Result<(), ApplicationError> {
     #[cfg(not(feature = "profiling"))]
     {
-        run_application(config, initialize, update)
+        run_application(config, presentation, initialize, update)
     }
 
     #[cfg(feature = "profiling")]
@@ -131,6 +167,7 @@ fn run_with_state<T>(
         let mut update = update;
         run_application(
             config,
+            presentation,
             initialize,
             move |state, delta, input, drawing| {
                 update(state, delta, input, drawing);
@@ -151,8 +188,9 @@ pub fn run_profiled(
 ) -> Result<(), ApplicationError> {
     run_application(
         config,
+        None,
         |_| Ok(()),
-        move |_, delta, input, draw| update(delta, input, draw),
+        move |_, delta, input, draw| update(delta, input, draw.legacy()),
         Some(Box::new(observe)),
     )
 }
@@ -162,13 +200,32 @@ pub fn run_profiled(
 pub fn run_profiled_with_textures<T>(
     config: WindowConfig,
     initialize: impl FnOnce(&mut TextureRegistry<'_>) -> Result<T, TextureError>,
-    update: impl FnMut(&mut T, Duration, &InputState, &mut Draw2d) -> ProfileControl,
+    mut update: impl FnMut(&mut T, Duration, &InputState, &mut Draw2d) -> ProfileControl,
     observe: impl FnMut(ProfileEvent) + 'static,
 ) -> Result<(), ApplicationError> {
     run_application(
         config,
+        None,
         |renderer| initialize(&mut renderer.texture_registry()?),
-        update,
+        move |state, delta, input, draw| update(state, delta, input, draw.legacy()),
+        Some(Box::new(observe)),
+    )
+}
+
+/// Profiles configured presentation, including any geometry in both layers.
+#[cfg(feature = "profiling")]
+pub fn run_profiled_presented_with_textures<T>(
+    config: WindowConfig,
+    presentation: PresentationConfig,
+    initialize: impl FnOnce(&mut TextureRegistry<'_>) -> Result<T, TextureError>,
+    mut update: impl FnMut(&mut T, Duration, &InputState, &mut PresentationFrame) -> ProfileControl,
+    observe: impl FnMut(ProfileEvent) + 'static,
+) -> Result<(), ApplicationError> {
+    run_application(
+        config,
+        Some(presentation),
+        |renderer| initialize(&mut renderer.texture_registry()?),
+        move |state, delta, input, draw| update(state, delta, input, draw.configured()),
         Some(Box::new(observe)),
     )
 }
@@ -180,8 +237,9 @@ type UpdateControl = ProfileControl;
 
 fn run_application<T>(
     config: WindowConfig,
+    presentation: Option<PresentationConfig>,
     initialize: impl FnOnce(&mut Renderer) -> Result<T, TextureError>,
-    update: impl FnMut(&mut T, Duration, &InputState, &mut Draw2d) -> UpdateControl,
+    update: impl FnMut(&mut T, Duration, &InputState, RenderFrame<'_>) -> UpdateControl,
     #[cfg(feature = "profiling")] observe: Option<Box<dyn FnMut(ProfileEvent)>>,
 ) -> Result<(), ApplicationError> {
     let event_loop =
@@ -195,6 +253,7 @@ fn run_application<T>(
         update,
         input: InputState::default(),
         drawing: Draw2d::default(),
+        presentation: presentation.map(|config| Box::new(PresentationFrame::new(config))),
         timing: None,
         renderer: None,
         window: None,
@@ -221,6 +280,7 @@ struct Application<I, F, T> {
     update: F,
     input: InputState,
     drawing: Draw2d,
+    presentation: Option<Box<PresentationFrame>>,
     timing: Option<UpdateTiming>,
     renderer: Option<Renderer>,
     window: Option<Arc<Window>>,
@@ -266,7 +326,7 @@ impl ProfileObserver {
 impl<I, F, T> ApplicationHandler for Application<I, F, T>
 where
     I: FnOnce(&mut Renderer) -> Result<T, TextureError>,
-    F: FnMut(&mut T, Duration, &InputState, &mut Draw2d) -> UpdateControl,
+    F: FnMut(&mut T, Duration, &InputState, RenderFrame<'_>) -> UpdateControl,
 {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() || self.error.is_some() {
@@ -303,6 +363,14 @@ where
             }
         }
         self.drawing.texture_owner = renderer.texture_owner();
+        if let Some(frame) = &mut self.presentation {
+            let size = window.inner_size();
+            frame.observe(
+                [size.width, size.height],
+                window.scale_factor(),
+                window_drawable(&window, self.occluded, size),
+            );
+        }
 
         self.input.set_focused(window.has_focus());
         let ready_at = Instant::now();
@@ -354,6 +422,9 @@ where
                 }
                 let size = window.inner_size();
                 let drawable = window_drawable(window, self.occluded, size);
+                if let Some(frame) = &mut self.presentation {
+                    frame.observe([size.width, size.height], window.scale_factor(), drawable);
+                }
                 #[cfg(feature = "profiling")]
                 if let Some(profile) = &mut self.profile {
                     profile.check_window(size, window.scale_factor(), drawable);
@@ -369,8 +440,12 @@ where
                     .profile
                     .as_ref()
                     .map(|_| RenderSample::new(Instant::now()));
+                let drawing = match self.presentation.as_deref_mut() {
+                    Some(frame) => RenderFrame::Configured(frame),
+                    None => RenderFrame::Legacy(&mut self.drawing),
+                };
                 let result = renderer.render(
-                    &mut self.drawing,
+                    drawing,
                     #[cfg(feature = "profiling")]
                     sample.as_mut(),
                 );
@@ -391,6 +466,9 @@ where
                 self.occluded = occluded;
                 let size = window.inner_size();
                 let drawable = window_drawable(window, occluded, size);
+                if let Some(frame) = &mut self.presentation {
+                    frame.observe([size.width, size.height], window.scale_factor(), drawable);
+                }
                 #[cfg(feature = "profiling")]
                 if let Some(profile) = &mut self.profile {
                     profile.check_window(size, window.scale_factor(), drawable);
@@ -423,13 +501,27 @@ where
                 });
                 self.input.set_cursor_position(position);
             }
-            WindowEvent::CursorLeft { .. } | WindowEvent::Moved(_) => {
+            WindowEvent::CursorLeft { .. } => {
                 self.input.set_cursor_position(None);
+            }
+            WindowEvent::Moved(_) => {
+                self.input.set_cursor_position(None);
+                if let Some(frame) = &mut self.presentation {
+                    let size = window.inner_size();
+                    frame.observe(
+                        [size.width, size.height],
+                        window.scale_factor(),
+                        window_drawable(window, self.occluded, size),
+                    );
+                }
             }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 self.input.set_cursor_position(None);
                 let size = window.inner_size();
                 let drawable = window_drawable(window, self.occluded, size);
+                if let Some(frame) = &mut self.presentation {
+                    frame.observe([size.width, size.height], window.scale_factor(), drawable);
+                }
                 #[cfg(feature = "profiling")]
                 if let Some(profile) = &mut self.profile {
                     profile.check_window(size, window.scale_factor(), drawable);
@@ -463,14 +555,22 @@ where
             }
             let size = window.inner_size();
             let scale_factor = window.scale_factor();
-            let logical = size.to_logical::<f32>(scale_factor);
-            self.drawing.begin_frame((logical.width, logical.height));
+            let drawable = window_drawable(window, self.occluded, size);
+            let drawing = if let Some(frame) = self.presentation.as_deref_mut() {
+                frame.observe([size.width, size.height], scale_factor, drawable);
+                frame.begin_frame(renderer.texture_owner());
+                RenderFrame::Configured(frame)
+            } else {
+                let logical = size.to_logical::<f32>(scale_factor);
+                self.drawing.begin_frame((logical.width, logical.height));
+                RenderFrame::Legacy(&mut self.drawing)
+            };
             #[cfg(feature = "profiling")]
             let callback_started = self.profile.as_ref().map(|_| Instant::now());
             #[cfg(feature = "profiling")]
-            let control = (self.update)(state, delta, &self.input, &mut self.drawing);
+            let control = (self.update)(state, delta, &self.input, drawing);
             #[cfg(not(feature = "profiling"))]
-            (self.update)(state, delta, &self.input, &mut self.drawing);
+            (self.update)(state, delta, &self.input, drawing);
             #[cfg(feature = "profiling")]
             let callback_times = callback_started.map(|started| (started, Instant::now()));
             self.input.finish_update();
@@ -485,7 +585,6 @@ where
             if self.profile.is_none() {
                 renderer.report_presentation_rate(Instant::now());
             }
-            let drawable = window_drawable(window, self.occluded, size);
             #[cfg(feature = "profiling")]
             if let (Some(profile), Some((started, finished))) = (&mut self.profile, callback_times)
             {
@@ -493,7 +592,10 @@ where
                 (profile.observe)(ProfileEvent::Update(UpdateSample {
                     at: finished,
                     callback: finished.duration_since(started),
-                    commands: self.drawing.command_count(),
+                    commands: self.presentation.as_ref().map_or_else(
+                        || self.drawing.command_count(),
+                        |frame| frame.world.command_count() + frame.overlay.command_count(),
+                    ),
                     drawable,
                 }));
             }

@@ -1,7 +1,31 @@
 use std::ops::Range;
 
 use super::{Color, Draw2d, Vertex, geometry};
-use crate::{TextureHandle, Transform2d};
+use crate::{Camera2d, TextureHandle, Transform2d};
+
+#[derive(Clone, Copy)]
+pub(crate) enum LayerProjection {
+    Legacy((f32, f32)),
+    Configured {
+        extent: [f64; 2],
+        camera: Option<Camera2d>,
+    },
+}
+
+impl LayerProjection {
+    fn transform(self, space: super::DrawSpace) -> Option<Transform2d> {
+        match self {
+            Self::Legacy(viewport) => match space.camera {
+                Some(camera) => camera.local_to_screen(space.transform, viewport),
+                None => Some(space.transform),
+            },
+            Self::Configured { extent, camera } => match camera {
+                Some(camera) => camera.local_to_view(space.transform, extent.map(|v| v * 0.5)),
+                None => Some(space.transform),
+            },
+        }
+    }
+}
 
 impl Draw2d {
     /// Draws the full texture. Destination is [x, y, width, height] in the
@@ -60,22 +84,31 @@ impl Draw2d {
         if crate::transform::viewport_center(viewport).is_none() {
             return;
         }
+        self.append_layer(LayerProjection::Legacy(viewport), primitives, frame);
+    }
+
+    // Start a new batch scope so compatible textures cannot merge across
+    // the boundary where the renderer changes viewport and scissor.
+    pub(crate) fn append_layer(
+        &mut self,
+        projection: LayerProjection,
+        primitives: &mut Vec<Vertex>,
+        frame: &mut SpriteFrame,
+    ) {
+        let first_batch = frame.batches.len();
         let total = self.command_count();
         let mut sprites = self.sprites.iter().peekable();
         let mut spaces = self.spaces.iter().peekable();
-        let mut transform = Some(Transform2d::IDENTITY);
+        let mut transform = projection.transform(super::DrawSpace::default());
         let mut command = 0;
         let mut primitive = 0;
         while command < total {
             if let Some(span) = spaces.next_if(|span| span.start == command) {
-                transform = match span.space.camera {
-                    Some(camera) => camera.local_to_screen(span.space.transform, viewport),
-                    None => Some(span.space.transform),
-                };
+                transform = projection.transform(span.space);
             }
             if let Some(sprite) = sprites.next_if(|sprite| sprite.at == command) {
                 if let Some(transform) = transform {
-                    frame.append_sprite(sprite, viewport, transform);
+                    frame.append_sprite(sprite, projection, transform, first_batch);
                 }
                 command += 1;
             } else {
@@ -86,15 +119,26 @@ impl Draw2d {
                 let next = primitive + (end - command);
                 if let Some(transform) = transform {
                     let start = primitives.len();
-                    geometry::append_transformed(
-                        &self.commands[primitive..next],
-                        viewport,
-                        transform,
-                        primitives,
-                        &mut self.circle_directions,
-                    );
+                    let commands = &self.commands[primitive..next];
+                    match projection {
+                        LayerProjection::Legacy(viewport) => geometry::append_transformed(
+                            commands,
+                            viewport,
+                            transform,
+                            primitives,
+                            &mut self.circle_directions,
+                        ),
+                        LayerProjection::Configured { extent, .. } => geometry::append_layer(
+                            commands,
+                            extent,
+                            transform,
+                            primitives,
+                            &mut self.circle_directions,
+                        ),
+                    }
                     append_batch(
                         &mut frame.batches,
+                        first_batch,
                         BatchKind::Primitive,
                         start..primitives.len(),
                     );
@@ -142,10 +186,19 @@ impl SpriteFrame {
     fn append_sprite(
         &mut self,
         sprite: &SpriteCommand,
-        viewport: (f32, f32),
+        projection: LayerProjection,
         transform: Transform2d,
+        first_batch: usize,
     ) {
-        let Some(positions) = geometry::sprite_corners(sprite.corners, viewport, transform) else {
+        let positions = match projection {
+            LayerProjection::Legacy(viewport) => {
+                geometry::sprite_corners(sprite.corners, viewport, transform)
+            }
+            LayerProjection::Configured { extent, .. } => {
+                geometry::layer_sprite_corners(sprite.corners, extent, transform)
+            }
+        };
+        let Some(positions) = positions else {
             return;
         };
         let [[left, top], [right, bottom]] = sprite.uv;
@@ -159,17 +212,23 @@ impl SpriteFrame {
             }));
         append_batch(
             &mut self.batches,
+            first_batch,
             BatchKind::Sprite(sprite.texture),
             start..self.vertices.len(),
         );
     }
 }
 
-fn append_batch(batches: &mut Vec<Batch>, kind: BatchKind, vertices: Range<usize>) {
+fn append_batch(
+    batches: &mut Vec<Batch>,
+    first_batch: usize,
+    kind: BatchKind,
+    vertices: Range<usize>,
+) {
     if vertices.is_empty() {
         return;
     }
-    if let Some(previous) = batches.last_mut()
+    if let Some(previous) = batches[first_batch..].last_mut()
         && previous.kind == kind
     {
         previous.vertices.end = vertices.end;

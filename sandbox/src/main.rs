@@ -18,6 +18,7 @@ mod physics_lab;
 mod physics_scene_demo;
 mod scene_demo;
 mod sprites;
+mod viewport_demo;
 mod world;
 
 const DEMO_KEYS: [Key; 5] = [Key::W, Key::A, Key::S, Key::D, Key::Space];
@@ -35,6 +36,7 @@ fn main() -> ExitCode {
         Some(
             "--primitives"
             | "--sprites"
+            | "--viewport-demo"
             | "--ecs"
             | "--scene"
             | "--physics"
@@ -51,6 +53,9 @@ fn main() -> ExitCode {
                 "Run the world camera demo, --sprites for textured drawing, --primitives for the original scene, --ecs for particles, --scene [--scene-file PATH] for the authored arena, --physics for rigid bodies, or --physics-scene [--scene-file PATH] [--save-file PATH] for authored rigid bodies. --physics-interaction adds event and mouse query overlays to the authored scene."
             );
             println!("--physics-lab opens the interactive 2D physics laboratory.");
+            println!(
+                "--viewport-demo opens the direct world and overlay presentation demonstration."
+            );
             #[cfg(feature = "asset-png")]
             println!(
                 "--assets [--asset-root DIR] [--scene-texture KEY] opens the PNG atlas demonstration."
@@ -105,6 +110,18 @@ fn main() -> ExitCode {
             );
         }
         Some("--sprites") => return exit_with(sprites::run(config)),
+        Some("--viewport-demo") => {
+            let sequence = arguments.next();
+            if sequence
+                .as_deref()
+                .is_some_and(|arg| arg != "--validation-sequence")
+                || arguments.next().is_some()
+            {
+                eprintln!("Usage: --viewport-demo [--validation-sequence]");
+                return ExitCode::FAILURE;
+            }
+            return exit_with(viewport_demo::run(config, sequence.is_some()));
+        }
         None => return exit_with(world::run(config)),
         _ => {}
     }

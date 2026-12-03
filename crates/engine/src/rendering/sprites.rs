@@ -13,7 +13,6 @@ const ATTRIBUTES: [wgpu::VertexAttribute; 3] =
 
 pub(super) struct SpriteRenderer {
     pub store: TextureStore,
-    pub frame: SpriteFrame,
     pub pipeline: wgpu::RenderPipeline,
     pub buffer: Option<wgpu::Buffer>,
     bytes: Vec<[[u8; 4]; 8]>,
@@ -26,7 +25,6 @@ impl SpriteRenderer {
         Ok(Self {
             store,
             pipeline,
-            frame: SpriteFrame::default(),
             buffer: None,
             bytes: Vec::new(),
         })
@@ -36,9 +34,10 @@ impl SpriteRenderer {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        frame: &SpriteFrame,
         #[cfg(feature = "profiling")] mut profile: Option<&mut RenderSample>,
     ) -> Result<(), String> {
-        let count = u32::try_from(self.frame.vertices.len())
+        let count = u32::try_from(frame.vertices.len())
             .map_err(|_| "The 2D frame has too many sprite vertices".to_owned())?;
         if count == 0 {
             return Ok(());
@@ -66,7 +65,7 @@ impl SpriteRenderer {
         measure_stage!(profile, serialization, {
             self.bytes.clear();
             self.bytes.extend(
-                self.frame
+                frame
                     .vertices
                     .iter()
                     .map(|v| pack(v.position, v.uv, v.color)),

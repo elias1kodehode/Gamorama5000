@@ -8,6 +8,7 @@ mod drawing;
 pub mod ecs;
 mod input;
 pub mod physics;
+pub mod presentation;
 #[cfg(feature = "profiling")]
 pub mod profiling;
 mod rendering;
@@ -17,7 +18,10 @@ mod timing;
 mod transform;
 pub mod viewport;
 
-pub use application::{ApplicationError, WindowConfig, run, run_with_textures};
+pub use application::{
+    ApplicationError, WindowConfig, run, run_presented, run_presented_with_textures,
+    run_with_textures,
+};
 pub use drawing::{Color, Draw2d};
 pub use input::{InputState, Key, MouseButton};
 pub use texture::{TextureError, TextureFilter, TextureHandle, TextureRegistry};

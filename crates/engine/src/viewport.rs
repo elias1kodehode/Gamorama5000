@@ -255,13 +255,24 @@ impl ViewportMapping {
             return Err(ViewportError::Unrepresentable);
         }
         let (min, max) = if matches!(visibility, Visibility2d::Fit { .. }) {
-            let scale = (size[0] / reference_extent[0]).min(size[1] / reference_extent[1]);
+            let scales = std::array::from_fn::<_, 2, _>(|i| size[i] / reference_extent[i]);
+            let limiting = usize::from(scales[1] < scales[0]);
+            let scale = scales[limiting];
             if !scale.is_finite() || scale <= 0.0 {
                 return Err(ViewportError::Unrepresentable);
             }
-            let margin = std::array::from_fn::<_, 2, _>(|i| {
-                (size[i] - (reference_extent[i] * scale).min(size[i])) * 0.5
-            });
+            // Fill the limiting axis exactly. Compute the other extent as
+            // a product followed by a division to preserve exact half-pixel
+            // edges when the client and reference produce a rational fit.
+            let other = 1 - limiting;
+            let numerator = size[limiting] * reference_extent[other];
+            let fitted = if numerator.is_finite() {
+                numerator / reference_extent[limiting]
+            } else {
+                scale * reference_extent[other]
+            };
+            let mut margin = [0.0; 2];
+            margin[other] = (size[other] - fitted.min(size[other])) * 0.5;
             (
                 std::array::from_fn(|i| panel_min[i] + margin[i]),
                 std::array::from_fn(|i| panel_max[i] - margin[i]),

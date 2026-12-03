@@ -1,3 +1,4 @@
+use gamorama5000_engine::presentation::DrawLayer2d;
 use gamorama5000_engine::{
     Camera2d, Color, Draw2d, TextureError, TextureFilter, TextureHandle, TextureRegistry,
     Transform2d,
@@ -139,6 +140,12 @@ impl SpriteScene {
             draw.reset_transform();
             draw.clear_camera();
             draw.draw_sprite(self.sheet, [24.0, 24.0, 36.0, 15.0], Color::WHITE);
+        }
+    }
+
+    pub(crate) fn submit_presented(&self, mut world: DrawLayer2d<'_>) {
+        for &[x, y] in &self.positions {
+            world.draw_sprite(self.sheet, [x, y, 12.0, 12.0], Color::WHITE);
         }
     }
 }

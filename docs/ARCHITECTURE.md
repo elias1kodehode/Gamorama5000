@@ -26,9 +26,10 @@ has no dependencies and no runtime callers in the workspace.
 The pure `viewport` module provides immutable view projection and picking for
 legacy logical, fixed-aspect fit and fixed-height views. Applications supply
 physical client metrics and a camera value. The module provides continuous
-content bounds and pixel-center coverage. Native rendering and input retain
-their current integration until the separate native viewport assignment.
-[Viewport mapping](VIEWPORT_MAPPING.md)
+content bounds and pixel-center coverage. The opt-in presentation entry points
+use the mapping for a native world viewport and full-client logical overlay.
+Input state continues using its existing logical client coordinates.
+[Viewport mapping](VIEWPORT_MAPPING.md) · [Native presentation](NATIVE_VIEWPORT_PRESENTATION.md)
 
 Applications supply a `WindowConfig` with a title and a requested width and
 height in logical pixels. These dimensions describe the client area, excluding

@@ -9,11 +9,13 @@ use std::process::{Command, ExitCode};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gamorama5000_engine::WindowConfig;
+use gamorama5000_engine::presentation::PresentationConfig;
 use gamorama5000_engine::profiling::{
     CpuProfiler, ENGINE_VERSION, ProfileControl, ProfileEvent, run_profiled,
-    run_profiled_with_textures,
+    run_profiled_presented_with_textures, run_profiled_with_textures,
 };
+use gamorama5000_engine::viewport::Visibility2d;
+use gamorama5000_engine::{Camera2d, WindowConfig};
 
 use crate::config::{Config, HELP, Mode};
 use crate::report::Report;
@@ -100,6 +102,9 @@ fn build_report(config: &Config, scene: Option<&Scene>) -> Report {
             .map_or_else(|_| "unavailable".into(), |value| value.to_string()),
     );
     report.metadata("mode", config.mode.as_str());
+    if config.presented {
+        report.metadata("presentation_path", "configured fit, world only");
+    }
     if let Some(sprites) = config.sprites {
         report.metadata("workload", "sprites");
         report.metadata(
@@ -250,19 +255,25 @@ fn run_window(config: &Config, scene: Option<&Scene>, report: &mut Report) -> Re
         width: WIDTH,
         height: HEIGHT,
     };
-    let mut update = |draw: &mut gamorama5000_engine::Draw2d, sprites: Option<&SpriteScene>| {
-        let Some(start) = started.get() else {
-            return ProfileControl::Exit;
-        };
+    let mut admit = || {
+        let start = started.get()?;
         let elapsed = start.elapsed();
         if elapsed >= config.warmup + config.duration {
             stopped.set(true);
-            return ProfileControl::Exit;
+            return None;
         }
         if !measuring && elapsed >= config.warmup {
             measuring = true;
             step = 0;
         }
+        let current = step;
+        step += 1;
+        Some(current)
+    };
+    let mut update = |draw: &mut gamorama5000_engine::Draw2d, sprites: Option<&SpriteScene>| {
+        let Some(step) = admit() else {
+            return ProfileControl::Exit;
+        };
         if let Some(sprites) = sprites {
             sprites.submit(draw);
         } else {
@@ -270,7 +281,6 @@ fn run_window(config: &Config, scene: Option<&Scene>, report: &mut Report) -> Re
                 .expect("ordinary window uses primitive geometry")
                 .submit(draw, step);
         }
-        step += 1;
         ProfileControl::Continue
     };
     let observe = move |event| {
@@ -279,7 +289,33 @@ fn run_window(config: &Config, scene: Option<&Scene>, report: &mut Report) -> Re
         }
         observer_capture.borrow_mut().record(event);
     };
-    let result = if let Some(case) = config.sprites {
+    let result = if config.presented {
+        let extent = [f64::from(WIDTH), f64::from(HEIGHT)];
+        run_profiled_presented_with_textures(
+            window,
+            PresentationConfig {
+                visibility: Visibility2d::Fit { reference: extent },
+                camera: Camera2d::new(extent.map(|v| v * 0.5), 0.0, 1.0).unwrap(),
+                ..Default::default()
+            },
+            |registry| {
+                SpriteScene::create(
+                    registry,
+                    crate::sprites::SpriteCase::Shared,
+                    config.count,
+                    config.seed,
+                )
+            },
+            |sprites, _, _, frame| {
+                if admit().is_none() {
+                    return ProfileControl::Exit;
+                }
+                sprites.submit_presented(frame.world());
+                ProfileControl::Continue
+            },
+            observe,
+        )
+    } else if let Some(case) = config.sprites {
         run_profiled_with_textures(
             window,
             |registry| SpriteScene::create(registry, case, config.count, config.seed),

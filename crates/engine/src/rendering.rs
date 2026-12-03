@@ -6,7 +6,9 @@ use winit::dpi::PhysicalSize;
 use winit::event_loop::OwnedDisplayHandle;
 use winit::window::Window;
 
-use crate::drawing::{BatchKind, Draw2d, Vertex};
+use crate::Color;
+use crate::drawing::{Batch, BatchKind, Draw2d, LayerProjection, SpriteFrame, Vertex};
+use crate::presentation::{NativeViewport, PresentationFrame};
 #[cfg(feature = "profiling")]
 use crate::profiling::{RenderSample, WindowSample};
 use crate::{TextureError, TextureRegistry};
@@ -35,6 +37,43 @@ macro_rules! measure_stage {
 
 mod sprites;
 
+pub(crate) enum RenderFrame<'a> {
+    Legacy(&'a mut Draw2d),
+    Configured(&'a mut PresentationFrame),
+}
+
+impl<'a> RenderFrame<'a> {
+    pub(crate) fn legacy(self) -> &'a mut Draw2d {
+        match self {
+            Self::Legacy(drawing) => drawing,
+            Self::Configured(_) => unreachable!("legacy update has a configured frame"),
+        }
+    }
+
+    pub(crate) fn configured(self) -> &'a mut PresentationFrame {
+        match self {
+            Self::Configured(drawing) => drawing,
+            Self::Legacy(_) => unreachable!("configured update has a legacy frame"),
+        }
+    }
+
+    fn observe(&mut self, size: PhysicalSize<u32>, scale: f64) {
+        if let Self::Configured(frame) = self {
+            frame.observe(
+                [size.width, size.height],
+                scale,
+                drawable_size(size).is_some(),
+            );
+        }
+    }
+}
+
+struct Encoding {
+    background: Color,
+    batched: bool,
+    world: Option<(NativeViewport, usize)>,
+}
+
 #[cfg(feature = "profiling")]
 fn measure<T>(duration: Option<&mut Duration>, operation: impl FnOnce() -> T) -> T {
     if let Some(duration) = duration {
@@ -58,6 +97,7 @@ pub(crate) struct Renderer {
     pipeline_format: wgpu::TextureFormat,
     configured_size: Option<PhysicalSize<u32>>,
     vertices: Vec<Vertex>,
+    sprite_frame: SpriteFrame,
     upload_bytes: VertexBytes,
     vertex_buffer: Option<wgpu::Buffer>,
     sprites: Option<sprites::SpriteRenderer>,
@@ -119,6 +159,7 @@ impl Renderer {
             pipeline_format,
             configured_size: None,
             vertices: Vec::new(),
+            sprite_frame: SpriteFrame::default(),
             upload_bytes: VertexBytes::default(),
             vertex_buffer: None,
             sprites: None,
@@ -202,13 +243,20 @@ impl Renderer {
 
     pub(crate) fn render(
         &mut self,
-        drawing: &mut Draw2d,
+        mut source: RenderFrame<'_>,
         #[cfg(feature = "profiling")] mut profile: Option<&mut RenderSample>,
     ) -> Result<(), String> {
         #[cfg(feature = "profiling")]
         if let Some(sample) = profile.as_deref_mut() {
-            sample.commands = drawing.command_count();
-            sample.sprite_commands = drawing.sprite_count();
+            let (commands, sprites) = match &source {
+                RenderFrame::Legacy(drawing) => (drawing.command_count(), drawing.sprite_count()),
+                RenderFrame::Configured(frame) => (
+                    frame.world.command_count() + frame.overlay.command_count(),
+                    frame.world.sprite_count() + frame.overlay.sprite_count(),
+                ),
+            };
+            sample.commands = commands;
+            sample.sprite_commands = sprites;
             sample.texture_uploads_total = self
                 .sprites
                 .as_ref()
@@ -216,7 +264,9 @@ impl Renderer {
             sample.buffer_capacity = self.vertex_capacity();
         }
         self.check_error()?;
-        let Some(mut size) = drawable_size(self.window.inner_size()) else {
+        let observed_size = self.window.inner_size();
+        source.observe(observed_size, self.window.scale_factor());
+        let Some(mut size) = drawable_size(observed_size) else {
             return Ok(());
         };
         if self.configured_size != Some(size) {
@@ -233,7 +283,9 @@ impl Renderer {
                 self.recreate_surface()?;
             }
             // The native size may have changed before the resize event arrives.
-            let Some(latest_size) = drawable_size(self.window.inner_size()) else {
+            let latest_size = self.window.inner_size();
+            source.observe(latest_size, self.window.scale_factor());
+            let Some(latest_size) = drawable_size(latest_size) else {
                 return Ok(());
             };
             size = latest_size;
@@ -245,26 +297,20 @@ impl Renderer {
         }
 
         check_acquisition(&frame, surface_was_lost)?;
-        let logical = size.to_logical::<f32>(self.window.scale_factor());
-        let viewport = (logical.width, logical.height);
+        let suboptimal = matches!(frame, CurrentSurfaceTexture::Suboptimal(_));
         match frame {
-            CurrentSurfaceTexture::Success(texture) => self.present_frame(
-                texture,
-                drawing,
-                viewport,
-                #[cfg(feature = "profiling")]
-                profile,
-            ),
-            CurrentSurfaceTexture::Suboptimal(texture) => {
+            CurrentSurfaceTexture::Success(texture)
+            | CurrentSurfaceTexture::Suboptimal(texture) => {
+                if suboptimal {
+                    self.configured_size = None;
+                }
                 self.present_frame(
                     texture,
-                    drawing,
-                    viewport,
+                    source,
+                    size,
                     #[cfg(feature = "profiling")]
                     profile,
-                )?;
-                self.configured_size = None;
-                Ok(())
+                )
             }
             CurrentSurfaceTexture::Outdated => {
                 self.configured_size = None;
@@ -396,40 +442,95 @@ impl Renderer {
     fn present_frame(
         &mut self,
         frame: wgpu::SurfaceTexture,
-        drawing: &mut Draw2d,
-        viewport: (f32, f32),
+        source: RenderFrame<'_>,
+        size: PhysicalSize<u32>,
         #[cfg(feature = "profiling")] mut profile: Option<&mut RenderSample>,
     ) -> Result<(), String> {
-        let mixed = drawing.has_sprites();
-        if mixed {
-            let sprites = self
-                .sprites
-                .as_mut()
-                .ok_or("Sprite frame has no texture registry")?;
-            measure_stage!(
-                profile,
-                geometry,
-                drawing.generate_mixed(viewport, &mut self.vertices, &mut sprites.frame)
-            );
-        } else {
-            measure_stage!(
-                profile,
-                geometry,
-                drawing.generate_vertices(viewport, &mut self.vertices)
-            );
-        }
+        let (encoding, publication) = match source {
+            RenderFrame::Legacy(drawing) => {
+                let logical = size.to_logical::<f32>(self.window.scale_factor());
+                let viewport = (logical.width, logical.height);
+                let batched = drawing.has_sprites();
+                measure_stage!(profile, geometry, {
+                    if batched {
+                        drawing.generate_mixed(
+                            viewport,
+                            &mut self.vertices,
+                            &mut self.sprite_frame,
+                        );
+                    } else {
+                        drawing.generate_vertices(viewport, &mut self.vertices);
+                    }
+                });
+                (
+                    Encoding {
+                        background: drawing.clear_color(),
+                        batched,
+                        world: None,
+                    },
+                    None,
+                )
+            }
+            RenderFrame::Configured(drawing) => {
+                let observed = self.window.inner_size();
+                let scale = self.window.scale_factor();
+                let drawable =
+                    drawable_size(observed).is_some() && self.window.is_minimized() != Some(true);
+                drawing.observe([observed.width, observed.height], scale, drawable);
+                if [observed.width, observed.height]
+                    != [frame.texture.width(), frame.texture.height()]
+                {
+                    return Ok(());
+                }
+                let Some(prepared) = drawing.prepare() else {
+                    return Ok(());
+                };
+                let at_overlay = measure_stage!(profile, geometry, {
+                    self.vertices.clear();
+                    self.sprite_frame.vertices.clear();
+                    self.sprite_frame.batches.clear();
+                    drawing.world.append_layer(
+                        LayerProjection::Configured {
+                            extent: prepared.mapping.reference_extent(),
+                            camera: Some(prepared.mapping.camera()),
+                        },
+                        &mut self.vertices,
+                        &mut self.sprite_frame,
+                    );
+                    let at_overlay = self.sprite_frame.batches.len();
+                    drawing.overlay.append_layer(
+                        LayerProjection::Configured {
+                            extent: prepared.mapping.metrics().logical_size(),
+                            camera: None,
+                        },
+                        &mut self.vertices,
+                        &mut self.sprite_frame,
+                    );
+                    at_overlay
+                });
+                (
+                    Encoding {
+                        background: prepared.background,
+                        batched: true,
+                        world: Some((prepared.viewport, at_overlay)),
+                    },
+                    Some((drawing, prepared)),
+                )
+            }
+        };
         let vertex_count = self.upload_vertices(
             #[cfg(feature = "profiling")]
             profile.as_deref_mut(),
         )?;
-        if mixed {
+        if encoding.batched && !self.sprite_frame.vertices.is_empty() {
             let sprites = self
                 .sprites
                 .as_mut()
-                .expect("mixed geometry has sprite resources");
+                .ok_or("Sprite frame has no texture registry")?;
             sprites.upload(
                 &self.device,
                 &self.queue,
+                &self.sprite_frame,
                 #[cfg(feature = "profiling")]
                 profile.as_deref_mut(),
             )?;
@@ -438,19 +539,14 @@ impl Renderer {
         let commands = measure_stage!(
             profile,
             encoding,
-            self.encode_frame(&frame, drawing, vertex_count, mixed)
+            self.encode_frame(&frame, vertex_count, &encoding)
         )?;
         #[cfg(feature = "profiling")]
         if let Some(sample) = profile.as_deref_mut() {
             sample.buffer_capacity = self.vertex_capacity();
             sample.draw_calls = u32::from(vertex_count != 0);
-            if mixed {
-                let batches = &self
-                    .sprites
-                    .as_ref()
-                    .expect("mixed geometry has batches")
-                    .frame
-                    .batches;
+            if encoding.batched {
+                let batches = &self.sprite_frame.batches;
                 sample.draw_calls = batches.len() as u32;
                 sample.texture_binds = batches
                     .iter()
@@ -463,6 +559,9 @@ impl Renderer {
         self.window.pre_present_notify();
         measure_stage!(profile, present, self.queue.present(frame));
         self.check_error()?;
+        if let Some((drawing, prepared)) = publication {
+            drawing.did_present(prepared);
+        }
         #[cfg(feature = "profiling")]
         if let Some(sample) = profile {
             sample.presented = true;
@@ -474,11 +573,10 @@ impl Renderer {
     fn encode_frame(
         &self,
         frame: &wgpu::SurfaceTexture,
-        drawing: &Draw2d,
         vertex_count: u32,
-        mixed: bool,
+        encoding: &Encoding,
     ) -> Result<wgpu::CommandBuffer, String> {
-        let [r, g, b, a] = drawing.clear_color().components().map(f64::from);
+        let [r, g, b, a] = encoding.background.components().map(f64::from);
         // Source-over blends into a premultiplied target.
         let clear = wgpu::Color {
             r: r * a,
@@ -506,8 +604,24 @@ impl Renderer {
                 })],
                 ..Default::default()
             });
-            if mixed {
-                self.encode_batches(&mut pass)?;
+            if let Some((world, at_overlay)) = encoding.world {
+                let (before, after) = self.sprite_frame.batches.split_at(at_overlay);
+                let [x, y] = world.origin;
+                let [width, height] = world.size;
+                pass.set_viewport(x, y, width, height, 0.0, 1.0);
+                let [x, y] = world.scissor.origin;
+                let [width, height] = world.scissor.size;
+                pass.set_scissor_rect(x, y, width, height);
+                self.encode_batches(&mut pass, before)?;
+                if !after.is_empty() {
+                    let width = frame.texture.width();
+                    let height = frame.texture.height();
+                    pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
+                    pass.set_scissor_rect(0, 0, width, height);
+                    self.encode_batches(&mut pass, after)?;
+                }
+            } else if encoding.batched {
+                self.encode_batches(&mut pass, &self.sprite_frame.batches)?;
             } else if vertex_count != 0 {
                 let buffer = self
                     .vertex_buffer
@@ -522,12 +636,12 @@ impl Renderer {
         Ok(encoder.finish())
     }
 
-    fn encode_batches(&self, pass: &mut wgpu::RenderPass<'_>) -> Result<(), String> {
-        let sprites = self
-            .sprites
-            .as_ref()
-            .expect("mixed geometry has a sprite pipeline");
-        for batch in &sprites.frame.batches {
+    fn encode_batches(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        batches: &[Batch],
+    ) -> Result<(), String> {
+        for batch in batches {
             match batch.kind {
                 BatchKind::Primitive => {
                     let buffer = self
@@ -538,6 +652,7 @@ impl Renderer {
                     pass.set_vertex_buffer(0, buffer.slice(..));
                 }
                 BatchKind::Sprite(texture) => {
+                    let sprites = self.sprites.as_ref().expect("sprite batch has a pipeline");
                     let buffer = sprites.buffer.as_ref().expect("sprite batch has a buffer");
                     let binding = sprites
                         .store
