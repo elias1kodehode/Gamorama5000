@@ -1,0 +1,11 @@
+[package]
+name = "gamorama5000-font-validation"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+resolver = "3"
+
+[dependencies]
+swash = { version = "=0.2.10", default-features = false, features = ["std", "render"] }
