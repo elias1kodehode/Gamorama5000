@@ -14,6 +14,8 @@ mod audio_demo;
 mod audio_spatial;
 mod ecs_demo;
 #[cfg(feature = "text")]
+mod interpolation_demo;
+#[cfg(feature = "text")]
 mod offscreen_demo;
 mod physics_demo;
 mod physics_lab;
@@ -44,6 +46,7 @@ fn main() -> ExitCode {
             | "--sprites"
             | "--viewport-demo"
             | "--offscreen-demo"
+            | "--interpolation-demo"
             | "--text-demo"
             | "--ui-demo"
             | "--ecs"
@@ -62,6 +65,9 @@ fn main() -> ExitCode {
                 "Run the world camera demo, --sprites for textured drawing, --primitives for the original scene, --ecs for particles, --scene [--scene-file PATH] for the authored arena, --physics for rigid bodies, or --physics-scene [--scene-file PATH] [--save-file PATH] for authored rigid bodies. --physics-interaction adds event and mouse query overlays to the authored scene."
             );
             println!("--text-demo, --ui-demo and --offscreen-demo use the optional text feature.");
+            println!(
+                "--interpolation-demo compares latest and fixed-step interpolated physics poses (text feature)."
+            );
             println!("--physics-lab opens the interactive 2D physics laboratory.");
             println!(
                 "--viewport-demo opens the direct world and overlay presentation demonstration."
@@ -161,6 +167,26 @@ fn main() -> ExitCode {
         #[cfg(not(feature = "text"))]
         Some("--offscreen-demo") => {
             eprintln!("The offscreen demonstration requires the text feature.");
+            return ExitCode::FAILURE;
+        }
+        #[cfg(feature = "text")]
+        Some("--interpolation-demo") => {
+            let option = arguments.next();
+            if arguments.next().is_some()
+                || option.as_deref().is_some_and(|arg| arg != "--validate")
+            {
+                eprintln!("Usage: --interpolation-demo [--validate]");
+                return ExitCode::FAILURE;
+            }
+            if option.is_some() && !cfg!(feature = "profiling") {
+                eprintln!("Interpolation validation requires the profiling feature.");
+                return ExitCode::FAILURE;
+            }
+            return exit_with(interpolation_demo::run(config, option.is_some()));
+        }
+        #[cfg(not(feature = "text"))]
+        Some("--interpolation-demo") => {
+            eprintln!("The interpolation demonstration requires the text feature.");
             return ExitCode::FAILURE;
         }
         Some("--viewport-demo") => {

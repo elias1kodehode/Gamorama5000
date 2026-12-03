@@ -528,14 +528,22 @@ fit publish the actual displayed destination for picking. The 128 MiB raw
 payload cap includes a candidate or one retired attachment, charged through
 observed queue completion. [Native offscreen contract](OFFSCREEN_WORLD_RENDERING.md)
 
+## 011F presentation-only fixed-step interpolation
+
+The approved runtime adapter captures pose pairs after each committed tick
+and aligns bounded optional storage with the existing binding registry.
+Latest committed poses remain the default. The opt-in redraw callback
+rebuilds commands from read-only application state while updates retain
+ownership of physics, input, UI resolution and event delivery. Interpolation
+uses admitted scheduler time and holds phase between admissions so rendering
+cannot double-count elapsed time or sample an uncommitted pose.
+[Implemented contract](RENDER_INTERPOLATION.md)
+
 ## Future proposals
 
 Procedural audio extensions and explicit backend replacement remain
 proposals. The current audio asset interface already accepts
 application-generated PCM. [Audio design proposal](AUDIO_ARCHITECTURE.md)
-
-Render interpolation requires a separate decision. Render resolution and UI
-scaling are future controls independent of the implemented viewport policies.
 
 Future library selections, simulation timing policies, engine subsystem
 designs, and editor integration remain open. [Provisional roadmap](ROADMAP.md)

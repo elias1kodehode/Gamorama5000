@@ -149,11 +149,15 @@ fn resolved_references_keep_the_original_entities_and_only_one_physical_binding(
 
 #[test]
 fn invalid_late_body_leaves_live_state_and_authored_settings_unchanged() {
+    use crate::physics::runtime::{PoseHistoryStatus, PoseSampling2d};
+
     let initial = ball([0.0, 3.0]);
     let (doc, codecs) = typed_scene([floor(), initial]);
     let mut live = instantiate_physics(&doc, &codecs, PhysicsSceneConfig::default()).unwrap();
     let id = SceneEntityId::new(2).unwrap();
     let handle = live.body_for(id).unwrap();
+    let entity = live.resolve(id).unwrap();
+    live.runtime_mut().set_pose_history_enabled(true).unwrap();
     assert_eq!(
         live.runtime_mut()
             .update(Duration::from_millis(50), false, |_| Ok(()))
@@ -163,6 +167,11 @@ fn invalid_late_body_leaves_live_state_and_authored_settings_unchanged() {
         3
     );
     let before = live.runtime().physics().body(handle).unwrap();
+    let history = live.runtime().pose_history_stats();
+    let shown = live
+        .runtime()
+        .presentation_sampler(PoseSampling2d::Interpolated)
+        .pose(entity);
     let mut invalid = initial;
     invalid.collider.as_mut().unwrap().shape = Shape2d::Circle { radius: f64::NAN };
     let (bad, _) = typed_scene([floor(), initial, initial, invalid]);
@@ -175,6 +184,31 @@ fn invalid_late_body_leaves_live_state_and_authored_settings_unchanged() {
     assert_eq!(live.runtime().physics().completed_ticks(), 3);
     assert_eq!(doc.entities()[1].components[0].payload, initial);
     assert_ne!(before.pose, initial.body.pose);
+    assert_eq!(live.runtime().pose_history_stats(), history);
+    assert_eq!(
+        live.runtime()
+            .presentation_sampler(PoseSampling2d::Interpolated)
+            .pose(entity),
+        shown
+    );
+
+    let mut config = PhysicsSceneConfig::default();
+    config.step.frequency_hz = 30;
+    let mut replacement = instantiate_physics(&doc, &codecs, config).unwrap();
+    let next_entity = replacement.resolve(id).unwrap();
+    let r = replacement.runtime_mut();
+    assert_eq!(r.pose_history_stats().status, PoseHistoryStatus::Disabled);
+    r.set_pose_history_enabled(true).unwrap();
+    let sampler = r.presentation_sampler(PoseSampling2d::Interpolated);
+    assert_eq!(sampler.pose(entity), None);
+    assert_eq!(sampler.pose(next_entity), r.presentation(next_entity));
+    assert_eq!(
+        r.update(Duration::from_millis(50), false, |_| Ok(()))
+            .unwrap()
+            .schedule
+            .completed,
+        1
+    );
 }
 
 #[test]

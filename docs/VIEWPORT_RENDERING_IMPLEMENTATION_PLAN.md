@@ -38,11 +38,19 @@ The prepared displayed rectangle drives both composition and picking.
 Relative resolution and post-processing are future capabilities.
 [Offscreen world rendering](OFFSCREEN_WORLD_RENDERING.md)
 
+### 011F · Optional presentation-only interpolation
+
+Implemented and validated bounded runtime pose history and a separate
+opt-in draw callback. Capture uses successful tick boundaries. Redraw
+sampling uses the latest admitted fraction, including after zero-tick
+updates, and holds that fraction between admissions. Latest remains
+the default. The final implementation awaits external review.
+[Runtime, redraw and validation details](RENDER_INTERPOLATION.md)
+
 ## Optional branches after the direct-view checkpoint
 
 | Candidate assignment | Objective and prerequisite | Scope and API impact | Acceptance and review checkpoint |
 | --- | --- | --- | --- |
-| 011F · Optional interpolation | Smooth independently paced draw samples if movement warrants it. Requires a runtime capture contract and an explicit draw opportunity. Can start from latest-pose parity without 011E. | Add consecutive committed pose history in runtime integration, sample using admitted remainder and expose a read-only draw-time pose. Account for bounded catch-up, pause, edits, slot reuse and failures. No simulation, contact or ECS storage redesign. | Test discontinuities and last-success semantics, then measure real redraw cadence, visual stepping and latency. Review runtime snapshot and redraw contract separately before changing cadence. |
 | 011G · Presentation laboratory | Make approved features diagnosable together once the core steps land. | An isolated sandbox mode or a separately approved diagnostic application. Compare policies, resolutions, camera, DPI, picking, overlay anchoring and timing. | Review on representative screens and report unsupported platforms. The experiments in 011A provide the starting probes. |
 
 The preparation gate for the first playable is 011B–011D with a fixed-arena map, a verified native direct path, input from the displayed view and a usable screen-space HUD/menu. Latest authoritative pose is a starting policy. Strict pixel art or production interpolation can become prerequisites if the owner makes either an explicit visual goal. Fullscreen policy controls, GPU timestamp queries, dynamic resolution feedback, cameras per pass, split screen, multi-window orchestration, material and lighting pipelines, editor UI and 3D depth/picking remain separately motivated work.

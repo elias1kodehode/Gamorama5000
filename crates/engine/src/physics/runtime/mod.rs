@@ -16,9 +16,14 @@ use super::{
     PhysicsError, PhysicsWorld2d, Pose2d, StepConfig2d, StepReport, Velocity2d,
 };
 
+mod history;
 mod schedule;
 #[cfg(test)]
 mod tests;
+use history::PoseHistory;
+pub use history::{
+    PoseHistoryError, PoseHistoryStats, PoseHistoryStatus, PoseSampler2d, PoseSampling2d,
+};
 pub use schedule::{FixedStepScheduler, ScheduleError, ScheduleReport};
 
 #[derive(Debug)]
@@ -177,6 +182,8 @@ pub struct UpdateTimings {
     pub physics: Duration,
     pub event_preparation: Duration,
     pub event_publication: Duration,
+    /// Capture after successful ticks and any post-schedule continuity reset.
+    pub pose_history: Duration,
     pub publication: Duration,
     pub total: Duration,
 }
@@ -229,6 +236,7 @@ pub struct PhysicsRuntime2d {
     bindings: Vec<(Entity, BodyId)>,
     entities: HashMap<Entity, usize>,
     bodies: HashMap<BodyId, Entity>,
+    pose_history: PoseHistory,
 }
 
 impl PhysicsRuntime2d {
@@ -264,6 +272,7 @@ impl PhysicsRuntime2d {
             bindings: Vec::new(),
             entities: HashMap::new(),
             bodies: HashMap::new(),
+            pose_history: PoseHistory::default(),
         })
     }
 
@@ -325,7 +334,10 @@ impl PhysicsRuntime2d {
         self.scheduler.is_paused()
     }
     pub fn set_paused(&mut self, paused: bool) {
-        self.scheduler.set_paused(paused);
+        if self.scheduler.is_paused() != paused {
+            self.scheduler.set_paused(paused);
+            self.reset_pose_history();
+        }
     }
     pub fn inputs(&mut self) -> TickInputs<'_> {
         TickInputs(&mut self.physics)
@@ -412,7 +424,13 @@ impl PhysicsRuntime2d {
 
     /// Explicit physics edit. The next update republishes the pose even if no tick runs.
     pub fn teleport(&mut self, body: BodyId, pose: Pose2d) -> Result<(), PhysicsError> {
-        self.physics.teleport(body, pose)
+        self.physics.teleport(body, pose)?;
+        if self.pose_history.rows.is_some()
+            && let Some(entity) = self.bodies.get(&body)
+        {
+            self.pose_history.seed_row(self.entities[entity], pose);
+        }
+        Ok(())
     }
 
     pub fn bind(&mut self, entity: Entity, body: BodyId) -> Result<(), RuntimeError> {
@@ -430,7 +448,7 @@ impl PhysicsRuntime2d {
         self.ecs
             .insert(entity, PhysicsPresentation2d(Some(self.scale.pose(pose))))
             .map_err(RuntimeError::Entity)?;
-        self.add_binding(entity, body);
+        self.add_binding(entity, body, pose);
         Ok(())
     }
 
@@ -459,7 +477,7 @@ impl PhysicsRuntime2d {
                 .ecs
                 .spawn((PhysicsPresentation2d(Some(self.scale.pose(desc.pose))),))
                 .map_err(RuntimeError::Entity)?;
-            self.add_binding(entity, body);
+            self.add_binding(entity, body, desc.pose);
             Ok((entity, body))
         })();
         if result.is_err() {
@@ -598,11 +616,23 @@ impl PhysicsRuntime2d {
                 let (step, step_times) = step.map_err(TickFailure::Step)?;
                 timings.event_preparation += step_times.event_preparation;
                 timings.event_publication += step_times.event_publication;
+                if self.pose_history.rows.is_some() {
+                    let stage = profile.then(Instant::now);
+                    self.pose_history.capture(&self.physics, &self.bindings);
+                    timings.pose_history += measured(stage);
+                }
                 last_step = Some(step);
                 Ok(())
             })
             .map_err(RuntimeError::Schedule)?;
         timings.schedule_and_ticks = measured(phase);
+        if self.pose_history.rows.is_some()
+            && (schedule.discarded != 0 || failure.is_some() || schedule.manual)
+        {
+            let phase = profile.then(Instant::now);
+            self.reset_pose_history();
+            timings.pose_history += measured(phase);
+        }
         let phase = profile.then(Instant::now);
         for &(entity, body) in &self.bindings {
             let pose = self
@@ -635,14 +665,16 @@ impl PhysicsRuntime2d {
         ))
     }
 
-    fn add_binding(&mut self, entity: Entity, body: BodyId) {
+    fn add_binding(&mut self, entity: Entity, body: BodyId, pose: Pose2d) {
         self.entities.insert(entity, self.bindings.len());
         self.bodies.insert(body, entity);
         self.bindings.push((entity, body));
+        self.pose_history.push(pose);
     }
 
     fn remove_binding(&mut self, row: usize) -> BodyId {
         let (entity, body) = self.bindings.swap_remove(row);
+        self.pose_history.remove(row);
         self.entities.remove(&entity);
         self.bodies.remove(&body);
         if let Some(&(moved, _)) = self.bindings.get(row) {

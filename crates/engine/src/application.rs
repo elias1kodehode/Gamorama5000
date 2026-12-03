@@ -12,11 +12,11 @@ use winit::window::{Window, WindowAttributes, WindowId};
 
 use crate::drawing::Draw2d;
 use crate::input::{InputState, Key, MouseButton};
-use crate::presentation::{PresentationConfig, PresentationFrame};
+use crate::presentation::{PresentationConfig, PresentationDraw2d, PresentationFrame};
 #[cfg(feature = "profiling")]
 use crate::profiling::{ProfileControl, ProfileEvent, RenderSample, UpdateSample};
 use crate::rendering::{RenderFrame, Renderer, drawable_size};
-use crate::timing::UpdateTiming;
+use crate::timing::{RedrawRate, RedrawTiming, UpdateTiming};
 use crate::viewport::PhysicalPoint;
 use crate::{TextureError, TextureRegistry};
 
@@ -100,6 +100,7 @@ pub fn run(
     run_with_state(
         config,
         None,
+        None,
         |_| Ok(()),
         move |_, delta, input, drawing| update(delta, input, drawing.legacy()),
     )
@@ -114,6 +115,7 @@ pub fn run_with_textures<T>(
 ) -> Result<(), ApplicationError> {
     run_with_state(
         config,
+        None,
         None,
         |renderer| initialize(&mut renderer.texture_registry()?),
         {
@@ -132,6 +134,7 @@ pub fn run_presented(
     run_with_state(
         config,
         Some(presentation),
+        None,
         |_| Ok(()),
         move |_, delta, input, drawing| update(delta, input, drawing.configured()),
     )
@@ -147,20 +150,70 @@ pub fn run_presented_with_textures<T>(
     run_with_state(
         config,
         Some(presentation),
+        None,
         |renderer| initialize(&mut renderer.texture_registry()?),
         move |state, delta, input, drawing| update(state, delta, input, drawing.configured()),
+    )
+}
+
+/// The latest completed application update visible at a draw opportunity.
+/// Timestamps are monotonic observations for measurement. Simulation time
+/// is admitted by the update callback.
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub struct DrawObservation {
+    pub started_at: Instant,
+    pub update_id: u64,
+    pub update_observed_at: Instant,
+}
+
+/// Run a configured view with independently paced command recording.
+///
+/// The update callback owns gameplay state, input and UI resolution. The
+/// draw callback records fresh commands from the latest completed update
+/// and can run several times between updates. The first draw waits for an
+/// update. Treat redraw rate as a timer request ceiling.
+///
+/// ```no_run
+/// use gamorama5000_engine::{Color, RedrawRate, WindowConfig, run_presented_with_redraw};
+///
+/// run_presented_with_redraw(
+///     WindowConfig { title: "Redraw".into(), width: 800, height: 600 },
+///     Default::default(),
+///     RedrawRate::new(120).unwrap(),
+///     |_| Ok(0.0_f32),
+///     |x, elapsed, _, _| *x += 30.0 * elapsed.as_secs_f32(),
+///     |x, _, draw| draw.world().fill_circle(*x, 120.0, 10.0, Color::rgba(0.2, 0.7, 1.0, 1.0)),
+/// )?;
+/// # Ok::<(), gamorama5000_engine::ApplicationError>(())
+/// ```
+pub fn run_presented_with_redraw<T>(
+    config: WindowConfig,
+    presentation: PresentationConfig,
+    redraw_rate: RedrawRate,
+    initialize: impl FnOnce(&mut TextureRegistry<'_>) -> Result<T, TextureError>,
+    mut update: impl FnMut(&mut T, Duration, &InputState, &PresentationFrame),
+    draw: impl FnMut(&T, DrawObservation, &mut PresentationDraw2d<'_>) + 'static,
+) -> Result<(), ApplicationError> {
+    run_with_state(
+        config,
+        Some(presentation),
+        Some(Redraw::new(redraw_rate, draw)),
+        |renderer| initialize(&mut renderer.texture_registry()?),
+        move |state, delta, input, frame| update(state, delta, input, frame.configured()),
     )
 }
 
 fn run_with_state<T>(
     config: WindowConfig,
     presentation: Option<PresentationConfig>,
+    redraw: Option<Redraw<T>>,
     initialize: impl FnOnce(&mut Renderer) -> Result<T, TextureError>,
     update: impl FnMut(&mut T, Duration, &InputState, RenderFrame<'_>),
 ) -> Result<(), ApplicationError> {
     #[cfg(not(feature = "profiling"))]
     {
-        run_application(config, presentation, initialize, update)
+        run_application(config, presentation, redraw, initialize, update)
     }
 
     #[cfg(feature = "profiling")]
@@ -169,6 +222,7 @@ fn run_with_state<T>(
         run_application(
             config,
             presentation,
+            redraw,
             initialize,
             move |state, delta, input, drawing| {
                 update(state, delta, input, drawing);
@@ -190,6 +244,7 @@ pub fn run_profiled(
     run_application(
         config,
         None,
+        None,
         |_| Ok(()),
         move |_, delta, input, draw| update(delta, input, draw.legacy()),
         Some(Box::new(observe)),
@@ -206,6 +261,7 @@ pub fn run_profiled_with_textures<T>(
 ) -> Result<(), ApplicationError> {
     run_application(
         config,
+        None,
         None,
         |renderer| initialize(&mut renderer.texture_registry()?),
         move |state, delta, input, draw| update(state, delta, input, draw.legacy()),
@@ -225,10 +281,54 @@ pub fn run_profiled_presented_with_textures<T>(
     run_application(
         config,
         Some(presentation),
+        None,
         |renderer| initialize(&mut renderer.texture_registry()?),
         move |state, delta, input, draw| update(state, delta, input, draw.configured()),
         Some(Box::new(observe)),
     )
+}
+
+/// Profile independently paced configured draws. The update callback can
+/// end the run by returning `ProfileControl::Exit`.
+#[cfg(feature = "profiling")]
+pub fn run_profiled_presented_with_redraw<T>(
+    config: WindowConfig,
+    presentation: PresentationConfig,
+    redraw_rate: RedrawRate,
+    initialize: impl FnOnce(&mut TextureRegistry<'_>) -> Result<T, TextureError>,
+    mut update: impl FnMut(&mut T, Duration, &InputState, &PresentationFrame) -> ProfileControl,
+    draw: impl FnMut(&T, DrawObservation, &mut PresentationDraw2d<'_>) + 'static,
+    observe: impl FnMut(ProfileEvent) + 'static,
+) -> Result<(), ApplicationError> {
+    run_application(
+        config,
+        Some(presentation),
+        Some(Redraw::new(redraw_rate, draw)),
+        |renderer| initialize(&mut renderer.texture_registry()?),
+        move |state, delta, input, frame| update(state, delta, input, frame.configured()),
+        Some(Box::new(observe)),
+    )
+}
+
+type DrawCallback<T> = dyn FnMut(&T, DrawObservation, &mut PresentationDraw2d<'_>);
+
+struct Redraw<T> {
+    draw: Box<DrawCallback<T>>,
+    timing: RedrawTiming,
+    completed_update: Option<(u64, Instant)>,
+}
+
+impl<T> Redraw<T> {
+    fn new(
+        rate: RedrawRate,
+        draw: impl FnMut(&T, DrawObservation, &mut PresentationDraw2d<'_>) + 'static,
+    ) -> Self {
+        Self {
+            draw: Box::new(draw),
+            timing: RedrawTiming::new(rate),
+            completed_update: None,
+        }
+    }
 }
 
 #[cfg(not(feature = "profiling"))]
@@ -239,6 +339,7 @@ type UpdateControl = ProfileControl;
 fn run_application<T>(
     config: WindowConfig,
     presentation: Option<PresentationConfig>,
+    redraw: Option<Redraw<T>>,
     initialize: impl FnOnce(&mut Renderer) -> Result<T, TextureError>,
     update: impl FnMut(&mut T, Duration, &InputState, RenderFrame<'_>) -> UpdateControl,
     #[cfg(feature = "profiling")] observe: Option<Box<dyn FnMut(ProfileEvent)>>,
@@ -252,6 +353,7 @@ fn run_application<T>(
         initialize: Some(initialize),
         state: None,
         update,
+        redraw,
         input: InputState::default(),
         drawing: Draw2d::default(),
         presentation: presentation.map(|config| Box::new(PresentationFrame::new(config))),
@@ -279,6 +381,7 @@ struct Application<I, F, T> {
     initialize: Option<I>,
     state: Option<T>,
     update: F,
+    redraw: Option<Redraw<T>>,
     input: InputState,
     drawing: Draw2d,
     presentation: Option<Box<PresentationFrame>>,
@@ -431,6 +534,9 @@ where
                     profile.check_window(size, window.scale_factor(), drawable);
                 }
                 if !drawable {
+                    if let Some(redraw) = &mut self.redraw {
+                        redraw.timing.request_if_due(Instant::now(), false);
+                    }
                     return;
                 }
                 let Some(renderer) = &mut self.renderer else {
@@ -441,6 +547,29 @@ where
                     .profile
                     .as_ref()
                     .map(|_| RenderSample::new(Instant::now()));
+                if let Some(redraw) = &mut self.redraw {
+                    let (Some((update_id, update_observed_at)), Some(state), Some(frame)) =
+                        (redraw.completed_update, &self.state, &mut self.presentation)
+                    else {
+                        return;
+                    };
+                    let started_at = Instant::now();
+                    redraw.timing.observed_redraw(started_at);
+                    let mut draw = frame.start_redraw(renderer.texture_owner());
+                    (redraw.draw)(
+                        state,
+                        DrawObservation {
+                            started_at,
+                            update_id,
+                            update_observed_at,
+                        },
+                        &mut draw,
+                    );
+                    #[cfg(feature = "profiling")]
+                    if let Some(sample) = &mut sample {
+                        sample.draw_callback = started_at.elapsed();
+                    }
+                }
                 let drawing = match self.presentation.as_deref_mut() {
                     Some(frame) => RenderFrame::Configured(frame),
                     None => RenderFrame::Legacy(&mut self.drawing),
@@ -606,7 +735,8 @@ where
             return;
         };
 
-        if let Some(delta) = timing.update_if_due(Instant::now()) {
+        let observed_at = Instant::now();
+        if let Some(delta) = timing.update_if_due(observed_at) {
             if let Err(error) = renderer.check_error() {
                 self.error = Some(ApplicationError::Rendering(error));
                 event_loop.exit();
@@ -617,7 +747,11 @@ where
             let drawable = window_drawable(window, self.occluded, size);
             let drawing = if let Some(frame) = self.presentation.as_deref_mut() {
                 frame.observe([size.width, size.height], scale_factor, drawable);
-                frame.begin_frame(renderer.texture_owner());
+                if self.redraw.is_some() {
+                    frame.begin_update();
+                } else {
+                    frame.begin_frame(renderer.texture_owner());
+                }
                 RenderFrame::Configured(frame)
             } else {
                 let logical = size.to_logical::<f32>(scale_factor);
@@ -635,6 +769,9 @@ where
             self.input.finish_update();
             if let Some(frame) = &mut self.presentation {
                 frame.finish_update();
+                if let Some(redraw) = &mut self.redraw {
+                    redraw.completed_update = Some((frame.update_id(), observed_at));
+                }
             }
             #[cfg(feature = "profiling")]
             if matches!(control, ProfileControl::Exit) {
@@ -654,19 +791,34 @@ where
                 (profile.observe)(ProfileEvent::Update(UpdateSample {
                     at: finished,
                     callback: finished.duration_since(started),
-                    commands: self.presentation.as_ref().map_or_else(
-                        || self.drawing.command_count(),
-                        |frame| frame.world.command_count() + frame.overlay.command_count(),
-                    ),
+                    commands: if self.redraw.is_some() {
+                        0
+                    } else {
+                        self.presentation.as_ref().map_or_else(
+                            || self.drawing.command_count(),
+                            |frame| frame.world.command_count() + frame.overlay.command_count(),
+                        )
+                    },
                     drawable,
                 }));
             }
-            if drawable {
+            if drawable && self.redraw.is_none() {
                 window.request_redraw();
             }
             timing.skip_missed_deadline(Instant::now());
         }
-        event_loop.set_control_flow(ControlFlow::WaitUntil(timing.next_deadline()));
+        let mut deadline = timing.next_deadline();
+        if let Some(redraw) = &mut self.redraw {
+            let drawable = redraw.completed_update.is_some()
+                && window_drawable(window, self.occluded, window.inner_size());
+            if redraw.timing.request_if_due(Instant::now(), drawable) {
+                window.request_redraw();
+            }
+            if let Some(draw_deadline) = redraw.timing.next_deadline() {
+                deadline = deadline.min(draw_deadline);
+            }
+        }
+        event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
     }
 }
 

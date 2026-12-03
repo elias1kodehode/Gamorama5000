@@ -10,7 +10,8 @@ use crate::drawing::{Draw2d, Vertex};
 use crate::rendering::VertexBytes;
 
 pub use crate::application::{
-    run_profiled, run_profiled_presented_with_textures, run_profiled_with_textures,
+    run_profiled, run_profiled_presented_with_redraw, run_profiled_presented_with_textures,
+    run_profiled_with_textures,
 };
 
 /// The engine package version used by this build.
@@ -68,6 +69,8 @@ pub struct UpdateSample {
 #[derive(Clone, Copy, Debug)]
 pub struct RenderSample {
     pub at: Instant,
+    /// Time spent building fresh commands in the opt-in draw callback.
+    pub draw_callback: Duration,
     pub geometry: Duration,
     pub world_preparation: Duration,
     pub world_resources: Duration,
@@ -110,6 +113,7 @@ impl RenderSample {
     pub fn new(at: Instant) -> Self {
         Self {
             at,
+            draw_callback: Duration::ZERO,
             geometry: Duration::ZERO,
             world_preparation: Duration::ZERO,
             world_resources: Duration::ZERO,

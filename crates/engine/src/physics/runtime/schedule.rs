@@ -2,7 +2,7 @@ use std::error::Error;
 use std::fmt;
 use std::time::Duration;
 
-const UNITS_PER_TICK: u128 = 1_000_000_000;
+pub(super) const UNITS_PER_TICK: u128 = 1_000_000_000;
 
 /// Attempts to admit time or request a manual tick can fail before any tick runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,6 +80,10 @@ impl FixedStepScheduler {
 
     pub fn is_paused(&self) -> bool {
         self.paused
+    }
+
+    pub(super) fn remainder(&self) -> u32 {
+        self.remainder
     }
 
     pub fn set_paused(&mut self, paused: bool) {

@@ -400,6 +400,74 @@ fn scaled_button_draw_uses_resolved_rectangle_and_scaled_label() {
 }
 
 #[test]
+fn fresh_redraws_paint_copied_responses_without_replaying_interaction() {
+    let (mut fonts, font) = crate::text::tests::catalog();
+    let label = fonts
+        .layout(font, "Mode", crate::text::tests::STYLE)
+        .unwrap();
+    let appearance = ButtonAppearance {
+        panel: PanelStyle {
+            background: Color::WHITE,
+            border: None,
+        },
+        tint: Color::WHITE,
+    };
+    let style = ButtonStyle {
+        normal: appearance,
+        hovered: appearance,
+        pressed: appearance,
+        disabled: appearance,
+        padding: 0.0,
+    };
+    let mut d = Driver::new();
+    let buttons = controls();
+    d.ready(false, &buttons);
+    d.event(true, [20.0, 20.0]);
+    d.event(false, [20.0, 20.0]);
+    let response = d.resolve(1, false, &buttons).button(FIRST).unwrap();
+    assert_eq!(response.activations, 1);
+    d.frame.finish_update();
+    d.input.finish_update();
+    let update = d.frame.update_id();
+    for _ in 0..4 {
+        let mut draw = d.frame.start_redraw(None);
+        UiPainter::new(draw.overlay(), UiScale::new(1.0).unwrap())
+            .button(response, &label, style)
+            .unwrap();
+        let prepared = d.frame.prepare().unwrap();
+        d.frame.did_present(prepared);
+        assert_eq!(d.frame.update_id(), update);
+        assert_eq!(d.frame.overlay.command_count(), 2);
+        assert!(d.frame.pointer_button_events().is_empty());
+        assert_eq!(
+            d.resolve(1, false, &buttons)
+                .button(FIRST)
+                .unwrap()
+                .activations,
+            0
+        );
+    }
+    d.event(true, [20.0, 20.0]);
+    d.frame.begin_update();
+    assert_eq!(
+        d.resolve(1, false, &buttons).button(FIRST).unwrap().state,
+        ButtonState::Pressed
+    );
+    d.frame.finish_update();
+    d.input.finish_update();
+    d.event(false, [20.0, 20.0]);
+    d.frame.begin_update();
+    let changed = [(FIRST, rect(11.0, 11.0, 36.0, 26.0), true), buttons[1]];
+    assert_eq!(
+        d.resolve(1, false, &changed)
+            .button(FIRST)
+            .unwrap()
+            .activations,
+        0
+    );
+}
+
+#[test]
 #[ignore = "focused optimized interaction timings"]
 fn performance() {
     for count in [5, 128] {

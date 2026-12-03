@@ -6,6 +6,10 @@ use crate::physics::{BodyMode2d, MassProperties2d, Shape2d};
 
 use super::*;
 
+mod interpolation;
+#[cfg(feature = "profiling")]
+mod interpolation_performance;
+
 fn ms(value: u64) -> Duration {
     Duration::from_millis(value)
 }

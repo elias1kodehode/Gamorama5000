@@ -140,13 +140,20 @@ Anchor HUD elements to the active content or full logical client by explicit cho
 
 ## Fixed stepping and drawing time
 
-The runtime scheduler already reports the fractional remainder in billionths of a tick. A presentation adapter can retain two **committed** endpoints per live binding. After each successful tick, shift current to previous and capture the new pose. Given alpha = remainder / 1,000,000,000, display previous + alpha × (current − previous). Use shortest signed angular difference modulo 2π with an explicit deterministic half-turn tie. Very high angular velocity can make endpoints ambiguous; exact multi-turn reconstruction requires additional authored information. Convert Y and angle consistently once.
+011F implements optional committed pose pairs in runtime integration.
+Capture happens after every successful tick because final ECS publication
+cannot identify the penultimate pose of a multi-tick update. Sampling uses
+the admitted scheduler remainder, a deterministic shortest angular arc
+and the existing presentation conversion. The sampler reads the physics
+world and the validated binding registry. The solver, ECS storage, viewport
+mapping and renderer stay independent of the history.
 
-Latest-state presentation has minimal added latency but repeats positions on zero-tick frames. Interpolation costs up to roughly one tick of display delay relative to the continuous trajectory; it interpolates within known endpoints. Extrapolation predicts through the remainder, but impacts, collisions and input reversals can create overshoot. Application-controlled smoothing can serve camera follow or network correction with different lag. Keep authoritative queries, contacts and event publication on committed physics. None of these display modes edits an authoritative pose.
-
-Keep capture in the runtime integration or a small optional adapter there; the core solver and ECS need no presentation dependencies. ECS presentation components are useful for discovery, but a copied component alone cannot validate body/entity ownership. Application-held pairs work for a few decorative objects, yet today's public callback is before the tick and the runtime publishes only after all ticks. A caller cannot reliably recover the penultimate committed pose after several ticks. A captured display pose also remains fixed across extra redraws of a retained command buffer. A separately approved draw opportunity or per-redraw pose binding is required for genuinely smoother high-refresh presentation.
-
-On spawn, teleport or scene activation initialize both endpoints to the new pose. Remove history on despawn, owner mismatch, rebind or generation change. Freeze the last visible sample or explicitly display the current pose while paused. Reseed on resume to prevent a backwards jump. A paused manual step should display the newly committed pose. On step failure or budget discard, propose collapsing history to the most recent committed pose while preserving successful steps, accepted edits and their event publication. Keep the scheduler's recorded remainder. Resume interpolation when two new consecutive endpoints are available. On frequency or time-scale changes reset or explicitly translate the interpolation epoch. [Production scheduler](../crates/engine/src/physics/runtime/schedule.rs#L98) · [Production publication](../crates/engine/src/physics/runtime/mod.rs#L590) · [Godot interpolation precedent](https://docs.godotengine.org/en/stable/tutorials/physics/interpolation/using_physics_interpolation.html)
+The opt-in redraw opportunity rebuilds commands from read-only application
+state. A zero-tick admission can progress interpolation, and redraws of
+one admission hold its phase. This lets a rendered camera and geometry
+share one sample, with snapshots tied to successful presentation.
+Gameplay, input and contact delivery remain on the update path. Latest
+committed pose is the default. [API, continuity and measured behavior](RENDER_INTERPOLATION.md)
 
 ## Alternatives and dependency direction
 
@@ -202,7 +209,7 @@ impl ViewMapping {
 }
 ```
 
-The frame can expose `metrics()` with physical size, logical size, scale and a generation, `last_presented()` for confirmed application-side presentation, and explicit world/overlay drawing scopes. Camera changes to future commands capture a value. Picking a retained image uses its captured camera. In the simple view API select one pick camera before recording world commands. Future event-latched picks use an explicit press record. An optional interpolation adapter consumes `ScheduleReport` and publishes a presentation sample independent of the window. The mapping layer never needs a physics world.
+The frame can expose `metrics()` with physical size, logical size, scale and a generation, `last_presented()` for confirmed application-side presentation, and explicit world/overlay drawing scopes. Camera changes to future commands capture a value. Picking a retained image uses its captured camera. In the simple view API select one pick camera before recording world commands. Future event-latched picks use an explicit press record. The runtime sampler uses the scheduler remainder independently of the window. The mapping layer never needs a physics world.
 
 | Example application configuration | API intent |
 | --- | --- |

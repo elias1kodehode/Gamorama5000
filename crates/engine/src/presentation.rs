@@ -54,7 +54,6 @@ pub struct PresentationFrame {
     submitted: bool,
     world_rendering: WorldRenderMode,
     world_report: Option<WorldRenderReport>,
-    #[cfg(feature = "text")]
     update_id: u64,
     #[cfg(feature = "text")]
     text_budget: text_budget::TextBudget,
@@ -71,7 +70,6 @@ impl PresentationFrame {
             submitted: false,
             world_rendering: WorldRenderMode::Direct,
             world_report: None,
-            #[cfg(feature = "text")]
             update_id: 0,
             #[cfg(feature = "text")]
             text_budget: Default::default(),
@@ -197,6 +195,23 @@ impl PresentationFrame {
     }
 
     pub(crate) fn begin_frame(&mut self, owner: Option<u64>) {
+        self.begin_update();
+        self.reset_commands(owner);
+    }
+
+    pub(crate) fn begin_update(&mut self) {
+        self.update_id = self
+            .update_id
+            .checked_add(1)
+            .expect("update identity exhausted");
+    }
+
+    pub(crate) fn start_redraw(&mut self, owner: Option<u64>) -> PresentationDraw2d<'_> {
+        self.reset_commands(owner);
+        PresentationDraw2d(self)
+    }
+
+    fn reset_commands(&mut self, owner: Option<u64>) {
         self.world.begin_frame((0.0, 0.0));
         self.overlay.begin_frame((0.0, 0.0));
         self.world.texture_owner = owner;
@@ -205,14 +220,9 @@ impl PresentationFrame {
         #[cfg(feature = "text")]
         {
             self.text_budget = Default::default();
-            self.update_id = self
-                .update_id
-                .checked_add(1)
-                .expect("update identity exhausted");
         }
     }
 
-    #[cfg(feature = "text")]
     pub(crate) fn update_id(&self) -> u64 {
         self.update_id
     }
@@ -284,6 +294,47 @@ impl PresentationFrame {
 
     pub(crate) fn did_present(&mut self, prepared: PreparedPresentation) {
         self.state.did_present(prepared);
+    }
+}
+
+/// Records a fresh configured presentation using read-only application state.
+/// Input transitions and UI resolution belong to the application update.
+pub struct PresentationDraw2d<'a>(&'a mut PresentationFrame);
+
+impl PresentationDraw2d<'_> {
+    pub fn world(&mut self) -> DrawLayer2d<'_> {
+        self.0.world()
+    }
+
+    pub fn overlay(&mut self) -> DrawLayer2d<'_> {
+        self.0.overlay()
+    }
+
+    pub fn set_view(&mut self, visibility: Visibility2d, camera: Camera2d) {
+        self.0.set_view(visibility, camera);
+    }
+
+    pub fn set_world_rendering(
+        &mut self,
+        mode: WorldRenderMode,
+    ) -> Result<(), WorldRenderSettingsError> {
+        self.0.set_world_rendering(mode)
+    }
+
+    pub fn set_background(&mut self, background: Color) {
+        self.0.set_background(background);
+    }
+
+    pub fn metrics(&self) -> Option<WindowMetrics> {
+        self.0.metrics()
+    }
+
+    pub fn last_presented(&self) -> Option<PresentedFrame> {
+        self.0.last_presented()
+    }
+
+    pub fn world_render_report(&self) -> Option<WorldRenderReport> {
+        self.0.world_render_report()
     }
 }
 

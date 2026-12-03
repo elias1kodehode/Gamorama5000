@@ -23,12 +23,13 @@ pub mod ui;
 pub mod viewport;
 
 pub use application::{
-    ApplicationError, WindowConfig, run, run_presented, run_presented_with_textures,
-    run_with_textures,
+    ApplicationError, DrawObservation, WindowConfig, run, run_presented, run_presented_with_redraw,
+    run_presented_with_textures, run_with_textures,
 };
 pub use drawing::{Color, Draw2d};
 pub use input::{InputState, Key, MouseButton};
 pub use texture::{TextureError, TextureFilter, TextureHandle, TextureRegistry};
+pub use timing::RedrawRate;
 pub use transform::{Camera2d, Transform2d};
 
 /// The display name shared by applications that use the engine.

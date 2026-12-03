@@ -110,6 +110,92 @@ fn continuous_fit_matches_direct_mapping_and_uses_internal_world_raster() {
 }
 
 #[test]
+fn fresh_draws_publish_only_the_rendered_sampled_camera() {
+    use crate::physics::runtime::{PhysicsRuntime2d, PoseSampling2d, PresentationScale2d};
+    use crate::physics::{BodyDesc2d, BodyMode2d, Pose2d, StepConfig2d, Velocity2d};
+    use std::time::Duration;
+
+    let mut runtime =
+        PhysicsRuntime2d::new(StepConfig2d::default(), PresentationScale2d::default(), 4).unwrap();
+    let (entity, _) = runtime
+        .spawn_bound(
+            BodyDesc2d {
+                pose: Pose2d::default(),
+                mode: BodyMode2d::Kinematic {
+                    velocity: Velocity2d {
+                        linear: [60.0, 0.0],
+                        angular: 0.0,
+                    },
+                },
+            },
+            None,
+        )
+        .unwrap();
+    runtime.set_pose_history_enabled(true).unwrap();
+    runtime
+        .update(Duration::from_millis(25), false, |_| Ok(()))
+        .unwrap();
+    let pose = |r: &PhysicsRuntime2d| {
+        r.presentation_sampler(PoseSampling2d::Interpolated)
+            .pose(entity)
+            .unwrap()
+    };
+    let logical_pose = pose(&runtime);
+    let camera_for = |p: crate::physics::runtime::PresentationPose2d| {
+        Camera2d::new(p.position(), p.angle(), 1.0).unwrap()
+    };
+    let camera = camera_for(logical_pose);
+    let mut frame = frame();
+    frame.observe([399, 300], 1.0, true);
+    frame.begin_update();
+    let mut shown = None;
+    for mode in [
+        WorldRenderMode::Direct,
+        target([400, 300], CompositePlacement::ContinuousFit),
+    ] {
+        let mut draw = frame.start_redraw(None);
+        assert_eq!(draw.last_presented(), shown);
+        draw.set_view(FIT, camera);
+        draw.set_world_rendering(mode).unwrap();
+        draw.world().set_transform(logical_pose.transform());
+        draw.overlay()
+            .fill_rectangle(10.0, 12.0, 15.0, 15.0, Color::WHITE);
+        let ready = frame.prepare().unwrap();
+        assert_eq!(ready.mapping.camera(), camera);
+        assert_eq!(ready.mapping.metrics().logical_size(), [399.0, 300.0]);
+        assert_eq!(frame.overlay.command_count(), 1);
+        if let Some(previous) = shown {
+            assert_eq!(ready.mapping, previous.mapping);
+        }
+        frame.did_present(ready);
+        shown = frame.last_presented();
+    }
+    let tick = runtime.physics().completed_ticks();
+    runtime
+        .update(Duration::from_millis(5), false, |_| Ok(()))
+        .unwrap();
+    assert_eq!(tick, runtime.physics().completed_ticks());
+    let updated_camera = camera_for(pose(&runtime));
+    assert_ne!(camera, updated_camera);
+    let mut draw = frame.start_redraw(None);
+    draw.set_view(FIT, updated_camera);
+    draw.set_world_rendering(target([400, 300], CompositePlacement::IntegerFit))
+        .unwrap();
+    assert_eq!(
+        frame.prepare_world().err().unwrap().0,
+        WorldRenderIssue::TooSmall
+    );
+    assert_eq!(frame.last_presented(), shown);
+    let mut draw = frame.start_redraw(None);
+    draw.set_world_rendering(WorldRenderMode::Direct).unwrap();
+    frame.did_present(frame.prepare().unwrap());
+    assert_eq!(
+        frame.last_presented().unwrap().mapping.camera(),
+        updated_camera
+    );
+}
+
+#[test]
 fn integer_fit_centers_exactly_preserves_bars_and_keeps_continuous_picking() {
     let mut frame = frame();
     frame.begin_frame(None);
