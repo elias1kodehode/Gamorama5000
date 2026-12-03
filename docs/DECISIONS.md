@@ -451,14 +451,25 @@ live initialized witness. Terminal teardown preserves live assets and
 mix settings after both completion and renderer release are confirmed.
 Existing restart and idle behavior remain in effect. [Native health](AUDIO_BACKEND_HEALTH.md)
 
+## 011B viewport mapping
+
+The approved presentation foundation uses one immutable, platform-neutral
+viewport mapping for forward projection and inverse picking. Legacy logical,
+fixed-aspect fit and fixed height share the existing camera math. Picking
+distinguishes content, bars, outside and unavailable. Continuous half-open
+bounds determine pixel-center coverage. Window metrics and presentation frame
+identity are separate values so a camera change can identify a new frame
+without a resize. Native integration and resource policies require their own
+review. [Viewport mapping](VIEWPORT_MAPPING.md)
+
 ## Future proposals
 
 Procedural audio extensions and explicit backend replacement remain
 proposals. The current audio asset interface already accepts
 application-generated PCM. [Audio design proposal](AUDIO_ARCHITECTURE.md)
 
-Render interpolation requires a separate decision. Viewport policy,
-render resolution and UI scaling are separate future developer controls.
+Render interpolation requires a separate decision. Render resolution and UI
+scaling are future controls independent of the implemented viewport policies.
 
 Future library selections, simulation timing policies, engine subsystem
 designs, and editor integration remain open. [Provisional roadmap](ROADMAP.md)

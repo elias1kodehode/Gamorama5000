@@ -15,6 +15,7 @@ pub mod scene;
 mod texture;
 mod timing;
 mod transform;
+pub mod viewport;
 
 pub use application::{ApplicationError, WindowConfig, run, run_with_textures};
 pub use drawing::{Color, Draw2d};

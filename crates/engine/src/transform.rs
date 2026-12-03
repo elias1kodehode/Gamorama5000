@@ -97,18 +97,24 @@ impl Camera2d {
     /// Converts a world point to logical client coordinates. A non-finite
     /// point, invalid viewport or unrepresentable result returns `None`.
     pub fn world_to_screen(self, world: [f64; 2], viewport: (f32, f32)) -> Option<[f64; 2]> {
-        let [cx, cy] = viewport_center(viewport)?;
-        let offset = self.camera_offset(world);
-        finite([offset[0] + cx, offset[1] + cy])
+        self.world_to_view(world, viewport_center(viewport)?)
     }
 
     /// Converts a logical client point into world coordinates using the same
     /// viewport size as the forward conversion. Points outside it are allowed.
     pub fn screen_to_world(self, screen: [f64; 2], viewport: (f32, f32)) -> Option<[f64; 2]> {
-        let [cx, cy] = viewport_center(viewport)?;
+        self.view_to_world(screen, viewport_center(viewport)?)
+    }
+
+    pub(crate) fn world_to_view(self, world: [f64; 2], [cx, cy]: [f64; 2]) -> Option<[f64; 2]> {
+        let offset = self.camera_offset(world);
+        finite([offset[0] + cx, offset[1] + cy])
+    }
+
+    pub(crate) fn view_to_world(self, view: [f64; 2], [cx, cy]: [f64; 2]) -> Option<[f64; 2]> {
         let [x, y] = multiply(
             self.rotation,
-            [(screen[0] - cx) / self.zoom, (screen[1] - cy) / self.zoom],
+            [(view[0] - cx) / self.zoom, (view[1] - cy) / self.zoom],
         );
         finite([x + self.position[0], y + self.position[1]])
     }

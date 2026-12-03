@@ -23,6 +23,13 @@ has no dependencies and no runtime callers in the workspace.
 
 ## Window and application lifecycle
 
+The pure `viewport` module provides immutable view projection and picking for
+legacy logical, fixed-aspect fit and fixed-height views. Applications supply
+physical client metrics and a camera value. The module provides continuous
+content bounds and pixel-center coverage. Native rendering and input retain
+their current integration until the separate native viewport assignment.
+[Viewport mapping](VIEWPORT_MAPPING.md)
+
 Applications supply a `WindowConfig` with a title and a requested width and
 height in logical pixels. These dimensions describe the client area, excluding
 the title bar and borders. Display scaling and platform constraints determine
