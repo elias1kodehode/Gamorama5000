@@ -14,22 +14,25 @@ const ATTRIBUTES: [wgpu::VertexAttribute; 3] =
 pub(super) struct SpriteRenderer {
     pub store: TextureStore,
     pub pipeline: wgpu::RenderPipeline,
-    pub buffer: Option<wgpu::Buffer>,
-    bytes: Vec<[[u8; 4]; 8]>,
 }
 
 impl SpriteRenderer {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Result<Self, TextureError> {
         let store = TextureStore::new(device)?;
-        let pipeline = gpu_checked(device, || pipeline(device, format, &store.layout))?;
-        Ok(Self {
-            store,
-            pipeline,
-            buffer: None,
-            bytes: Vec::new(),
-        })
+        let pipeline = gpu_checked(device, || {
+            pipeline(device, format, &store.layout, "sprite_fragment")
+        })?;
+        Ok(Self { store, pipeline })
     }
+}
 
+#[derive(Default)]
+pub(super) struct TexturedBuffer {
+    pub buffer: Option<wgpu::Buffer>,
+    bytes: Vec<[[u8; 4]; 8]>,
+}
+
+impl TexturedBuffer {
     pub fn upload(
         &mut self,
         device: &wgpu::Device,
@@ -79,8 +82,14 @@ impl SpriteRenderer {
         measure_stage!(profile, write_buffer, queue.write_buffer(buffer, 0, bytes));
         #[cfg(feature = "profiling")]
         if let Some(sample) = profile {
-            sample.sprite_vertices = u64::from(count);
-            sample.sprite_vertex_bytes = required;
+            let sprite_vertices = frame
+                .batches
+                .iter()
+                .filter(|batch| matches!(batch.kind, crate::drawing::BatchKind::Sprite(_)))
+                .map(|batch| batch.vertices.len() as u64)
+                .sum::<u64>();
+            sample.sprite_vertices = sprite_vertices;
+            sample.sprite_vertex_bytes = sprite_vertices * SPRITE_STRIDE;
             sample.vertices += u64::from(count);
             sample.uploaded_bytes += required;
         }
@@ -96,6 +105,7 @@ pub(super) fn pipeline(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
     layout: &wgpu::BindGroupLayout,
+    fragment: &str,
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("2D sprite shader"),
@@ -121,7 +131,7 @@ pub(super) fn pipeline(
         },
         fragment: Some(wgpu::FragmentState {
             module: &shader,
-            entry_point: Some("sprite_fragment"),
+            entry_point: Some(fragment),
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format,

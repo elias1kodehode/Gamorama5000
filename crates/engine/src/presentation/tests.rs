@@ -295,22 +295,32 @@ fn world_clip_space_overlay_and_texture_order_remain_independent() {
         .fill_rectangle(16.0, 24.0, 20.0, 10.0, translucent);
     let mut primitives = Vec::new();
     let mut output = SpriteFrame::default();
-    frame.world.append_layer(
-        LayerProjection::Configured {
-            extent: prepared.mapping.reference_extent(),
-            camera: Some(prepared.mapping.camera()),
-        },
-        &mut primitives,
-        &mut output,
-    );
-    frame.overlay.append_layer(
-        LayerProjection::Configured {
-            extent: prepared.mapping.metrics().logical_size(),
-            camera: None,
-        },
-        &mut primitives,
-        &mut output,
-    );
+    frame
+        .world
+        .append_layer(
+            LayerProjection::Configured {
+                extent: prepared.mapping.reference_extent(),
+                camera: Some(prepared.mapping.camera()),
+            },
+            &mut primitives,
+            &mut output,
+            #[cfg(feature = "text")]
+            None,
+        )
+        .unwrap();
+    frame
+        .overlay
+        .append_layer(
+            LayerProjection::Configured {
+                extent: prepared.mapping.metrics().logical_size(),
+                camera: None,
+            },
+            &mut primitives,
+            &mut output,
+            #[cfg(feature = "text")]
+            None,
+        )
+        .unwrap();
     assert_eq!(primitives[0].position, [-1.0, 1.0]);
     assert_eq!(output.vertices[0].position, [-1.0, 1.0]);
     // Full-client physical anchor (20,30), including the letterbox bar.

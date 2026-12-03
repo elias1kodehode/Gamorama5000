@@ -84,7 +84,14 @@ impl Draw2d {
         if crate::transform::viewport_center(viewport).is_none() {
             return;
         }
-        self.append_layer(LayerProjection::Legacy(viewport), primitives, frame);
+        self.append_layer(
+            LayerProjection::Legacy(viewport),
+            primitives,
+            frame,
+            #[cfg(feature = "text")]
+            None,
+        )
+        .expect("legacy drawing has no text commands");
     }
 
     // Start a new batch scope so compatible textures cannot merge across
@@ -94,10 +101,13 @@ impl Draw2d {
         projection: LayerProjection,
         primitives: &mut Vec<Vertex>,
         frame: &mut SpriteFrame,
-    ) {
+        #[cfg(feature = "text")] mut prepare_text: Option<&mut super::PrepareText<'_>>,
+    ) -> Result<(), String> {
         let first_batch = frame.batches.len();
         let total = self.command_count();
         let mut sprites = self.sprites.iter().peekable();
+        #[cfg(feature = "text")]
+        let mut text = self.text.iter().peekable();
         let mut spaces = self.spaces.iter().peekable();
         let mut transform = projection.transform(super::DrawSpace::default());
         let mut command = 0;
@@ -105,6 +115,26 @@ impl Draw2d {
         while command < total {
             if let Some(span) = spaces.next_if(|span| span.start == command) {
                 transform = projection.transform(span.space);
+            }
+            #[cfg(feature = "text")]
+            if let Some(label) = text.next_if(|label| label.at == command) {
+                if let (
+                    Some(prepare),
+                    Some(transform),
+                    LayerProjection::Configured { extent, .. },
+                ) = (prepare_text.as_deref_mut(), transform, projection)
+                {
+                    prepare(super::TextDraw {
+                        command: label,
+                        extent,
+                        transform,
+                        primitives,
+                        frame,
+                        first_batch,
+                    })?;
+                }
+                command += 1;
+                continue;
             }
             if let Some(sprite) = sprites.next_if(|sprite| sprite.at == command) {
                 if let Some(transform) = transform {
@@ -116,6 +146,8 @@ impl Draw2d {
                     .peek()
                     .map_or(total, |sprite| sprite.at)
                     .min(spaces.peek().map_or(total, |span| span.start));
+                #[cfg(feature = "text")]
+                let end = end.min(text.peek().map_or(total, |label| label.at));
                 let next = primitive + (end - command);
                 if let Some(transform) = transform {
                     let start = primitives.len();
@@ -147,6 +179,7 @@ impl Draw2d {
                 command = end;
             }
         }
+        Ok(())
     }
 }
 
@@ -162,6 +195,10 @@ pub(super) struct SpriteCommand {
 pub(crate) enum BatchKind {
     Primitive,
     Sprite(u32),
+    #[cfg(feature = "text")]
+    Text(u8),
+    #[cfg(feature = "text")]
+    TextFallback,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -201,25 +238,42 @@ impl SpriteFrame {
         let Some(positions) = positions else {
             return;
         };
-        let [[left, top], [right, bottom]] = sprite.uv;
+        self.append_quad(
+            positions,
+            sprite.uv,
+            sprite.tint,
+            BatchKind::Sprite(sprite.texture),
+            first_batch,
+        );
+    }
+
+    pub(super) fn append_quad(
+        &mut self,
+        positions: [[f32; 2]; 4],
+        uv: [[f32; 2]; 2],
+        tint: Color,
+        kind: BatchKind,
+        first_batch: usize,
+    ) {
+        let [[left, top], [right, bottom]] = uv;
         let uvs = [[left, top], [left, bottom], [right, top], [right, bottom]];
         let start = self.vertices.len();
         self.vertices
             .extend([0, 1, 2, 2, 1, 3].map(|i| SpriteVertex {
                 position: positions[i],
                 uv: uvs[i],
-                color: sprite.tint.components(),
+                color: tint.components(),
             }));
         append_batch(
             &mut self.batches,
             first_batch,
-            BatchKind::Sprite(sprite.texture),
+            kind,
             start..self.vertices.len(),
         );
     }
 }
 
-fn append_batch(
+pub(super) fn append_batch(
     batches: &mut Vec<Batch>,
     first_batch: usize,
     kind: BatchKind,

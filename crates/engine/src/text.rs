@@ -7,8 +7,11 @@
 
 mod backend;
 mod layout;
+mod raster;
+pub(crate) use layout::GlyphInk;
+pub(crate) use raster::{MaskInfo, RasterError, Rasterizer};
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::error::Error;
 use std::fmt;

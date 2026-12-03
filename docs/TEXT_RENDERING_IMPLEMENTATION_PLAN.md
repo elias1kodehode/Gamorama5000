@@ -2,7 +2,8 @@
 
 011D.2A.1 completed the isolated CPU font and raster probe. Following
 the owner's production approvals, 011D.2A.2 implements the opt-in text
-core and immutable layouts. The GPU and UI stages below remain proposals.
+core and immutable layouts. 011D.2B implements the native text stage below.
+UI and editor capabilities remain deferred.
 [Implemented CPU text API](TEXT_CORE.md)
 
 ## 011D.2A · Validate the dependency, font and layout
@@ -12,6 +13,14 @@ core and immutable layouts. The GPU and UI stages below remain proposals.
 3. If the candidate passes and the owner approves production adoption, introduce an optional `text` engine feature, an engine-owned headless text core for typed faces and positions, and the existing asset root as the file adapter. Keep a private Swash adapter with reusable shape/scale contexts. No platform font discovery. Test validation, path deduplication, ownership, exact logical layout conventions, fallback, stored font lifetime, empty lines, tabs, overhang and reproducibility without a GPU.
 
 ## 011D.2B · Integrate bounded text GPU submission
+
+The approved intermediate checkpoint implemented CPU bucket selection,
+coverage, geometry and atlas admission. After continuation approval, the
+native renderer gained lazy coverage pages, budgeted dirty uploads, ordered
+mixed batches and configured world and overlay drawing. The sandbox demo
+and capture harness use ordinary configured presentation.
+[Production contract](TEXT_RENDERING_ARCHITECTURE.md#011d2b-implementation) ·
+[Demo and owner smoke test](TEXT_CORE.md#native-demo-and-owner-smoke-test)
 
 1. Add the private coverage cache and bounded upload path. Begin with append-only pages, checked geometry, and resident glyph/limit behavior from the architecture proposal. Use one set of frame-local atlas references and the current surface format and device. Track normal redraw, resize, recovery and device resource identity in tests.
 2. Add `draw_layout` to the existing configured layer wrapper. Capture text in the same ordered sequence as shapes and sprites. Keep the update and render APIs and native presentation behavior compatible. Extend the existing textured buffer path using a coverage shader and per-page bind group. Verify adjacency merging, interleaved translucent order, a page switch, world scissor, overlay placement and disjoint cache identity.

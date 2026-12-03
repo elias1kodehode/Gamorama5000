@@ -500,6 +500,16 @@ fixture unmodified with its own OFL notice. Text rendering and UI have
 separate review milestones. [Text contract](TEXT_CORE.md) ·
 [Licensing and provenance](DEPENDENCY_LICENSING.md#011d2a2-text-dependencies)
 
+## 011D.2B bounded renderer preparation
+
+The assignment authorizes a renderer-owned append-only glyph cache with
+stable placements and a logical layout independent of physical ppem.
+This keeps catalog and retained-command ownership independent of GPU
+resources and bounds cold work per redraw. Following intermediate approval,
+native configured presentation uses the existing surface pass and textured
+vertex format, with private R8 coverage resources and a dedicated fragment
+entry point. [Limits and admission policy](TEXT_RENDERING_ARCHITECTURE.md#011d2b-implementation)
+
 ## Future proposals
 
 Procedural audio extensions and explicit backend replacement remain

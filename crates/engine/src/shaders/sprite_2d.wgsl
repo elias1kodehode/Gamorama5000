@@ -16,3 +16,9 @@ fn sprite_vertex(@location(0) position: vec2f, @location(1) uv: vec2f, @location
 fn sprite_fragment(input: VertexOutput) -> @location(0) vec4f {
     return textureSample(image, image_sampler, input.uv) * input.tint;
 }
+
+@fragment
+fn text_fragment(input: VertexOutput) -> @location(0) vec4f {
+    let coverage = textureSample(image, image_sampler, input.uv).r;
+    return vec4f(input.tint.rgb, input.tint.a * coverage);
+}

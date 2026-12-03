@@ -227,31 +227,14 @@ mod tests {
     fn skipped_frames_and_recovered_failures_are_separate_counters() {
         let mut totals = NativeTotals::default();
         let start = Instant::now();
-        let sample = |presented, skipped, recoverable_failures| RenderSample {
-            at: start,
-            geometry: Duration::ZERO,
-            serialization: Duration::ZERO,
-            buffer_growth: Duration::ZERO,
-            write_buffer: Duration::ZERO,
-            acquisition: Duration::ZERO,
-            encoding: Duration::ZERO,
-            submit: Duration::ZERO,
-            present: Duration::ZERO,
-            total: Duration::ZERO,
-            commands: 1,
-            vertices: u64::from(presented) * 6,
-            uploaded_bytes: u64::from(presented) * 144,
-            sprite_commands: 0,
-            sprite_vertices: 0,
-            sprite_vertex_bytes: 0,
-            texture_binds: 0,
-            texture_uploads_total: 0,
-            buffer_capacity: 256,
-            reallocations: 0,
-            draw_calls: u32::from(presented),
-            presented,
-            skipped,
-            recoverable_failures,
+        let sample = |presented, skipped, recoverable_failures| {
+            let mut sample = RenderSample::new(start);
+            sample.presented = presented;
+            sample.skipped = skipped;
+            sample.recoverable_failures = recoverable_failures;
+            sample.vertices = u64::from(presented) * 6;
+            sample.uploaded_bytes = u64::from(presented) * 144;
+            sample
         };
         totals.render(sample(true, false, 1));
         totals.render(sample(false, true, 1));

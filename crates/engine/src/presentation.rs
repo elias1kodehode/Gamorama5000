@@ -46,6 +46,8 @@ pub struct PresentationFrame {
     state: PresentationState,
     input: PresentationInput,
     submitted: bool,
+    #[cfg(feature = "text")]
+    text_budget: text_budget::TextBudget,
 }
 
 impl PresentationFrame {
@@ -57,6 +59,8 @@ impl PresentationFrame {
             state: PresentationState::default(),
             input: PresentationInput::new(),
             submitted: false,
+            #[cfg(feature = "text")]
+            text_budget: Default::default(),
         }
     }
 
@@ -132,12 +136,20 @@ impl PresentationFrame {
 
     /// Records in game world coordinates through the frame's single camera.
     pub fn world(&mut self) -> DrawLayer2d<'_> {
-        DrawLayer2d(&mut self.world)
+        DrawLayer2d(
+            &mut self.world,
+            #[cfg(feature = "text")]
+            &mut self.text_budget,
+        )
     }
 
     /// Records in full-client logical coordinates, above the world and bars.
     pub fn overlay(&mut self) -> DrawLayer2d<'_> {
-        DrawLayer2d(&mut self.overlay)
+        DrawLayer2d(
+            &mut self.overlay,
+            #[cfg(feature = "text")]
+            &mut self.text_budget,
+        )
     }
 
     pub(crate) fn observe(&mut self, size: [u32; 2], scale: f64, drawable: bool) {
@@ -152,6 +164,10 @@ impl PresentationFrame {
         self.world.texture_owner = owner;
         self.overlay.texture_owner = owner;
         self.submitted = true;
+        #[cfg(feature = "text")]
+        {
+            self.text_budget = Default::default();
+        }
     }
 
     pub(crate) fn prepare(&self) -> Option<PreparedPresentation> {
@@ -174,6 +190,11 @@ impl PresentationFrame {
         })
     }
 
+    #[cfg(all(feature = "text", feature = "profiling"))]
+    pub(crate) fn requested_text_glyphs(&self) -> usize {
+        self.text_budget.admitted()
+    }
+
     pub(crate) fn did_present(&mut self, prepared: PreparedPresentation) {
         self.state.did_present(prepared);
     }
@@ -181,9 +202,35 @@ impl PresentationFrame {
 
 /// A drawing scope with object transforms, shapes and sprites. Camera selection
 /// belongs to the frame. A layer has no per-command camera or clear operation.
-pub struct DrawLayer2d<'a>(&'a mut Draw2d);
+pub struct DrawLayer2d<'a>(
+    &'a mut Draw2d,
+    #[cfg(feature = "text")] &'a mut text_budget::TextBudget,
+);
 
 impl DrawLayer2d<'_> {
+    /// Retain a layout with its top-left anchor in the active local coordinates.
+    /// Both layers share a limit of 8,192 drawable glyphs per submitted frame.
+    /// A rejected layout uses no budget. Blank layouts retain no command.
+    #[cfg(feature = "text")]
+    pub fn draw_layout(
+        &mut self,
+        layout: &crate::text::TextLayout,
+        anchor: [f32; 2],
+        tint: Color,
+    ) -> Result<(), TextDrawError> {
+        if !anchor.into_iter().all(f32::is_finite) {
+            return Err(TextDrawError::InvalidAnchor);
+        }
+        match self.1.admit(layout) {
+            text_budget::Admission::Empty => Ok(()),
+            text_budget::Admission::Retain => {
+                self.0.record_layout(layout, anchor, tint);
+                Ok(())
+            }
+            text_budget::Admission::GlyphLimit => Err(TextDrawError::GlyphLimit),
+        }
+    }
+
     pub fn set_transform(&mut self, transform: Transform2d) {
         self.0.set_transform(transform);
     }
@@ -345,3 +392,8 @@ impl NativeViewport {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(feature = "text")]
+mod text_budget;
+#[cfg(feature = "text")]
+pub use text_budget::TextDrawError;

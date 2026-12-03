@@ -1,13 +1,122 @@
 # 2D text architecture
 
-**011D.2A.2 production status.** The optional `text` feature implements
-the CPU file admission, identity, shaping, measurement and immutable layout
-stages below. The engine-private Swash adapter reads outlines for logical
-ink measurement. Bitmap rasterization, cache, atlas, ordered draw commands
-and GPU composition remain proposals for a later assignment.
+The opt-in text feature provides font admission, shaping, immutable layouts
+and text drawing in native configured presentation. The sandbox forwards
+the feature for its text demo. [Public API and smoke test](TEXT_CORE.md)
 [Implemented CPU text API](TEXT_CORE.md)
 
 **011D.1 research recommendation, pending review and approval.** Use Swash 0.2.10 privately for font-face access, shaping and outline coverage. Keep font ownership, layout, caching, ordered geometry and GPU composition in Gamorama5000. Start with deterministic left-to-right Latin text, a bundled static font, and on-demand grayscale coverage in bounded renderer-owned pages. The baseline is `4a57269ecb4209a2615353e1ea997c10c04e1824` with wgpu 30.0.2. Only the synthetic cache model was compiled. Library behavior is drawn from public package source and documentation. [Evidence sources and dependency evaluation](../experiments/text-rendering/SOURCES.md)
+
+## 011D.2B implementation
+
+Overlay ppem uses the layout em, object magnitude and observed physical
+display scale. World ppem uses the magnitude of the configured camera/object
+transform and the larger ratio of native viewport size to reference extent.
+The native viewport dimensions include the rounding used for rendering.
+For a similarity followed by an axis scale, that larger ratio gives the
+maximum stretch over all directions. The text feature retains the authored
+uniform scale through composition so rotation round-off cannot move an
+exact boundary into the next bucket. Transform equality still compares the
+linear coefficients and translation. Translation and scissor bounds do
+not enter the calculation. The bucket table and examples appear below.
+
+The rasterizer scales an admitted static outline unhinted at zero phase.
+Swash can decode composite outlines and allocate points, verbs and scaler
+scratch before the adapter can check the resulting 16,384-point and
+8,192-coordinate-magnitude limits. Zeno can process paths and allocate
+scratch while inspecting or filling them. The adapter inspects the alpha
+mask dimensions before reserving coverage. It checks both additions for
+the guard and the byte product, clears one tightly packed padded tile,
+then renders directly into its interior with the padded row pitch.
+At most 65,536 coverage bytes are active in this tile. The existing
+application-controlled font trust boundary still applies.
+
+The renderer-local cache keys on catalog/slot, glyph ID and ppem.
+Each slot represents exactly one validated index-zero face. Grayscale,
+unhinted outlines and zero phase are invariant across entries. A valid
+glyph-zero outline has ordinary coverage and retains its missing status.
+Layout finalization indexes drawable glyphs in shaping order. Configured
+preparation visits that index, so whitespace and known empty outlines cost
+no glyph lookup or atlas storage. The CPU cache can still record bounded
+empty entries when queried directly. Missing and unavailable box descriptors generate four
+nonoverlapping local rectangles. A scaled outline failure produces a
+typed rejection and preserves the logical advance.
+
+Shelf placement tries existing pages in index order, then one new page.
+Each dirty tile includes its four zero guards. A candidate becomes resident
+only after the upload callback accepts all its bytes. Callback failure
+aborts preparation with the cursor, occupancy and entry unchanged. The CPU
+tests use a memory consumer. The padded quad starts at the glyph origin
+plus `(left - 1, -top - 1) * local_em / ppem` and spans the padded width
+and height at that ratio. UV endpoints are the padded texel edges divided
+by 512. Shaping offsets and line alignment are already in the origin.
+
+| Bound | Production behavior |
+| --- | --- |
+| Four 512 × 512 append-only pages | Placement is stable for the renderer lifetime. A failed fit is remembered for that key. Smaller glyphs can still use residual space. Full raw R8 pixel payload is 1 MiB. GPU allocation overhead, backend scratch and allocator capacity are separate. |
+| 256 × 256 padded glyph | Larger results become permanent dimension-limit rejections before coverage allocation. |
+| 4,096 entries | Resident, empty and permanent-rejection records share this cap. New keys at capacity are rejected before rasterization. Hits remain usable. |
+| 64 attempts per redraw | Failed scaling also spends an attempt. Cached outcomes and known empty outlines spend none. |
+| 256 KiB accepted per redraw | The budget charges actual padded bytes. Temporary budget or fallible allocation failure permits a later retry. An over-budget candidate leaves its shelf available. |
+| 8,192 drawable glyphs per configured frame | Both layers share one quota. Admission accepts or rejects a whole layout. Zero-drawable submissions need no retained command. Each retained command costs at least one drawable slot. |
+
+### Native resources and ordering
+
+The renderer checks that the adapter supports filterable R8Unorm for
+sampling and COPY_DST. It lazily creates 512-square, single-mip pages and
+binds them with a linear clamp-to-edge sampler. Tightly packed
+`Queue::write_texture` rows include both guards; the 256-byte row alignment
+rule for buffer-to-texture copies does not apply to this API. The engine
+issues no full-page initialization upload. wgpu is responsible for
+initializing unwritten subresources and may perform internal clears and
+repacking. The 256 KiB redraw budget covers dirty initialized tile bytes
+accepted by the CPU atlas. Successful queue-write bytes are tracked
+separately. Neither value measures driver allocation or actual bus traffic.
+
+Queue writes enter the existing queue before dependent draw encoding.
+Resource creation and writes run within checked GPU error scopes. Failed
+writes leave the proposed tile unpublished and propagate a render error.
+The underlying application texture registry keeps its original resource
+lifecycle. Glyph pages and the cache live on the renderer and drop with it.
+Surface resize and recreation keep pages while retaining the same device.
+A changed surface format rebuilds the coverage pipeline.
+
+Retained text commands share immutable layouts and carry the local anchor
+and tint. Transform spans capture the object transform in command order.
+The renderer joins the existing ordered primitive and sprite traversal.
+Adjacent coverage batches can merge only on the same page and layer.
+Fallback rectangles use the primitive pipeline at their glyph's position
+in the stream. World text follows the camera and uses the world scissor.
+Overlay text follows full-client logical coordinates and draws above world
+content and bars. Native configured presentation exposes the text API.
+Legacy `Draw2d` has its existing primitive and sprite operations.
+
+The coverage fragment returns
+`vec4(tint.rgb, tint.a * textureSample(mask, sampler, uv).r)`.
+R8Unorm coverage is linear. Existing straight-alpha source-over blending
+applies coverage and tint alpha once. The pass shares the existing target
+and textured vertex buffer with sprites.
+
+### Counters and failure policy
+
+With `text,profiling`, `RenderSample::text` includes per-redraw submission,
+cache, raster, glyph, successful write, page creation, vertex and batch
+counters. Empty outlines in retained layouts are counted without traversal.
+Missing counts cover emitted glyph-zero and generated missing-box
+outcomes. Raster failures include unavailable source outlines and permanent
+adapter rejections. A cache hit can return either a resident or remembered
+rejection. Page count, metadata entry count and padded occupied area are
+lifetime totals for the live renderer. Layout creation is separate from
+renderer preparation. Raster, atlas upload CPU time and text geometry are
+subsets of the renderer's CPU preparation interval.
+
+Budget-deferred glyphs are omitted for that redraw and can be retried.
+Permanent rejections omit coverage, preserve advances and avoid repeat
+raster work. Font fallback boxes still produce geometry when requested.
+The first implementation has append-only shelves. Content that exceeds
+the cache over its renderer lifetime can encounter permanent omissions.
+
+The sections below preserve the original 011D.1 design and probe context.
 
 ## Responsibilities and boundaries
 

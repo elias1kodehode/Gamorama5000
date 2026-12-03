@@ -36,6 +36,8 @@ macro_rules! measure_stage {
 }
 
 mod sprites;
+#[cfg(feature = "text")]
+mod text;
 
 pub(crate) enum RenderFrame<'a> {
     Legacy(&'a mut Draw2d),
@@ -101,6 +103,9 @@ pub(crate) struct Renderer {
     upload_bytes: VertexBytes,
     vertex_buffer: Option<wgpu::Buffer>,
     sprites: Option<sprites::SpriteRenderer>,
+    textured: sprites::TexturedBuffer,
+    #[cfg(feature = "text")]
+    text: Option<text::NativeText>,
     presentation_started: Instant,
     frames_presented: u64,
     gpu_error: Arc<OnceLock<String>>,
@@ -163,6 +168,9 @@ impl Renderer {
             upload_bytes: VertexBytes::default(),
             vertex_buffer: None,
             sprites: None,
+            textured: Default::default(),
+            #[cfg(feature = "text")]
+            text: None,
             presentation_started: Instant::now(),
             frames_presented: 0,
             gpu_error,
@@ -347,8 +355,16 @@ impl Renderer {
         if config.format != self.pipeline_format {
             self.pipeline = geometry_pipeline(&self.device, config.format);
             if let Some(sprites) = &mut self.sprites {
-                sprites.pipeline =
-                    sprites::pipeline(&self.device, config.format, &sprites.store.layout);
+                sprites.pipeline = sprites::pipeline(
+                    &self.device,
+                    config.format,
+                    &sprites.store.layout,
+                    "sprite_fragment",
+                );
+            }
+            #[cfg(feature = "text")]
+            if let Some(text) = &mut self.text {
+                text.update_target(&self.device, config.format);
             }
             self.pipeline_format = config.format;
             self.check_error()?;
@@ -485,10 +501,38 @@ impl Renderer {
                 let Some(prepared) = drawing.prepare() else {
                     return Ok(());
                 };
+                #[cfg(feature = "text")]
+                if self.text.is_none() && (drawing.world.has_text() || drawing.overlay.has_text()) {
+                    self.text = Some(text::NativeText::new(
+                        &self.adapter,
+                        &self.device,
+                        self.pipeline_format,
+                    )?);
+                }
+                #[cfg(feature = "text")]
+                if let Some(text) = &mut self.text {
+                    text.begin_redraw(
+                        #[cfg(feature = "profiling")]
+                        profile.is_some(),
+                    );
+                }
                 let at_overlay = measure_stage!(profile, geometry, {
                     self.vertices.clear();
                     self.sprite_frame.vertices.clear();
                     self.sprite_frame.batches.clear();
+                    #[cfg(feature = "text")]
+                    let mut world_text = |draw: crate::drawing::TextDraw<'_>| {
+                        self.text
+                            .as_mut()
+                            .expect("retained text has a renderer")
+                            .append(
+                                &self.device,
+                                &self.queue,
+                                prepared.mapping.metrics(),
+                                Some(prepared.viewport),
+                                draw,
+                            )
+                    };
                     drawing.world.append_layer(
                         LayerProjection::Configured {
                             extent: prepared.mapping.reference_extent(),
@@ -496,8 +540,23 @@ impl Renderer {
                         },
                         &mut self.vertices,
                         &mut self.sprite_frame,
-                    );
+                        #[cfg(feature = "text")]
+                        Some(&mut world_text),
+                    )?;
                     let at_overlay = self.sprite_frame.batches.len();
+                    #[cfg(feature = "text")]
+                    let mut overlay_text = |draw: crate::drawing::TextDraw<'_>| {
+                        self.text
+                            .as_mut()
+                            .expect("retained text has a renderer")
+                            .append(
+                                &self.device,
+                                &self.queue,
+                                prepared.mapping.metrics(),
+                                None,
+                                draw,
+                            )
+                    };
                     drawing.overlay.append_layer(
                         LayerProjection::Configured {
                             extent: prepared.mapping.metrics().logical_size(),
@@ -505,9 +564,25 @@ impl Renderer {
                         },
                         &mut self.vertices,
                         &mut self.sprite_frame,
-                    );
-                    at_overlay
-                });
+                        #[cfg(feature = "text")]
+                        Some(&mut overlay_text),
+                    )?;
+                    Ok::<_, String>(at_overlay)
+                })?;
+                #[cfg(all(feature = "text", feature = "profiling"))]
+                if let (Some(sample), Some(text)) = (profile.as_deref_mut(), self.text.as_ref()) {
+                    sample.text = text.sample();
+                    sample.text.requested = drawing.requested_text_glyphs() as u32;
+                    sample.text.batches = self
+                        .sprite_frame
+                        .batches
+                        .iter()
+                        .filter(|batch| {
+                            matches!(batch.kind, BatchKind::Text(_) | BatchKind::TextFallback)
+                        })
+                        .count() as u32;
+                }
+
                 (
                     Encoding {
                         background: prepared.background,
@@ -523,11 +598,7 @@ impl Renderer {
             profile.as_deref_mut(),
         )?;
         if encoding.batched && !self.sprite_frame.vertices.is_empty() {
-            let sprites = self
-                .sprites
-                .as_mut()
-                .ok_or("Sprite frame has no texture registry")?;
-            sprites.upload(
+            self.textured.upload(
                 &self.device,
                 &self.queue,
                 &self.sprite_frame,
@@ -644,16 +715,15 @@ impl Renderer {
         for batch in batches {
             match batch.kind {
                 BatchKind::Primitive => {
-                    let buffer = self
-                        .vertex_buffer
-                        .as_ref()
-                        .expect("primitive batch has a buffer");
-                    pass.set_pipeline(&self.pipeline);
-                    pass.set_vertex_buffer(0, buffer.slice(..));
+                    self.bind_primitive(pass);
                 }
                 BatchKind::Sprite(texture) => {
                     let sprites = self.sprites.as_ref().expect("sprite batch has a pipeline");
-                    let buffer = sprites.buffer.as_ref().expect("sprite batch has a buffer");
+                    let buffer = self
+                        .textured
+                        .buffer
+                        .as_ref()
+                        .expect("sprite batch has a buffer");
                     let binding = sprites
                         .store
                         .binding(texture)
@@ -662,19 +732,41 @@ impl Renderer {
                     pass.set_bind_group(0, binding, &[]);
                     pass.set_vertex_buffer(0, buffer.slice(..));
                 }
+                #[cfg(feature = "text")]
+                BatchKind::Text(page) => {
+                    let text = self.text.as_ref().expect("text batch has a renderer");
+                    let buffer = self
+                        .textured
+                        .buffer
+                        .as_ref()
+                        .expect("text batch has a buffer");
+                    let binding = text
+                        .binding(page)
+                        .ok_or("Text batch references an unpublished atlas page")?;
+                    pass.set_pipeline(&text.pipeline);
+                    pass.set_bind_group(0, binding, &[]);
+                    pass.set_vertex_buffer(0, buffer.slice(..));
+                }
+                #[cfg(feature = "text")]
+                BatchKind::TextFallback => self.bind_primitive(pass),
             }
             pass.draw(batch.vertices.start as u32..batch.vertices.end as u32, 0..1);
         }
         Ok(())
     }
+    fn bind_primitive(&self, pass: &mut wgpu::RenderPass<'_>) {
+        let buffer = self
+            .vertex_buffer
+            .as_ref()
+            .expect("primitive batch has a buffer");
+        pass.set_pipeline(&self.pipeline);
+        pass.set_vertex_buffer(0, buffer.slice(..));
+    }
+
     #[cfg(feature = "profiling")]
     fn vertex_capacity(&self) -> u64 {
         self.vertex_buffer.as_ref().map_or(0, wgpu::Buffer::size)
-            + self
-                .sprites
-                .as_ref()
-                .and_then(|sprites| sprites.buffer.as_ref())
-                .map_or(0, wgpu::Buffer::size)
+            + self.textured.buffer.as_ref().map_or(0, wgpu::Buffer::size)
     }
 }
 

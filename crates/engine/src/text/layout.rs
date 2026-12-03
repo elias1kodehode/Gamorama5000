@@ -117,6 +117,35 @@ impl Error for PlacementError {}
 pub struct TextLayout(Arc<LayoutData>);
 
 impl TextLayout {
+    pub(crate) fn glyphs(&self) -> &[Glyph] {
+        &self.0.glyphs
+    }
+
+    pub(crate) fn drawable_count(&self) -> usize {
+        self.0.drawable_indices.len()
+    }
+
+    #[cfg(feature = "profiling")]
+    pub(crate) fn empty_outline_count(&self) -> usize {
+        self.0.empty_outline_count
+    }
+
+    pub(crate) fn drawable_indices(&self) -> impl Iterator<Item = usize> + '_ {
+        self.0.drawable_indices.iter().copied().map(usize::from)
+    }
+
+    pub(crate) fn font(&self) -> FontHandle {
+        self.0.font
+    }
+
+    pub(crate) fn local_em(&self) -> f32 {
+        self.0.style.size
+    }
+
+    pub(super) fn face(&self) -> &Face {
+        &self.0.face
+    }
+
     /// The unchanged UTF-8 source, including separators and tabs.
     pub fn text(&self) -> &str {
         &self.0.text
@@ -194,27 +223,14 @@ impl HorizontalAlign {
 
 struct LayoutData {
     font: FontHandle,
-    #[allow(
-        dead_code,
-        reason = "Owned face and local size for deferred rasterization"
-    )]
     face: Arc<Face>,
-    #[allow(
-        dead_code,
-        reason = "Owned face and local size for deferred rasterization"
-    )]
     style: TextStyle,
     text: String,
     metrics: TextMetrics,
-    #[allow(
-        dead_code,
-        reason = "Positioned glyphs and line spans retained for deferred rendering"
-    )]
+    drawable_indices: Vec<u16>,
+    #[cfg(feature = "profiling")]
+    empty_outline_count: usize,
     glyphs: Vec<Glyph>,
-    #[allow(
-        dead_code,
-        reason = "Positioned glyphs and line spans retained for deferred rendering"
-    )]
     lines: Vec<Line>,
 }
 
@@ -223,17 +239,17 @@ struct LayoutData {
     dead_code,
     reason = "Source, glyph ID and placement retained for deferred rendering"
 )]
-struct Glyph {
-    id: u16,
+pub(crate) struct Glyph {
+    pub(crate) id: u16,
     source: Range<usize>,
-    origin: [f32; 2],
+    pub(crate) origin: [f32; 2],
     offset: [f32; 2],
     advance: f32,
-    ink: GlyphInk,
+    pub(crate) ink: GlyphInk,
 }
 
 #[derive(Debug)]
-enum GlyphInk {
+pub(crate) enum GlyphInk {
     Whitespace,
     EmptyOutline,
     Outline([f32; 4]),
@@ -295,6 +311,9 @@ pub(super) fn build(
             ..TextMetrics::default()
         },
         glyphs: Vec::new(),
+        drawable_indices: Vec::new(),
+        #[cfg(feature = "profiling")]
+        empty_outline_count: 0,
         lines: Vec::new(),
     };
     if input.is_empty() {
@@ -409,6 +428,16 @@ impl LayoutData {
                 return Err(LayoutError::InvalidBackendOutput);
             }
             line.advance += f64::from(advance);
+            #[cfg(feature = "profiling")]
+            {
+                self.empty_outline_count += usize::from(matches!(ink, GlyphInk::EmptyOutline));
+            }
+            if ink.bounds().is_some() {
+                self.drawable_indices
+                    .try_reserve(1)
+                    .map_err(|_| LayoutError::Allocation)?;
+                self.drawable_indices.push(self.glyphs.len() as u16);
+            }
             self.glyphs.push(Glyph {
                 id: glyph.id,
                 source,

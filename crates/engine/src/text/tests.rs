@@ -1,20 +1,20 @@
 use super::*;
 use std::path::Path;
 
-pub(super) const FONT: &[u8] =
+pub(crate) const FONT: &[u8] =
     include_bytes!("../../../../sandbox/assets/fonts/noto-sans-regular.ttf");
-pub(super) const STYLE: TextStyle = TextStyle {
+pub(crate) const STYLE: TextStyle = TextStyle {
     size: 18.0,
     line_align: HorizontalAlign::Start,
 };
 
-pub(super) fn catalog() -> (Fonts, FontHandle) {
+pub(crate) fn catalog() -> (Fonts, FontHandle) {
     let mut fonts = Fonts::new();
     let font = fonts.register(Arc::from(FONT), 0).unwrap();
     (fonts, font)
 }
 
-pub(super) fn table(bytes: &[u8], tag: &[u8; 4]) -> (usize, usize) {
+pub(crate) fn table(bytes: &[u8], tag: &[u8; 4]) -> (usize, usize) {
     let count = usize::from(u16::from_be_bytes(bytes[4..6].try_into().unwrap()));
     let entry = (0..count)
         .map(|index| 12 + index * 16)

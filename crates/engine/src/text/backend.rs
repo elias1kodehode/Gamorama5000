@@ -50,7 +50,7 @@ impl Face {
         })
     }
 
-    fn borrowed(&self) -> FontRef<'_> {
+    pub(super) fn borrowed(&self) -> FontRef<'_> {
         FontRef {
             data: &self.bytes,
             offset: self.offset,

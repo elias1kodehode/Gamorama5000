@@ -1,10 +1,20 @@
 /// A 2D similarity transform. Points are uniformly scaled, rotated clockwise
 /// for positive angles, then translated. Angles are in radians.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug)]
 pub struct Transform2d {
     // Multiplication by a + bi represents scale and rotation together.
     linear: [f64; 2],
     translation: [f64; 2],
+    // Preserve the supplied magnitude for discrete text resolution decisions.
+    // Recovering it from sin/cos can cross an exact bucket edge by one ULP.
+    #[cfg(feature = "text")]
+    pub(crate) uniform_scale: f64,
+}
+
+impl PartialEq for Transform2d {
+    fn eq(&self, other: &Self) -> bool {
+        self.linear == other.linear && self.translation == other.translation
+    }
 }
 
 impl Default for Transform2d {
@@ -17,6 +27,8 @@ impl Transform2d {
     pub const IDENTITY: Self = Self {
         linear: [1.0, 0.0],
         translation: [0.0, 0.0],
+        #[cfg(feature = "text")]
+        uniform_scale: 1.0,
     };
 
     /// Creates a transform from translation, rotation in radians and positive
@@ -26,7 +38,12 @@ impl Transform2d {
             return None;
         }
         let (sin, cos) = rotation.sin_cos();
-        Self::from_parts([scale * cos, scale * sin], translation)
+        Self::from_parts(
+            [scale * cos, scale * sin],
+            translation,
+            #[cfg(feature = "text")]
+            scale,
+        )
     }
 
     /// Applies scale, rotation and translation to a finite point.
@@ -42,9 +59,13 @@ impl Transform2d {
 
     /// Combines transforms in parent-child order. The child is applied first.
     pub fn compose(self, child: Self) -> Option<Self> {
+        #[cfg(feature = "text")]
+        let uniform_scale = self.uniform_scale * child.uniform_scale;
         Self::from_parts(
             multiply(self.linear, child.linear),
             self.transform_point(child.translation)?,
+            #[cfg(feature = "text")]
+            uniform_scale,
         )
     }
 
@@ -53,17 +74,28 @@ impl Transform2d {
         let scale = self.scale();
         let [a, b] = self.linear;
         let inverse = [(a / scale) / scale, (-b / scale) / scale];
-        Self::from_parts(inverse, multiply(inverse, self.translation.map(|v| -v)))
+        Self::from_parts(
+            inverse,
+            multiply(inverse, self.translation.map(|v| -v)),
+            #[cfg(feature = "text")]
+            self.uniform_scale.recip(),
+        )
     }
 
     pub(crate) fn scale(self) -> f64 {
         self.linear[0].hypot(self.linear[1])
     }
 
-    fn from_parts(linear: [f64; 2], translation: [f64; 2]) -> Option<Self> {
+    fn from_parts(
+        linear: [f64; 2],
+        translation: [f64; 2],
+        #[cfg(feature = "text")] uniform_scale: f64,
+    ) -> Option<Self> {
         let transform = Self {
             linear,
             translation: finite(translation)?,
+            #[cfg(feature = "text")]
+            uniform_scale,
         };
         let scale = transform.scale();
         (scale.is_finite() && scale > 0.0).then_some(transform)
@@ -132,9 +164,13 @@ impl Camera2d {
         object: Transform2d,
         center: [f64; 2],
     ) -> Option<Transform2d> {
+        #[cfg(feature = "text")]
+        let uniform_scale = object.uniform_scale * self.zoom;
         Transform2d::from_parts(
             multiply(self.inverse_rotation(), object.linear).map(|v| v * self.zoom),
             self.world_to_view(object.translation, center)?,
+            #[cfg(feature = "text")]
+            uniform_scale,
         )
     }
 
@@ -173,6 +209,15 @@ mod tests {
         for (a, b) in actual.into_iter().zip(expected) {
             assert!((a - b).abs() < 1e-10, "{actual:?} != {expected:?}");
         }
+    }
+
+    #[test]
+    #[cfg(feature = "text")]
+    fn raster_magnitude_does_not_change_transform_equality() {
+        let mut transform = Transform2d::IDENTITY;
+        transform.uniform_scale = transform.uniform_scale.next_up();
+        assert_eq!(transform, Transform2d::IDENTITY);
+        assert_ne!(transform, Transform2d::new([1.0, 0.0], 0.0, 1.0).unwrap());
     }
 
     #[test]

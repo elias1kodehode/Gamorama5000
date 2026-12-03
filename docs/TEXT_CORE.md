@@ -157,13 +157,60 @@ have separate memory costs. The backend can allocate internal scratch
 while decoding a glyph before the adapter checks the resulting outline.
 Ordinary allocation limitations of `Arc` and third-party code still apply.
 
-## Future rendering boundary
+## Renderer preparation
 
-A future renderer will consume the same stored face identity, layout size,
-positions, source ranges, advances and glyph outcomes used for measurement.
-An ordered text command would retain a layout and supply anchor, transform
-and tint. Rasterization can then choose a physical size using DPI and the
-render transform, use the face's private stable backend key, and skip
-blank glyphs. The first-party fallback box is a CPU layout descriptor.
-Coverage masks, glyph atlases, draw commands, wrapping, automatic font
-fallback, bidi and UI are deferred.
+The private raster adapter borrows the face from the layout and reuses its
+Swash cache key. Each renderer cache owns its scaling context, outline,
+raster scratch and one reusable coverage tile. The application can drop
+the catalog after shaping. Cached entries store numeric identity and
+placement. Only a retained layout or catalog keeps the font bytes alive.
+
+The renderer uses each positioned origin directly. Layouts retain a compact
+index of drawable glyphs. Measuring and anchoring remain in logical units.
+[Atlas, geometry and diagnostics](TEXT_RENDERING_ARCHITECTURE.md#011d2b-implementation)
+
+## Drawing retained layouts
+
+`DrawLayer2d::draw_layout` is available in configured world and overlay
+layers. The anchor is the top-left layout origin in the active object
+coordinates. Use `anchor_at_baseline` for baseline placement or `anchor_in`
+to align in a rectangle.
+
+```rust
+use gamorama5000_engine::presentation::{PresentationFrame, TextDrawError};
+use gamorama5000_engine::text::TextLayout;
+use gamorama5000_engine::Color;
+
+fn draw(frame: &mut PresentationFrame, title: &TextLayout, marker: &TextLayout)
+    -> Result<(), TextDrawError>
+{
+    frame.world().draw_layout(marker, [400.0, 300.0], Color::WHITE)?;
+    frame.overlay().draw_layout(title, [16.0, 12.0], Color::WHITE)?;
+    Ok(())
+}
+```
+
+Create static layouts during initialization and submit references on each
+update. Rebuild changing labels when their text changes. A submission
+retains a shared layout and consumes its drawable count from the frame's
+8,192-glyph quota. Invalid anchors or over-budget submissions return a
+typed error and append nothing. Blank layouts retain no command.
+
+## Native demo and owner smoke test
+
+```powershell
+cargo run --locked --offline --release -p gamorama5000-sandbox --features text -- --text-demo
+```
+
+Check the title, the changing survival time and gold balance, and the
+Norwegian letters and accents. The two accented forms should agree.
+The missing Latin character uses the fixture's glyph-zero design.
+Use arrows to pan, Q and E to rotate, Z and X to zoom, and R to reset.
+The centered blue label moves with the camera while the HUD stays at
+the top left. After resetting the camera, widen the window to see the
+gold world label clipped at the viewport edge. The gold overlay phrase
+blends over the blue sprite, and the translucent rectangle overlays both.
+
+The automated Windows run adds `--validation-sequence`. It captures
+initial, moved-camera and resized frames. The separate optimized run
+uses `--measure` with features `text,profiling`. [Reproduction scripts](../experiments/native-text)

@@ -25,6 +25,13 @@ pub enum ProfileControl {
 
 /// Measurements emitted from the application thread.
 #[derive(Debug)]
+#[cfg_attr(
+    feature = "text",
+    allow(
+        clippy::large_enum_variant,
+        reason = "Inline samples avoid a heap allocation per redraw"
+    )
+)]
 pub enum ProfileEvent {
     Started(WindowSample),
     Update(UpdateSample),
@@ -88,10 +95,13 @@ pub struct RenderSample {
     pub presented: bool,
     pub skipped: bool,
     pub recoverable_failures: u32,
+    #[cfg(feature = "text")]
+    pub text: TextRenderSample,
 }
 
 impl RenderSample {
-    pub(crate) fn new(at: Instant) -> Self {
+    /// Constructs an empty sample at the supplied completion timestamp.
+    pub fn new(at: Instant) -> Self {
         Self {
             at,
             geometry: Duration::ZERO,
@@ -117,8 +127,41 @@ impl RenderSample {
             presented: false,
             skipped: false,
             recoverable_failures: 0,
+            #[cfg(feature = "text")]
+            text: TextRenderSample::default(),
         }
     }
+}
+
+/// Text counters for one prepared redraw. Page, occupancy and entry counts
+/// describe renderer lifetime state. Durations measure CPU work.
+#[cfg(feature = "text")]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TextRenderSample {
+    pub requested: u32,
+    pub cache_hits: u32,
+    pub cache_misses: u32,
+    pub raster_attempts: u32,
+    pub new_residents: u32,
+    pub empty: u32,
+    pub deferred: u32,
+    pub rejected: u32,
+    pub fallback: u32,
+    pub missing: u32,
+    pub raster_failures: u32,
+    pub atlas_pages: usize,
+    pub cache_entries: usize,
+    pub padded_occupied_area: usize,
+    pub accepted_coverage_bytes: usize,
+    /// Bytes passed to successful dirty texture writes, including guards.
+    pub queue_coverage_bytes: usize,
+    pub queue_writes: u32,
+    pub pages_created: u32,
+    pub vertices: u32,
+    pub batches: u32,
+    pub raster: Duration,
+    pub upload: Duration,
+    pub geometry: Duration,
 }
 
 /// Measurements for one pass through the CPU-only drawing path.

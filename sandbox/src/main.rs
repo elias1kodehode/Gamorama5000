@@ -18,6 +18,8 @@ mod physics_lab;
 mod physics_scene_demo;
 mod scene_demo;
 mod sprites;
+#[cfg(feature = "text")]
+mod text_demo;
 mod viewport_demo;
 mod world;
 
@@ -37,6 +39,7 @@ fn main() -> ExitCode {
             "--primitives"
             | "--sprites"
             | "--viewport-demo"
+            | "--text-demo"
             | "--ecs"
             | "--scene"
             | "--physics"
@@ -52,6 +55,7 @@ fn main() -> ExitCode {
             println!(
                 "Run the world camera demo, --sprites for textured drawing, --primitives for the original scene, --ecs for particles, --scene [--scene-file PATH] for the authored arena, --physics for rigid bodies, or --physics-scene [--scene-file PATH] [--save-file PATH] for authored rigid bodies. --physics-interaction adds event and mouse query overlays to the authored scene."
             );
+            println!("--text-demo opens the native text demonstration with the text feature.");
             println!("--physics-lab opens the interactive 2D physics laboratory.");
             println!(
                 "--viewport-demo opens the direct world and overlay presentation demonstration."
@@ -110,6 +114,19 @@ fn main() -> ExitCode {
             );
         }
         Some("--sprites") => return exit_with(sprites::run(config)),
+        #[cfg(feature = "text")]
+        Some("--text-demo") => {
+            let option = arguments.next();
+            if arguments.next().is_some() {
+                return ExitCode::FAILURE;
+            }
+            return exit_with(text_demo::run(config, option.as_deref()));
+        }
+        #[cfg(not(feature = "text"))]
+        Some("--text-demo") => {
+            eprintln!("The text demonstration requires the text feature.");
+            return ExitCode::FAILURE;
+        }
         Some("--viewport-demo") => {
             let sequence = arguments.next();
             if sequence

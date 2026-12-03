@@ -1,5 +1,9 @@
 mod geometry;
 mod sprites;
+#[cfg(feature = "text")]
+mod text;
+#[cfg(feature = "text")]
+pub(crate) use text::{PrepareText, TextCommand, TextDraw};
 
 use sprites::SpriteCommand;
 pub(crate) use sprites::{Batch, BatchKind, LayerProjection, SpriteFrame};
@@ -44,6 +48,8 @@ impl Color {
 pub struct Draw2d {
     commands: Vec<DrawCommand>,
     sprites: Vec<SpriteCommand>,
+    #[cfg(feature = "text")]
+    text: Vec<TextCommand>,
     pub(crate) texture_owner: Option<u64>,
     spaces: Vec<DrawSpan>,
     viewport: (f32, f32),
@@ -56,6 +62,8 @@ impl Default for Draw2d {
         Self {
             commands: Vec::new(),
             sprites: Vec::new(),
+            #[cfg(feature = "text")]
+            text: Vec::new(),
             texture_owner: None,
             spaces: Vec::new(),
             viewport: (0.0, 0.0),
@@ -239,6 +247,8 @@ impl Draw2d {
     pub(crate) fn begin_frame(&mut self, viewport: (f32, f32)) {
         self.commands.clear();
         self.sprites.clear();
+        #[cfg(feature = "text")]
+        self.text.clear();
         self.spaces.clear();
         self.viewport = viewport;
         self.clear_color = Color::BLACK;
@@ -249,7 +259,10 @@ impl Draw2d {
     }
 
     pub(crate) fn command_count(&self) -> usize {
-        self.commands.len() + self.sprites.len()
+        let count = self.commands.len() + self.sprites.len();
+        #[cfg(feature = "text")]
+        let count = count + self.text.len();
+        count
     }
 
     pub(crate) fn has_sprites(&self) -> bool {
