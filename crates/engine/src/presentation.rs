@@ -47,6 +47,8 @@ pub struct PresentationFrame {
     input: PresentationInput,
     submitted: bool,
     #[cfg(feature = "text")]
+    update_id: u64,
+    #[cfg(feature = "text")]
     text_budget: text_budget::TextBudget,
 }
 
@@ -59,6 +61,8 @@ impl PresentationFrame {
             state: PresentationState::default(),
             input: PresentationInput::new(),
             submitted: false,
+            #[cfg(feature = "text")]
+            update_id: 0,
             #[cfg(feature = "text")]
             text_budget: Default::default(),
         }
@@ -167,7 +171,16 @@ impl PresentationFrame {
         #[cfg(feature = "text")]
         {
             self.text_budget = Default::default();
+            self.update_id = self
+                .update_id
+                .checked_add(1)
+                .expect("update identity exhausted");
         }
+    }
+
+    #[cfg(feature = "text")]
+    pub(crate) fn update_id(&self) -> u64 {
+        self.update_id
     }
 
     pub(crate) fn prepare(&self) -> Option<PreparedPresentation> {

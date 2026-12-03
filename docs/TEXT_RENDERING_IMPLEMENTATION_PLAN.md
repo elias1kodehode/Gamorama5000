@@ -2,8 +2,8 @@
 
 011D.2A.1 completed the isolated CPU font and raster probe. Following
 the owner's production approvals, 011D.2A.2 implements the opt-in text
-core and immutable layouts. 011D.2B implements the native text stage below.
-UI and editor capabilities remain deferred.
+core and immutable layouts. 011D.2B implements native text. 011D.3 adds
+the minimal overlay UI. Editor capabilities remain deferred.
 [Implemented CPU text API](TEXT_CORE.md)
 
 ## 011D.2A · Validate the dependency, font and layout
@@ -85,8 +85,10 @@ let mut draw_labels = |frame: &mut PresentationFrame| {
 
 `metrics()` supplies logical layout size, first-baseline offset and optional ink bounds from that same immutable layout. For a changing timer, rebuild only when the displayed value changes. Each draw owns a cheap clone of the layout snapshot through command retention. The app sees synchronous input and capacity errors while an individual raster or upload failure discovered during rendering follows the documented fallback and diagnostic policy.
 
-## Gate before 011D.3
+## 011D.3 · Minimal native UI
 
-The text renderer needs trustworthy measurement, explicit placement and alignment, predictable glyph fallback, bounded storage, and ordered native overlay rendering. A label should be drawable outside UI. The initial UI can compose labels with rectangles and simple panel geometry. Use the same client-logical rectangles for placement and hit checks with `frame.pointer_button_events()`, taking `event.position()?.logical()` and accounting for unavailable positions, overflow and focus loss. A bar can host a shop button. Keep world picking independent of overlay hit checks. The UI design decides interaction order and capture policy.
-
-The planned UI scope is HUD labels, buttons, panels, start/game-over screens and a shop menu. Word wrap, paragraph bidi, automatic fallback, advanced line breaking, interactive editing, grapheme carets, IME, emoji, variable axes, outlines/MSDF, hot reload, offscreen rendering, styling languages and retained widget trees are deferred. The next approved stage can use the measurement and draw contract without taking ownership of font resources or the renderer.
+The text feature exposes overlay placement, labels, panels, ordered
+buttons and modal capture. The demo uses application-owned layouts and
+screen state for a HUD, a start screen, a shop and a game-over screen.
+Text editing, automatic layout and retained widget trees are deferred.
+[Minimal UI contract](NATIVE_UI.md)

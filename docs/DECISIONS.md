@@ -510,6 +510,15 @@ native configured presentation uses the existing surface pass and textured
 vertex format, with private R8 coverage resources and a dedicated fragment
 entry point. [Limits and admission policy](TEXT_RENDERING_ARCHITECTURE.md#011d2b-implementation)
 
+## 011D.3 application-owned minimal UI
+
+Reuse the optional text feature and configured overlay. Register bounded
+logical rectangles in visual order, then resolve all pointer events once
+on application-owned state. This preserves capture and modal routing
+without coupling UI policy to rendering, input state or game simulation.
+Require a newer presentation after changes to the interaction layout.
+[UI contract](NATIVE_UI.md)
+
 ## Future proposals
 
 Procedural audio extensions and explicit backend replacement remain

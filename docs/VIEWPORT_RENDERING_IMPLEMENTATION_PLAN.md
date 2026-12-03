@@ -22,11 +22,13 @@
 
 ### 011D · Minimal native HUD and menu presentation
 
-**Objective and prerequisite.** Provide legible timer, currency and shop controls at native output density on top of the direct arena. Requires the 011C overlay and input scopes.
-
-**Scope and API.** Choose a first-party text approach or seek separate approval for a font dependency. Provide minimal text metrics, anchors, clipping, UI scale and UI hit boxes. UI can anchor to the content rectangle or window. Keep editor widgets, text editing and layout framework out of this checkpoint.
-
-**Validation and risks.** Verify formatting, legibility and agreement of visible bounds with hit rectangles under scaling. Test menu capture inside and outside the world panel. Review font source/licensing, visual screenshots, and a reference scene rather than game-specific behavior. Completion is a usable HUD and simple interaction demo with direct arena rendering.
+011D.2B provides native text in the configured overlay. 011D.3 composes
+that overlay into labels, panels and pointer-operated buttons for the
+first game's HUD and menus. UI anchors use logical client or content
+bounds, and explicit scaling keeps drawing and hits aligned. The
+application decides when to pause simulation and routes world picks
+only after UI capture. Editor controls and general clipping are deferred.
+[UI contract and demonstration](NATIVE_UI.md)
 
 ## Optional branches after the direct-view checkpoint
 

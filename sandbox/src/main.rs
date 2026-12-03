@@ -20,6 +20,8 @@ mod scene_demo;
 mod sprites;
 #[cfg(feature = "text")]
 mod text_demo;
+#[cfg(feature = "text")]
+mod ui_demo;
 mod viewport_demo;
 mod world;
 
@@ -40,6 +42,7 @@ fn main() -> ExitCode {
             | "--sprites"
             | "--viewport-demo"
             | "--text-demo"
+            | "--ui-demo"
             | "--ecs"
             | "--scene"
             | "--physics"
@@ -55,7 +58,7 @@ fn main() -> ExitCode {
             println!(
                 "Run the world camera demo, --sprites for textured drawing, --primitives for the original scene, --ecs for particles, --scene [--scene-file PATH] for the authored arena, --physics for rigid bodies, or --physics-scene [--scene-file PATH] [--save-file PATH] for authored rigid bodies. --physics-interaction adds event and mouse query overlays to the authored scene."
             );
-            println!("--text-demo opens the native text demonstration with the text feature.");
+            println!("--text-demo and --ui-demo use the optional text feature.");
             println!("--physics-lab opens the interactive 2D physics laboratory.");
             println!(
                 "--viewport-demo opens the direct world and overlay presentation demonstration."
@@ -125,6 +128,22 @@ fn main() -> ExitCode {
         #[cfg(not(feature = "text"))]
         Some("--text-demo") => {
             eprintln!("The text demonstration requires the text feature.");
+            return ExitCode::FAILURE;
+        }
+        #[cfg(feature = "text")]
+        Some("--ui-demo") => {
+            let option = arguments.next();
+            if arguments.next().is_some()
+                || option.as_deref().is_some_and(|arg| arg != "--validate")
+            {
+                eprintln!("Usage: --ui-demo [--validate]");
+                return ExitCode::FAILURE;
+            }
+            return exit_with(ui_demo::run(config, option.is_some()));
+        }
+        #[cfg(not(feature = "text"))]
+        Some("--ui-demo") => {
+            eprintln!("The UI demonstration requires the text feature.");
             return ExitCode::FAILURE;
         }
         Some("--viewport-demo") => {

@@ -18,6 +18,8 @@ pub mod text;
 mod texture;
 mod timing;
 mod transform;
+#[cfg(feature = "text")]
+pub mod ui;
 pub mod viewport;
 
 pub use application::{
