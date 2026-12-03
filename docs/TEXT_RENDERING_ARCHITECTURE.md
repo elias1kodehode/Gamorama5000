@@ -1,4 +1,11 @@
-# Proposed 2D text architecture
+# 2D text architecture
+
+**011D.2A.2 production status.** The optional `text` feature implements
+the CPU file admission, identity, shaping, measurement and immutable layout
+stages below. The engine-private Swash adapter reads outlines for logical
+ink measurement. Bitmap rasterization, cache, atlas, ordered draw commands
+and GPU composition remain proposals for a later assignment.
+[Implemented CPU text API](TEXT_CORE.md)
 
 **011D.1 research recommendation, pending review and approval.** Use Swash 0.2.10 privately for font-face access, shaping and outline coverage. Keep font ownership, layout, caching, ordered geometry and GPU composition in Gamorama5000. Start with deterministic left-to-right Latin text, a bundled static font, and on-demand grayscale coverage in bounded renderer-owned pages. The baseline is `4a57269ecb4209a2615353e1ea997c10c04e1824` with wgpu 30.0.2. Only the synthetic cache model was compiled. Library behavior is drawn from public package source and documentation. [Evidence sources and dependency evaluation](../experiments/text-rendering/SOURCES.md)
 
@@ -45,7 +52,12 @@ The catalog assigns validated owner/slot handles. No slot reuse or unloading in 
 
 Start with byte-backed static TrueType (.ttf, glyf outlines), plus explicit collection selection for static TrueType faces if the collection probe passes. Noncollection files allow face zero only. Record file and face identity separately. CFF/CFF2 OTF, WOFF/WOFF2, variable axes, embedded bitmaps and color glyphs are separate acceptance tasks. An extension or extension spelling alone cannot validate an outline. Set proposed starting limits of 8 MiB per file, 32 MiB aggregate file bytes and 32 registered faces per catalog. Reject invalid indices, unsupported table combinations or nonsensical metrics before publication. Use recoverable fallible reservations where available. Check finite extents, bitmap dimension/area before raster output allocation where possible, then verify returned placement, byte length and padded size before upload. Swash can defer some malformed-table failures to lookup and rendering. Bounded application-controlled assets are the first supported trust boundary. A byte cap alone supplies neither full font sanitization nor a hard bound on third-party scratch allocations.
 
-Prefer the regular static TrueType face from upstream Noto Sans v2.015. Record tag, exact release member, source revision, path, SHA-256 and paired OFL/copyright notice after approval. The Norwegian and combining coverage of that specific file remains a fixture acceptance check. Liberation Sans 2.1.5 is a documented OFL alternative if required. Deterministic tests should use approved fixture bytes or synthetic inputs, never Windows-installed fonts. Font redistribution has separate terms from the software dependencies. [Font provenance and license review](../experiments/text-rendering/SOURCES.md#font-assets)
+The owner approved the exact static Noto Sans Regular v2.015 face for
+repository use and redistribution with its paired OFL notice. The
+production headless tests verify Norwegian widths, combining behavior and
+missing glyphs without using installed fonts. Applications explicitly
+register their own faces using the asset root or owned bytes.
+[Fixture provenance and release notice](TEXT_CORE.md#font-admission)
 
 ## Layout, measurement and the initial Unicode contract
 

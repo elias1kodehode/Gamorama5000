@@ -22,6 +22,16 @@ TERMS = {
     "Zlib": "Retain applicable source notice and mark altered versions.",
 }
 TOKEN = re.compile(r"[A-Za-z0-9.:+\-]+|[()]")
+ENGINE = ("gamorama5000-engine", "0.1.0")
+SWASH = ("swash", "0.2.10")
+TEXT_CHECKSUMS = {
+    ("font-types", "0.11.3"): "5b38ad915f6dadd993ced50848a8291a543bd41ca62bc10740d5e64e2ab4cfd7",
+    ("read-fonts", "0.39.2"): "c4ed38b89c2c77ff968c524145ad65fb010f38af5c7a224b53b81d47ac2daa81",
+    ("skrifa", "0.42.1"): "0c34617370ae968efb7161bb2beb517d9084659aae19e24b89e3db25b46e4564",
+    SWASH: "6c2499c2d826531388872b2268718aed907a39bd785ab0dcfe57fab26283f92e",
+    ("yazi", "0.2.1"): "e01738255b5a16e78bbb83e7fbba0a1e7dd506905cfc53f4622d89015a03fbb5",
+    ("zeno", "0.3.3"): "6df3dc4292935e51816d896edcd52aa30bc297907c26167fec31e2b0c6a32524",
+}
 
 
 def alternatives(expression):
@@ -104,9 +114,9 @@ def validate_policy():
     assert license_status("", False)[0] == "review-missing"
 
 
-def cargo_tree(edges, enabled):
+def cargo_tree(edges, enabled, package="gamorama5000-sandbox"):
     command = ["cargo", "tree", "--offline", "--locked", "--target", WINDOWS,
-               "-p", "gamorama5000-sandbox", "--no-default-features", "-e", edges,
+               "-p", package, "--no-default-features", "-e", edges,
                "--prefix", "none", "--format", "{p}|{f}"]
     if enabled:
         command.extend(["--features", enabled])
@@ -138,7 +148,7 @@ def locked_packages(path):
             for p in tomllib.loads(path.read_text(encoding="utf-8"))["package"]}
 
 
-def check_adopted_kira(checkpoint, full, locked):
+def check_adopted_kira(checkpoint, full, locked, existing_graph):
     registry = locked_packages(checkpoint / "candidate-Cargo.lock")
     kira = ("kira", "0.12.6")
     assert len(registry) == 299 and registry.keys() == locked.keys()
@@ -146,7 +156,7 @@ def check_adopted_kira(checkpoint, full, locked):
     assert locked[kira] == {field: value for field, value in registry[kira].items()
                             if field not in {"checksum", "source"}}
     approved = json.loads((checkpoint / "restored-metadata-full.json").read_bytes())
-    assert graph(full) == graph(approved)
+    assert existing_graph == graph(approved)
 
     vendor = Path("third_party/kira-0.12.6").resolve()
     candidates = [p for p in full["packages"] if (p["name"], p["version"]) == kira]
@@ -203,6 +213,33 @@ def check_adopted_kira(checkpoint, full, locked):
     return checksum
 
 
+def before_text(full, locked, out):
+    """Validate the approved extension and project the historical graph for replay."""
+    assert len(locked) == 305
+    for key, checksum in TEXT_CHECKSUMS.items():
+        assert locked[key]["checksum"] == checksum, key
+    text_free_lock = {key: dict(record) for key, record in locked.items() if key not in TEXT_CHECKSUMS}
+    dependencies = text_free_lock[ENGINE]["dependencies"]
+    assert dependencies.count("swash") == 1
+    text_free_lock[ENGINE]["dependencies"] = [name for name in dependencies if name != "swash"]
+    resolved = graph(full)
+    features, edges = resolved[ENGINE]
+    assert "text" in features and sum(key == SWASH for key, _, _ in edges) == 1
+    resolved[ENGINE] = ([name for name in features if name != "text"],
+                        [edge for edge in edges if edge[0] != SWASH])
+    existing = {key: node for key, node in resolved.items() if key not in TEXT_CHECKSUMS}
+
+    engine = "gamorama5000-engine"
+    enabled_raw, enabled = cargo_tree("normal,build", "text", engine)
+    disabled_raw, disabled = cargo_tree("normal,build", None, engine)
+    out.joinpath("windows-engine-text-tree.txt").write_text(enabled_raw, encoding="utf-8")
+    out.joinpath("windows-engine-disabled-tree.txt").write_text(disabled_raw, encoding="utf-8")
+    assert TEXT_CHECKSUMS.keys().isdisjoint(disabled)
+    assert enabled.keys() - disabled.keys() == TEXT_CHECKSUMS.keys()
+    assert enabled[SWASH] == {"std", "scale", "render"}
+    return text_free_lock, existing
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="evidence output directory")
@@ -249,7 +286,8 @@ def main():
     assert set(by_id.values()) == set(locked)
     assert previous.keys() <= locked.keys()
     checkpoint = args.audio_checkpoint
-    kira_checksum = check_adopted_kira(checkpoint, full, locked)
+    historical_lock, historical_graph = before_text(full, locked, args.output)
+    kira_checksum = check_adopted_kira(checkpoint, full, historical_lock, historical_graph)
     # Re-run 010B.1's original assertions against its retained lock and
     # the current PNG-only target tree, independently of audio.
     png_locked = {(p["name"], p["version"]): p for p in tomllib.loads(
@@ -268,7 +306,7 @@ def main():
     assert "rust_backend" in png_runtime["flate2", "1.1.11"]
     assert all(k[0] not in {"kira", "cpal", "symphonia", "image"} for k in png_locked)
     assert all(k[0] not in {"kira", "cpal", "symphonia", "png"} for k in disabled)
-    audio = locked.keys() - png_locked.keys()
+    audio = historical_lock.keys() - png_locked.keys()
     assert len(audio) == 32
     legacy = {(r["package"], r["version"]): r for r in csv.DictReader(
         (checkpoint / "package-license-review.csv").open(encoding="utf-8"))}
@@ -278,7 +316,7 @@ def main():
     for key, record in mpl.items():
         assert record["sha256"] == locked[key]["checksum"]
         assert hashlib.sha256((checkpoint / "mpl-source" / record["archive"]).read_bytes()).hexdigest() == record["sha256"]
-    rows, newly_resolved, audio_resolved = [], [], []
+    rows, newly_resolved, audio_resolved, text_resolved = [], [], [], []
     for pkg in sorted(full["packages"], key=lambda p: (p["name"], p["version"])):
         package_id = pkg["id"]
         name, version = key = by_id[package_id]
@@ -300,6 +338,14 @@ def main():
             assert expression == "MPL-2.0"
             status, permitted_option = "approved-scoped-exception", "MPL-2.0"
             terms = "Preserve notices and make exact covered source available to executable recipients."
+        if key in TEXT_CHECKSUMS or key in {("bytemuck", "1.25.2"), ("bytemuck_derive", "1.12.1")}:
+            assert ("MIT",) in alternatives(expression)
+            permitted_option, terms = "MIT", TERMS["MIT"]
+        if key == SWASH:
+            assert checksum == TEXT_CHECKSUMS[SWASH]
+            status, permitted_option = "approved-scoped-exception", "MIT AND Unicode-3.0"
+            terms = ("Retain Swash MIT and Unicode notices and observe name-use restrictions. "
+                     "Preserve Unicode 13.0.0 data provenance and the historical Unicode-DFS-2016 reference.")
         modified = key == ("kira", "0.12.6")
         if modified:
             assert not own and not checksum
@@ -319,7 +365,7 @@ def main():
                    windows_enabled_features="; ".join(sorted(build.get(key, ()))),
                    windows_normal_without_asset_png=key in disabled,
                    added_in_010b1=key in new, added_in_010b2=key in audio)
-        if key in new or (key in audio and not modified):
+        if key in new or (key in audio and not modified) or key in TEXT_CHECKSUMS:
             assert not status.startswith("review-")
             registry = source_dir.parents[2]
             archive = registry / "cache" / source_dir.parent.name / f"{name}-{version}.crate"
@@ -328,11 +374,14 @@ def main():
             newly_resolved.append(row)
         if key in audio:
             audio_resolved.append(row)
+        if key in TEXT_CHECKSUMS:
+            text_resolved.append(row)
         rows.append(row)
 
     for path, records in (
         (args.inventory, rows), (args.output / "png-resolved.csv", newly_resolved),
         (args.output / "audio-resolved.csv", audio_resolved),
+        (args.output / "text-resolved.csv", text_resolved),
     ):
         with path.open("w", encoding="utf-8", newline="") as output:
             writer = csv.DictWriter(output, list(rows[0]), lineterminator="\n")
@@ -346,7 +395,7 @@ def main():
     for row in rows:
         if row["status"].startswith("review-"):
             print(row["package"], row["version"], row["license_expression"], row["windows_mode"])
-    print("Historical PNG checks, adopted audio graph, both approved Kira patches and combined replay, and scoped license assertions passed.")
+    print("Historical PNG checks, adopted audio graph, approved Kira patch replays, and scoped text graph and license assertions passed.")
 
 
 if __name__ == "__main__":

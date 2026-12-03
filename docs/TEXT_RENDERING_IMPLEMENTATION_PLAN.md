@@ -1,6 +1,9 @@
-# Proposed text implementation plan
+# Text implementation plan
 
-**011D.1 proposal.** This plan requires owner approval. No production text or UI code exists.
+011D.2A.1 completed the isolated CPU font and raster probe. Following
+the owner's production approvals, 011D.2A.2 implements the opt-in text
+core and immutable layouts. The GPU and UI stages below remain proposals.
+[Implemented CPU text API](TEXT_CORE.md)
 
 ## 011D.2A · Validate the dependency, font and layout
 
@@ -31,7 +34,11 @@ These pins describe the proposed review baseline and do not represent a Cargo re
 
 ## Illustrative Rust API
 
-The types and methods below are proposed placeholders. A layout can outlive the temporary font catalog borrow because it owns a shared immutable face. Register or load once and keep a layout for static copy. `TextStyle` solely selects local em size and per-line alignment. Drawing accepts color and an anchor without changing layout.
+The layout and placement calls below use the production CPU API. The
+configured frame's `draw_layout` methods and `TextDrawError` illustrate a
+proposed future integration. A layout can outlive its catalog because it
+owns a shared immutable face. Register or load once and keep a layout for
+static copy. `TextStyle` selects local em size and per-line alignment.
 
 ```rust,ignore
 use gamorama5000_engine::{

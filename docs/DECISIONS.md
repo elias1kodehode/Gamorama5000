@@ -483,6 +483,23 @@ explicit. This keeps legacy input state independent and avoids frame-history
 storage and per-event allocations.
 [Presentation-aware pointer input](NATIVE_VIEWPORT_PRESENTATION.md#presentation-aware-pointer-input)
 
+## 011D.2A.2 opt-in CPU text
+
+The owner approved Swash 0.2.10 with `std` and `render`, disabled default
+features, and the exact six new packages. Keep `text` opt-in. Use the
+engine asset reader for bounded access and keep backend types private.
+The catalog accepts bounded single-face static TrueType assets, assigns
+process-stable owner/slot handles and gives immutable layouts shared
+faces with stable backend keys. Shape Latin runs into a single retained
+representation for both measurement and later rendering. This preserves
+logical positions across anchor, transform and future DPI changes.
+
+Apply the version-specific Unicode data exception only to the approved
+Swash package revision. Keep the approved static Noto Sans Regular
+fixture unmodified with its own OFL notice. Text rendering and UI have
+separate review milestones. [Text contract](TEXT_CORE.md) ·
+[Licensing and provenance](DEPENDENCY_LICENSING.md#011d2a2-text-dependencies)
+
 ## Future proposals
 
 Procedural audio extensions and explicit backend replacement remain

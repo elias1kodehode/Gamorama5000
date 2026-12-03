@@ -140,9 +140,14 @@ alternative panning and physical endpoint testing remain separate checks.
 ## Planned rendering follow-up before UltraMegaPang
 
 011B implements pure viewport mapping. 011C implements direct native
-presentation, an independent overlay and event-time world picking. The
-next proposed stage is 011D for a minimal native HUD and menu. Internal
-render resolution, UI scaling and interpolation require separate decisions.
+presentation, an independent overlay and event-time world picking.
+011D.2A.1 validated the font and raster dependency in isolation.
+011D.2A.2 adds opt-in CPU font admission, Latin shaping and immutable
+logical layouts. 011D.2B is the proposed next stage for coverage masks
+and ordered native text drawing. UI, internal render resolution and
+interpolation require separate decisions.
+[CPU text core](TEXT_CORE.md) ·
+[Text implementation plan](TEXT_RENDERING_IMPLEMENTATION_PLAN.md) ·
 [Native presentation](NATIVE_VIEWPORT_PRESENTATION.md) ·
 [Staged viewport plan](VIEWPORT_RENDERING_IMPLEMENTATION_PLAN.md)
 

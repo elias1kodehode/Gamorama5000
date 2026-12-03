@@ -157,11 +157,11 @@ replacement requires separate approval and equivalence verification.
 [Modified-file inventory and hashes](../evidence/010c1/stage-b/combined.txt) ·
 [Lifecycle evidence](../evidence/010b2/lifecycle/handoff.md)
 
-The [current inventory](DEPENDENCY_INVENTORY.csv) lists 299 lock records.
+The audio adoption checkpoint recorded 299 lock records.
 The Windows sandbox with PNG and audio files resolves 109 normal packages
 with proc macros excluded and 126 across the normal/build tree. The
 corresponding normal tree with optional PNG and audio disabled has 80.
-The full resolved package status counts are 269 permitted alternatives,
+At that checkpoint the resolved status counts were 269 permitted alternatives,
 16 exact-version reviews, four first-party packages, one modified
 third-party source and nine scoped exceptions.
 
@@ -231,3 +231,39 @@ the two approved patches in order and applies the combined patch to a
 separate copy of the same archive. It compares both trees to production
 while preserving exact patch hashes outside the temporary checkouts.
 A future approved graph change may require a scoped inventory update.
+
+## 011D.2A.2 text dependencies
+
+The [current inventory](DEPENDENCY_INVENTORY.csv) lists 305 records.
+The additions enable only the optional engine `text` feature. Select
+MIT for Font Types 0.11.3, Read Fonts 0.39.2, Skrifa 0.42.1,
+Swash 0.2.10, Yazi 0.2.1 and Zeno 0.3.3, and preserve their applicable
+copyright and license files. The existing pins and the text-disabled
+Windows graph are unchanged. The inventory's Windows mode columns
+still describe the sandbox. The audit also emits engine-only Windows
+trees with and without `text`, and a six-package text inventory.
+
+Swash 0.2.10, upstream revision
+`7773843df0d63cd468db61a29c152b5e7a99d4ab`, embeds character property
+tables derived from Unicode 13.0.0. The owner approved a production
+exception for these exact tables and package identity. The Swash
+software notice and Unicode data terms both apply. Retain the
+applicable notices in copies or associated documentation and observe
+the copyright holder's name-use restrictions. This exception does
+not extend to other versions, packages or the general permitted list.
+
+Unicode-DFS-2016 is the release-era reference for the UCD data.
+Unicode License v3 is the current reference to preserve with the Swash
+software notice, in line with the reviewed Unicode guidance. The
+embedded data version is identified in the package. The precise
+historical generator inputs and file-by-file applicable notices could
+not be reconstructed in 011D.2A.1. Keep both Unicode texts and the
+provenance record with release notices that cover this package.
+[Production notices](licenses/swash-0.2.10/) ·
+[Isolated provenance and historical uncertainty](../evidence/011d2a1/license-checkpoint.md) ·
+[Production approval](../evidence/011d2a2/owner-approval.md)
+
+The exact Noto Sans Regular asset uses its original SIL OFL-1.1 terms
+and paired copyright notice. It is separately approved and does not
+change the software dependency license policy.
+[Font fixture and notice](TEXT_CORE.md#font-admission)

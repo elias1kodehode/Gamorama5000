@@ -13,6 +13,8 @@ pub mod presentation;
 pub mod profiling;
 mod rendering;
 pub mod scene;
+#[cfg(feature = "text")]
+pub mod text;
 mod texture;
 mod timing;
 mod transform;

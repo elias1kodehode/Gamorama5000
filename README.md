@@ -17,6 +17,13 @@ cargo build --workspace
 cargo run -p gamorama5000-sandbox
 ```
 
+Applications can opt into the engine's `text` feature for validated
+TrueType fonts, Latin shaping and logical label measurement without a
+window. Use `cargo test --locked --offline -p gamorama5000-engine
+--no-default-features --features text text::` to run the headless tests
+with cached dependencies. The sandbox fixture is available for explicit
+loading. [CPU text API and font notice](docs/TEXT_CORE.md)
+
 The sandbox requests a resizable 1280 × 720 logical-pixel client area. The default scene is a world grid with rotated and scaled objects, a moveable player, a window-centered crosshair and a pink world marker around the mouse cursor. Native graphics startup requires a compatible GPU adapter and driver.
 
 | Controls | Action |
