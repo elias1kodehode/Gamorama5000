@@ -17,6 +17,7 @@ use crate::presentation::{PresentationConfig, PresentationFrame};
 use crate::profiling::{ProfileControl, ProfileEvent, RenderSample, UpdateSample};
 use crate::rendering::{RenderFrame, Renderer, drawable_size};
 use crate::timing::UpdateTiming;
+use crate::viewport::PhysicalPoint;
 use crate::{TextureError, TextureRegistry};
 
 /// The initial configuration of the application's resizable window.
@@ -477,7 +478,14 @@ where
                     window.request_redraw();
                 }
             }
-            WindowEvent::Focused(focused) => self.input.set_focused(focused),
+            WindowEvent::Focused(focused) => {
+                if self.input.is_focused() != focused
+                    && let Some(frame) = &mut self.presentation
+                {
+                    frame.invalidate_pointer();
+                }
+                self.input.set_focused(focused);
+            }
             WindowEvent::KeyboardInput {
                 event,
                 is_synthetic: false,
@@ -488,25 +496,58 @@ where
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
-                self.input
-                    .set_mouse_button(translate_mouse_button(button), state.is_pressed());
+                let button = translate_mouse_button(button);
+                let pressed = state.is_pressed();
+                if self.input.set_mouse_button(button, pressed)
+                    && let Some(frame) = &mut self.presentation
+                {
+                    let size = window.inner_size();
+                    frame.observe(
+                        [size.width, size.height],
+                        window.scale_factor(),
+                        window_drawable(window, self.occluded, size),
+                    );
+                    frame.record_pointer_button(button, pressed);
+                }
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let size = window.inner_size();
                 let inside = (0.0..f64::from(size.width)).contains(&position.x)
                     && (0.0..f64::from(size.height)).contains(&position.y);
-                let position = inside.then(|| {
-                    let logical = position.to_logical::<f64>(window.scale_factor());
+                let scale = if inside || self.presentation.is_some() {
+                    window.scale_factor()
+                } else {
+                    1.0
+                };
+                let logical = inside.then(|| {
+                    let logical = position.to_logical::<f64>(scale);
                     (logical.x, logical.y)
                 });
-                self.input.set_cursor_position(position);
+                self.input.set_cursor_position(logical);
+                if let Some(frame) = &mut self.presentation {
+                    frame.observe(
+                        [size.width, size.height],
+                        scale,
+                        window_drawable(window, self.occluded, size),
+                    );
+                    frame.observe_pointer(
+                        PhysicalPoint([position.x, position.y]),
+                        self.input.is_focused(),
+                    );
+                }
             }
-            WindowEvent::CursorLeft { .. } => {
-                self.input.set_cursor_position(None);
+            event @ (WindowEvent::CursorEntered { .. } | WindowEvent::CursorLeft { .. }) => {
+                if matches!(event, WindowEvent::CursorLeft { .. }) {
+                    self.input.set_cursor_position(None);
+                }
+                if let Some(frame) = &mut self.presentation {
+                    frame.invalidate_pointer();
+                }
             }
             WindowEvent::Moved(_) => {
                 self.input.set_cursor_position(None);
                 if let Some(frame) = &mut self.presentation {
+                    frame.invalidate_pointer();
                     let size = window.inner_size();
                     frame.observe(
                         [size.width, size.height],
@@ -515,16 +556,34 @@ where
                     );
                 }
             }
-            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+            event @ (WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }) => {
                 self.input.set_cursor_position(None);
                 let size = window.inner_size();
+                let scale = window.scale_factor();
                 let drawable = window_drawable(window, self.occluded, size);
                 if let Some(frame) = &mut self.presentation {
-                    frame.observe([size.width, size.height], window.scale_factor(), drawable);
+                    frame.invalidate_pointer();
+                    // A queued notification can describe an intermediate
+                    // change even when live metrics have already returned.
+                    let (notified_size, notified_scale) = match event {
+                        WindowEvent::Resized(size) => (size, scale),
+                        WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                            (size, scale_factor)
+                        }
+                        _ => unreachable!(),
+                    };
+                    if (notified_size, notified_scale.to_bits()) != (size, scale.to_bits()) {
+                        frame.observe(
+                            [notified_size.width, notified_size.height],
+                            notified_scale,
+                            false,
+                        );
+                    }
+                    frame.observe([size.width, size.height], scale, drawable);
                 }
                 #[cfg(feature = "profiling")]
                 if let Some(profile) = &mut self.profile {
-                    profile.check_window(size, window.scale_factor(), drawable);
+                    profile.check_window(size, scale, drawable);
                 }
                 if drawable {
                     window.request_redraw();
@@ -574,6 +633,9 @@ where
             #[cfg(feature = "profiling")]
             let callback_times = callback_started.map(|started| (started, Instant::now()));
             self.input.finish_update();
+            if let Some(frame) = &mut self.presentation {
+                frame.finish_update();
+            }
             #[cfg(feature = "profiling")]
             if matches!(control, ProfileControl::Exit) {
                 event_loop.exit();

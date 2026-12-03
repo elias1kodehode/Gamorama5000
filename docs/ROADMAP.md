@@ -139,12 +139,12 @@ alternative panning and physical endpoint testing remain separate checks.
 
 ## Planned rendering follow-up before UltraMegaPang
 
-Define independently configurable developer viewport policy, internal
-render resolution and UI scaling. Treat aspect-ratio/letterbox policy,
-screen-to-world coordinate conversion and DPI behavior as explicit
-parts of the mapping. Render interpolation needs a separate timing
-decision. Milestone 10 does not implement this rendering work. The
-visual editor and 3D engine remain later milestones.
+011B implements pure viewport mapping. 011C implements direct native
+presentation, an independent overlay and event-time world picking. The
+next proposed stage is 011D for a minimal native HUD and menu. Internal
+render resolution, UI scaling and interpolation require separate decisions.
+[Native presentation](NATIVE_VIEWPORT_PRESENTATION.md) ·
+[Staged viewport plan](VIEWPORT_RENDERING_IMPLEMENTATION_PLAN.md)
 
 [Windows smoke check](../README.md#manual-windows-smoke-check)
 

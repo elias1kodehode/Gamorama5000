@@ -472,6 +472,17 @@ shape/sprite order and reuse renderer-owned resources. The original entry
 points retain their original drawing semantics.
 [Native viewport presentation](NATIVE_VIEWPORT_PRESENTATION.md)
 
+## 011C.2 event-time picking
+
+Configured presentation owns the live pointer and the bounded button queue
+alongside its published snapshot. Each transition carries its own snapshot
+because camera and policy can change within one metrics generation. A
+latest-only view or a metrics-generation lookup would lose that distinction.
+The first 64 transitions survive until the update completes and overflow is
+explicit. This keeps legacy input state independent and avoids frame-history
+storage and per-event allocations.
+[Presentation-aware pointer input](NATIVE_VIEWPORT_PRESENTATION.md#presentation-aware-pointer-input)
+
 ## Future proposals
 
 Procedural audio extensions and explicit backend replacement remain

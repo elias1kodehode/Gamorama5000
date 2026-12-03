@@ -77,7 +77,42 @@ Fit fills its limiting axis exactly and computes the other axis as panel length 
 
 `metrics()` exposes the most recently observed valid drawable metrics. `last_presented()` returns `Option<PresentedFrame>`; the value has `identity: PresentationIdentity` and `mapping: ViewportMapping`. There is no snapshot before the first successful configured frame. A changed camera under the same metrics can leave the last-presented mapping available until another image is successfully presented. Each successful present advances the frame ID. Skipped or failed acquisitions publish no ID. A prepared frame with stale metrics cannot publish. A successful submit and present refers to the application-side calls. Exact physical display timing depends on the compositor and monitor.
 
-011C.2 owns event-time association, retention and picking routes. 011C.1 uses the existing logical input state and no event-to-frame history.
+## Presentation-aware pointer input
+
+Configured callbacks receive both the original `&InputState` and the configured `&mut PresentationFrame`. The existing cursor accessor, held states and transition flags retain their original behavior. The frame adds `pointer()`, `pointer_button_events()` and `dropped_pointer_button_events()`. Legacy entry points allocate no presentation input storage and keep their existing callback signatures.
+
+`PointerObservation` contains the physical client point directly observed in a native cursor-motion event. Its logical point divides by the scale sampled for the same event. Its metrics generation and optional motion-time presentation identity describe the original observation. A button event carries the last usable observed motion from the same metrics generation. Platforms need not deliver an independent cursor sample with each button. `position()` is empty when no usable motion is known. `presentation()` independently supplies the matching last successful snapshot at button time, if one exists. Its identity can be newer than the motion-time identity, for example when the camera moves beneath a stationary pointer.
+
+```rust
+let current = frame.last_presented();
+if let Some(pointer) = frame.pointer() {
+    let logical_overlay = pointer.logical();
+    let hover = pointer.pick_in(current);
+    // For explicitly unrestricted dragging through this same client's
+    // matching view, use its raw physical point.
+    let drag_point = current
+        .filter(|view| view.identity.metrics_generation == pointer.metrics_generation())
+        .and_then(|view| view.mapping.physical_to_world_unrestricted(pointer.physical()));
+}
+
+for event in frame.pointer_button_events() {
+    if event.button == gamorama5000_engine::MouseButton::Left && event.pressed {
+        let event_time_pick = event.pick();
+        let event_frame_id = event.presentation().map(|view| view.identity.frame_id);
+    }
+}
+let lost_transitions = frame.dropped_pointer_button_events();
+```
+
+Use a current snapshot returned by the same window for hover. Its generation must match the selected observation. A later camera can change that world point while the logical overlay coordinate stays fixed. For a click, use `event.pick()` or explicitly use `event.presentation()` with `event.position()` for unrestricted conversion. A press recorded against frame A still uses A after frame B presents, even when A and B share a metrics generation. An event observed without a snapshot keeps that absence permanently. If preparation or acquisition fails under unchanged metrics, the last successful frame remains the reference. An attempt following a metrics change publishes no snapshot until a present succeeds.
+
+Ordinary picking returns `Inside { world }`, `Bar`, `OutsidePanel` or `Unavailable` using the same half-open bounds as the native mapping. Overlay controls can use client-logical coordinates in bars. A native motion outside the panel, such as one reported during a capture, can produce `OutsidePanel`. Missing motion after departure produces `Unavailable`. These operations return coordinates and frame context. Object queries, UI capture and routing are left to the application. The snapshot is the last successful application-side presentation at engine event receipt. Hardware timestamps, monitor scanout, compositor latency and click positions between cursor samples are outside this guarantee.
+
+The live observation clears on changes of physical size, scale or drawable state, including known minimize/restore and occlusion transitions. Returning to earlier metrics creates a new generation. Window movement, focus transitions, entry and departure clear the live observation even if the view mapping remains current. A fresh motion while focused and drawable is required. Native motion and button handling observe current client size, scale and drawable state. A queued resize or DPI notification with an intermediate value also invalidates the old snapshot. A later valid motion can supply overlay coordinates before a new frame has presented.
+
+The frame retains the first 64 actual button transitions in native observation order between updates, including multiple alternating transitions of one button. Each entry owns its optional immutable snapshot by value. Only the latest motion is retained. At capacity additional transitions increment a saturating loss count while legacy held and transition states continue to update. The borrowed slice and loss count reset after the update callback. Applications may copy individual records to keep them under their own lifetime policy. Focus loss clears the live observation, releases legacy held buttons and keeps observed events intact. Synthetic cleanup contributes no ordinary queued release. `InputState::focus_lost()` remains available as a cancellation signal.
+
+Configured mode allocates one reusable event vector capped at 64 records, plus one inline observation. Cursor motion updates that single value and records only a presentation identity. Transitions copy at most one mapping into the vector. Neither action allocates per event. There is no retrospective search through presented frames.
 
 ## Demo and owner checks
 
@@ -88,3 +123,7 @@ cargo run --locked --offline --release -p gamorama5000-sandbox -- --viewport-dem
 Use **1** for 800 × 600 fit, **2** for fixed height and **3** for configured legacy logical. Arrow keys move the camera, **Q/E** rotate, **Z/X** zoom and **R** resets it. Resize and rotate the view with a focus on the gold boundary and blue circle. The small overlay stays in the same client-logical position and may sit in the bar. The console prints size, DPI, reference extent, continuous rectangle, pixel scissor and presentation identity when these or the camera change. A bounded capture sequence can be enabled with `--viewport-demo --validation-sequence`. The sequence triggers at a 1281 × 720 physical client and exercises three policies and camera movement without relying on foreground keyboard permissions.
 
 The production shared-texture benchmark accepts `--presented` with `--mode window --sprites shared`. It uses a 1280 × 720 fit reference, a centered unit-zoom camera and no overlay so the workload and physical projection match legacy at the controlled size. [Capture and timing procedures](../experiments/native-viewport/README.md)
+
+Move the mouse over world content to see a blue cross at the last presented mapping's picked point. Left click to place a persistent gold ring. The neutral overlay square follows client-logical motion and gains a slash in bars. A bar click reports `Bar` and leaves the gold ring in place. Hold a camera control with the cursor stationary. The ring moves with the world while the overlay square stays anchored. During a camera change the blue cross is drawn in the next frame using the last successfully displayed mapping, so it may briefly differ from the overlay. Check the console's press and release lines for the metrics generation, frame ID and pick result. After leaving the window, losing focus or resizing, move the mouse again to establish a usable position. Repeat on mixed-DPI displays if available.
+
+The focused Windows trace can be reproduced on a desktop that grants the demo foreground focus using `python -B experiments/native-viewport/picking.py target/viewport-picking` after building the sandbox in release mode. Use a fresh output directory. The runner moves and restores the desktop cursor, addresses button messages to its own window and captures composited client pixels. Hardware pointer timing and mixed-DPI transitions need manual checks.

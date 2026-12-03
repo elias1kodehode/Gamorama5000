@@ -28,7 +28,9 @@ legacy logical, fixed-aspect fit and fixed-height views. Applications supply
 physical client metrics and a camera value. The module provides continuous
 content bounds and pixel-center coverage. The opt-in presentation entry points
 use the mapping for a native world viewport and full-client logical overlay.
-Input state continues using its existing logical client coordinates.
+The configured frame associates observed pointer transitions with a bounded
+queue of immutable presented snapshots. InputState continues using its
+existing logical client coordinates and remains independent of presentation.
 [Viewport mapping](VIEWPORT_MAPPING.md) · [Native presentation](NATIVE_VIEWPORT_PRESENTATION.md)
 
 Applications supply a `WindowConfig` with a title and a requested width and

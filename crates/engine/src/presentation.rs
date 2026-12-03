@@ -1,10 +1,14 @@
 //! Opt-in, direct-to-surface 2D presentation.
 
 use crate::viewport::{
-    PhysicalRect, PresentationFrameId, PresentationIdentity, ViewportMapping, Visibility2d,
-    WindowMetrics, WindowMetricsGeneration,
+    PhysicalPoint, PhysicalRect, PresentationFrameId, PresentationIdentity, ViewportMapping,
+    Visibility2d, WindowMetrics, WindowMetricsGeneration,
 };
-use crate::{Camera2d, Color, Draw2d, TextureHandle, Transform2d};
+use crate::{Camera2d, Color, Draw2d, MouseButton, TextureHandle, Transform2d};
+
+mod pointer;
+use pointer::PresentationInput;
+pub use pointer::{PointerButtonEvent, PointerObservation};
 
 /// Persistent settings for one world view. The default maps world coordinates
 /// to full-client logical coordinates, with an opaque black background.
@@ -40,6 +44,7 @@ pub struct PresentationFrame {
     pub(crate) overlay: Draw2d,
     settings: PresentationConfig,
     state: PresentationState,
+    input: PresentationInput,
     submitted: bool,
 }
 
@@ -50,6 +55,7 @@ impl PresentationFrame {
             overlay: Draw2d::default(),
             settings,
             state: PresentationState::default(),
+            input: PresentationInput::new(),
             submitted: false,
         }
     }
@@ -76,6 +82,54 @@ impl PresentationFrame {
         self.state.presented
     }
 
+    /// Latest usable cursor motion. Use its logical position for overlays
+    /// or explicitly select a presented frame for world picking.
+    pub fn pointer(&self) -> Option<PointerObservation> {
+        self.input.latest
+    }
+
+    /// Observed mouse transitions in order, up to the first 64 between
+    /// updates. Synthetic focus cleanup creates no event. This slice is
+    /// cleared after each update callback.
+    pub fn pointer_button_events(&self) -> &[PointerButtonEvent] {
+        &self.input.events
+    }
+
+    /// Transition count omitted from this update's event list, saturating at
+    /// `u64::MAX`. Ordinary held state and transition flags remain available.
+    pub fn dropped_pointer_button_events(&self) -> u64 {
+        self.input.dropped
+    }
+
+    pub(crate) fn invalidate_pointer(&mut self) {
+        self.input.latest = None;
+    }
+
+    pub(crate) fn observe_pointer(&mut self, position: PhysicalPoint, focused: bool) {
+        self.input.latest = self.state.metrics.filter(|_| focused).and_then(|metrics| {
+            PointerObservation::new(
+                position,
+                metrics,
+                WindowMetricsGeneration(self.state.generation),
+                self.state.presented.as_ref().map(|frame| frame.identity),
+            )
+        });
+    }
+
+    pub(crate) fn record_pointer_button(&mut self, button: MouseButton, pressed: bool) {
+        self.input.record(
+            button,
+            pressed,
+            WindowMetricsGeneration(self.state.generation),
+            self.state.presented,
+        );
+    }
+
+    pub(crate) fn finish_update(&mut self) {
+        self.input.events.clear();
+        self.input.dropped = 0;
+    }
+
     /// Records in game world coordinates through the frame's single camera.
     pub fn world(&mut self) -> DrawLayer2d<'_> {
         DrawLayer2d(&mut self.world)
@@ -87,7 +141,9 @@ impl PresentationFrame {
     }
 
     pub(crate) fn observe(&mut self, size: [u32; 2], scale: f64, drawable: bool) {
-        self.state.observe(size, scale, drawable);
+        if self.state.observe(size, scale, drawable) {
+            self.invalidate_pointer();
+        }
     }
 
     pub(crate) fn begin_frame(&mut self, owner: Option<u64>) {
@@ -200,7 +256,7 @@ struct PresentationState {
 }
 
 impl PresentationState {
-    fn observe(&mut self, size: [u32; 2], scale: f64, drawable: bool) {
+    fn observe(&mut self, size: [u32; 2], scale: f64, drawable: bool) -> bool {
         let observation = (size, scale.to_bits(), drawable);
         if self.observed != Some(observation) {
             self.observed = Some(observation);
@@ -212,7 +268,9 @@ impl PresentationState {
                 .checked_add(1)
                 .expect("window metrics generation exhausted");
             self.presented = None;
+            return true;
         }
+        false
     }
 
     fn did_present(&mut self, prepared: PreparedPresentation) {

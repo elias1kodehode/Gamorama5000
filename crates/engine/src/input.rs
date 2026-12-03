@@ -163,10 +163,8 @@ impl InputState {
         }
     }
 
-    pub(crate) fn set_mouse_button(&mut self, button: MouseButton, down: bool) {
-        if self.focused || !down {
-            self.mouse_buttons.set_down(button, down);
-        }
+    pub(crate) fn set_mouse_button(&mut self, button: MouseButton, down: bool) -> bool {
+        (self.focused || !down) && self.mouse_buttons.set_down(button, down)
     }
 
     pub(crate) fn set_cursor_position(&mut self, position: Option<(f64, f64)>) {
@@ -197,14 +195,17 @@ impl<T> Default for DigitalInput<T> {
 }
 
 impl<T: Copy + Eq + Hash> DigitalInput<T> {
-    fn set_down(&mut self, control: T, down: bool) {
+    fn set_down(&mut self, control: T, down: bool) -> bool {
         if down {
             if self.down.insert(control) {
                 self.pressed.insert(control);
+                return true;
             }
         } else if self.down.remove(&control) {
             self.released.insert(control);
+            return true;
         }
+        false
     }
 
     fn release_all(&mut self) {
