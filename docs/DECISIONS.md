@@ -539,6 +539,17 @@ uses admitted scheduler time and holds phase between admissions so rendering
 cannot double-count elapsed time or sample an uncommitted pose.
 [Implemented contract](RENDER_INTERPOLATION.md)
 
+## 011F.4 support-conditioned restitution
+
+Integrate the approved 011F.3 variant B. A positive target on a two-point
+manifold can be suppressed when another row has valid retained support and
+the projected gravity kick alone crosses the existing 1 m/s threshold.
+Keep the scalar solver's order and material rules. Store a zero-target flag
+with each warm-start entry so support and impulses have the same lifetime
+and revision checks. Classify during matching to reuse the existing lookup,
+and recompute the closing speed before warm impulses to keep prepared-row
+storage unchanged. [Simulation contract](PHYSICS_SIMULATION.md)
+
 ## Future proposals
 
 Procedural audio extensions and explicit backend replacement remain

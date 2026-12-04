@@ -8,6 +8,7 @@ use crate::physics::{
 };
 
 pub(super) const MAX_ROWS: usize = 65_536;
+pub(super) const RESTITUTION_THRESHOLD: f64 = 1.0;
 
 #[derive(Clone, Copy)]
 pub(super) struct Budget {
@@ -41,11 +42,13 @@ impl Budget {
             .ok_or_else(work)?;
         // Each refreshed pair can produce two position rows. Matching, warm
         // application and persistence each examine prepared points once.
+        // Restitution classification can also examine each warm-started pair.
         let position = pairs
             .checked_mul(config.position_iterations * 2)
             .ok_or_else(work)?;
         let cache = rows
             .checked_mul(if config.warm_start { 3 } else { 0 })
+            .and_then(|v| v.checked_add(if config.warm_start { pairs } else { 0 }))
             .ok_or_else(work)?;
         let work_count = velocity
             .checked_add(position)
@@ -193,8 +196,8 @@ impl Constraints {
                 let anchors = std::array::from_fn(|i| local_point(bodies[i].pose, witnesses[i]));
                 let kn = effective_inverse_mass(inverse, arms, normal)?;
                 let kt = effective_inverse_mass(inverse, arms, normal.perp())?;
-                let closing = -relative(bodies, arms).dot(normal);
-                let target = if closing > 1.0 {
+                let closing = closing_speed(bodies, arms, normal);
+                let target = if closing > RESTITUTION_THRESHOLD {
                     closing * restitution
                 } else {
                     0.0
@@ -305,6 +308,10 @@ pub(super) fn effective_inverse_mass(
 fn relative([a, b]: [&Body; 2], arms: [Vec2; 2]) -> Vec2 {
     Vec2::from(b.velocity.linear) + arms[1].perp() * b.velocity.angular
         - (Vec2::from(a.velocity.linear) + arms[0].perp() * a.velocity.angular)
+}
+
+pub(super) fn closing_speed(bodies: [&Body; 2], arms: [Vec2; 2], normal: Vec2) -> f64 {
+    -relative(bodies, arms).dot(normal)
 }
 
 pub(super) fn endpoints(

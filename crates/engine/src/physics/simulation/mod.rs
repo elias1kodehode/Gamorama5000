@@ -359,7 +359,13 @@ impl Simulation {
 
         if self.config.warm_start {
             let t = profile.then(Instant::now);
-            self.cache.match_previous(&mut self.constraints, report);
+            self.cache.match_previous(
+                &mut self.constraints,
+                &world.bodies,
+                self.config.gravity.into(),
+                dt,
+                report,
+            );
             timings.cache_matching = elapsed(t);
             let t = profile.then(Instant::now);
             Cache::warm(&self.constraints, &mut world.bodies)?;

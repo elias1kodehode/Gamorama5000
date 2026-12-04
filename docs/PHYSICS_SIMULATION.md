@@ -44,6 +44,19 @@ nonrepresentable results produce errors.
 Physical impulses share the midpoint of the separate surface
 witnesses and preserve their body-local anchors. Restitution is the
 maximum material value with a strict closing threshold of 1 m/s.
+With warm starting enabled, a closing corner in a two-point manifold
+can lose its positive restitution target when the other row supplies
+retained support. That other row must currently have zero target and
+match a retained entry with zero target and positive solved normal
+impulse. Compute the relative gravity contribution to closing as
+`-(gravity · normal) * (dynamicB - dynamicA) * dt`, with the normal
+pointing from A to B and each dynamic indicator either zero or one.
+Suppress only if that contribution is positive and removing it
+leaves a closing speed at most 1 m/s. The calculation uses the same
+post-force velocities and arms as preparation. It changes only the
+target and preserves external forces, angular and kinematic motion,
+and the full original target for impacts outside this rule.
+
 Friction uses the geometric mean and clamps accumulated tangent
 impulse against the current normal impulse. Each position sweep
 refreshes geometry on the original physical contact pairs. It
@@ -63,8 +76,14 @@ ordinary simulation progression preserves it. Require anchor
 distances at most 0.025 m and normal dot at least 0.98. Reproject and
 bound tangent impulses. Skip warm starting when the current restitution
 target is positive. Cache only points whose endpoint continuity survives
-the corrected final pose. Diagnostic detection neither advances cache
-time nor exposes solver accumulations.
+the corrected final pose. A retained support point is evidence from the
+last completed step and does not establish uninterrupted physical contact.
+Disabled warm starting, a missing point or any existing cache invalidation
+leaves the original classifier in effect. A gravity edit uses the new
+gravity for classification and retains the history. Iteration changes,
+teleports and collider revisions follow the same rules as for impulse
+matching. Diagnostic detection neither advances cache time nor exposes
+solver accumulations.
 
 Preserve the production collision limits. Admit up to 100,000 live
 bodies and rollback records, 65,536 physical rows and cache entries,
@@ -73,7 +92,12 @@ refreshes. At most 65,536 known physical pairs can exist because each
 has a row. Preflight from actual manifold/point counts before preparing
 and solving any rows. All generation, cache and scratch growth is
 bounded and fallible. Production limits use counts and checked
-arithmetic. Profiling is the only wall-clock reader.
+arithmetic. Charge one classification operation per warm-started pair in
+addition to the existing per-row matching, application and persistence
+charges. Classification reuses the support row's cache lookup and
+recomputes closing speed only for a candidate with qualified support and
+positive relative gravity. No prepared-row storage or additional cache
+vector is required. Profiling is the only wall-clock reader.
 
 Failure before the backup boundary changes no authoritative or
 derived state. On later failure, restore every backed-up pose and
@@ -144,20 +168,20 @@ residual motion. Cold eight and the tall-stack cases visibly lose
 layers in the numerical traces. The mixed holdout remains active and
 finite and is a coverage case rather than a resting guarantee.
 
-| Fixture | Ticks | Linear RMS (m/s) | Angular RMS (rad/s) | Peak penetration (mm) | Lost layers | Peak points |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| stack5-warm4 | 1800 | 0.044794 | 0.012776 | 8.1793 | 0 | 10 |
-| stack5-cold8 | 1800 | 7.6798e-05 | 0.00014937 | 80.7644 | 4 | 10 |
-| stack10-cold8 | 1800 | 0.24103 | 0.27575 | 235.1559 | 9 | 26 |
-| stack20-warm16 | 1800 | 8.8572e-18 | 1.2158e-17 | 263.3361 | 19 | 46 |
-| ratio100-warm8 | 600 | 1.1422e-17 | 1.888e-17 | 183.4595 | 1 | 4 |
-| ratio500k-warm8 | 600 | 6.5247e-07 | 1.3984e-06 | 908.9054 | 2 | 6 |
-| circle-floor | 1800 | 0 | 0 | 1.0000 | 0 | 1 |
-| box-floor | 1800 | 7.099e-18 | 1.2792e-17 | 1.0010 | 0 | 2 |
-| stack2 | 1800 | 2.0584e-17 | 2.1998e-20 | 1.3191 | 0 | 4 |
-| stack5 | 1800 | 0.022344 | 0.0069536 | 4.3078 | 0 | 10 |
-| stack10 | 1800 | 0.046183 | 0.0089339 | 17.3942 | 0 | 20 |
-| mixed-holdout-20813 | 720 | 2.3757 | 1.7686 | 148.2596 | 0 | 79 |
+| Fixture             | Ticks | Linear RMS (m/s) | Angular RMS (rad/s) | Peak penetration (mm) | Lost layers | Peak points |
+| ------------------- | ----: | ---------------: | ------------------: | --------------------: | ----------: | ----------: |
+| stack5-warm4        |  1800 |         0.044794 |            0.012776 |                8.1793 |           0 |          10 |
+| stack5-cold8        |  1800 |       7.6798e-05 |          0.00014937 |               80.7644 |           4 |          10 |
+| stack10-cold8       |  1800 |          0.24103 |             0.27575 |              235.1559 |           9 |          26 |
+| stack20-warm16      |  1800 |       8.8572e-18 |          1.2158e-17 |              263.3361 |          19 |          46 |
+| ratio100-warm8      |   600 |       1.1422e-17 |           1.888e-17 |              183.4595 |           1 |           4 |
+| ratio500k-warm8     |   600 |       6.5247e-07 |          1.3984e-06 |              908.9054 |           2 |           6 |
+| circle-floor        |  1800 |                0 |                   0 |                1.0000 |           0 |           1 |
+| box-floor           |  1800 |        7.099e-18 |          1.2792e-17 |                1.0010 |           0 |           2 |
+| stack2              |  1800 |       2.0584e-17 |          2.1998e-20 |                1.3191 |           0 |           4 |
+| stack5              |  1800 |         0.022344 |           0.0069536 |                4.3078 |           0 |          10 |
+| stack10             |  1800 |         0.046183 |           0.0089339 |               17.3942 |           0 |          20 |
+| mixed-holdout-20813 |   720 |           2.3757 |              1.7686 |              148.2596 |           0 |          79 |
 
 The same circle bounced 11, 15 and 11 times at 30, 60 and
 120 Hz in the rate-sensitivity test. An incline held with friction
@@ -166,6 +190,12 @@ test deliberately crosses a thin obstacle between detections. These
 are discrete steps. They provide no CCD, sleeping or island policy.
 Deep overlaps, unsupported motion and high contact density can hit
 numeric or resource bounds even when individual edits were valid.
+
+Known limitations
+
+Support-conditioned restitution may suppress marginal secondary corner rebounds following a genuine impact. The classifier is a discrete approximation using retained support evidence, not a complete determination of physical impact continuity.
+
+High-restitution rocking at low simulation frequencies remains a known limitation. The extended-floor rectangle fixture at 30 Hz and restitution 0.9 remains active after 1,800 simulated seconds.
 
 ## Complete-step benchmark
 
@@ -208,28 +238,28 @@ integration and sparse circles. The table gives observed steady-tick
 ranges across launches. Total contact points include physical and
 sensor points. Only physical points become solver constraint rows.
 
-| Fixture | Bodies | Colliders | Candidates | Physical manifolds | Sensor manifolds | Physical constraint rows | Total contact points | Complete steady step in ms (launch range) |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| free | 1,000 | 0 | 0 | 0 | 0 | 0 | 0 | 0.0095 (0.0094–0.0097) |
-| sparse | 1,000 | 1,000 | 0 | 0 | 0 | 0 | 0 | 0.1133 (0.1128–0.1256) |
-| mostly-static | 1,000 | 1,000 | 0 | 0 | 0 | 0 | 0 | 0.0418 (0.0399–0.0423) |
-| coherent | 1,000 | 1,000 | 0 | 0 | 0 | 0 | 0 | 0.0432 (0.0431–0.0463) |
-| pairs | 1,000 | 1,000 | 500 | 500 | 0 | 500 | 500 | 0.3143 (0.3120–0.3149) |
-| chain | 1,000 | 1,000 | 994 | 994 | 0 | 1,959–1,988 | 1,959–1,988 | 1.3048 (1.3032–1.3193) |
-| mixed | 1,000 | 1,000 | 963–992 | 527–540 | 91–95 | 545–560 | 646–657 | 0.6768 (0.6617–0.6867) |
-| moderate | 1,000 | 1,000 | 3,280–3,753 | 1,936–2,003 | 0 | 1,936–2,003 | 1,936–2,003 | 1.5241 (1.4959–1.6060) |
-| free | 10,000 | 0 | 0 | 0 | 0 | 0 | 0 | 0.1180 (0.1122–0.1319) |
-| sparse | 10,000 | 10,000 | 0 | 0 | 0 | 0 | 0 | 1.4159 (1.3892–1.5730) |
-| mostly-static | 10,000 | 10,000 | 0 | 0 | 0 | 0 | 0 | 0.5938 (0.5710–0.6188) |
-| coherent | 10,000 | 10,000 | 0 | 0 | 0 | 0 | 0 | 0.6265 (0.6247–0.6614) |
-| pairs | 10,000 | 10,000 | 5,000 | 5,000 | 0 | 5,000 | 5,000 | 3.6494 (3.6147–3.7906) |
-| chain | 10,000 | 10,000 | 9,996 | 9,996 | 0 | 19,706–19,992 | 19,706–19,992 | 14.1219 (14.0102–14.8702) |
-| mixed | 10,000 | 10,000 | 10,668–10,946 | 5,586–5,886 | 1,004–1,080 | 5,741–6,047 | 6,782–7,165 | 8.3292 (8.2619–8.7027) |
-| moderate | 10,000 | 10,000 | 33,705–38,242 | 19,799–21,220 | 0 | 19,799–21,220 | 19,799–21,220 | 17.4743 (16.8607–20.2326) |
-| stack | 6 | 6 | 5 | 5 | 0 | 10 | 10 | 0.0078 (0.0078–0.0079) |
-| stack | 11 | 11 | 10 | 10 | 0 | 20 | 20 | 0.0146 (0.0145–0.0146) |
-| free | 100,000 | 0 | 0 | 0 | 0 | 0 | 0 | 1.4734 (1.3816–1.4941) |
-| sparse | 100,000 | 100,000 | 0 | 0 | 0 | 0 | 0 | 19.6803 (19.3953–20.8682) |
+| Fixture       |  Bodies | Colliders |    Candidates | Physical manifolds | Sensor manifolds | Physical constraint rows | Total contact points | Complete steady step in ms (launch range) |
+| ------------- | ------: | --------: | ------------: | -----------------: | ---------------: | -----------------------: | -------------------: | ----------------------------------------: |
+| free          |   1,000 |         0 |             0 |                  0 |                0 |                        0 |                    0 |                    0.0095 (0.0094–0.0097) |
+| sparse        |   1,000 |     1,000 |             0 |                  0 |                0 |                        0 |                    0 |                    0.1133 (0.1128–0.1256) |
+| mostly-static |   1,000 |     1,000 |             0 |                  0 |                0 |                        0 |                    0 |                    0.0418 (0.0399–0.0423) |
+| coherent      |   1,000 |     1,000 |             0 |                  0 |                0 |                        0 |                    0 |                    0.0432 (0.0431–0.0463) |
+| pairs         |   1,000 |     1,000 |           500 |                500 |                0 |                      500 |                  500 |                    0.3143 (0.3120–0.3149) |
+| chain         |   1,000 |     1,000 |           994 |                994 |                0 |              1,959–1,988 |          1,959–1,988 |                    1.3048 (1.3032–1.3193) |
+| mixed         |   1,000 |     1,000 |       963–992 |            527–540 |            91–95 |                  545–560 |              646–657 |                    0.6768 (0.6617–0.6867) |
+| moderate      |   1,000 |     1,000 |   3,280–3,753 |        1,936–2,003 |                0 |              1,936–2,003 |          1,936–2,003 |                    1.5241 (1.4959–1.6060) |
+| free          |  10,000 |         0 |             0 |                  0 |                0 |                        0 |                    0 |                    0.1180 (0.1122–0.1319) |
+| sparse        |  10,000 |    10,000 |             0 |                  0 |                0 |                        0 |                    0 |                    1.4159 (1.3892–1.5730) |
+| mostly-static |  10,000 |    10,000 |             0 |                  0 |                0 |                        0 |                    0 |                    0.5938 (0.5710–0.6188) |
+| coherent      |  10,000 |    10,000 |             0 |                  0 |                0 |                        0 |                    0 |                    0.6265 (0.6247–0.6614) |
+| pairs         |  10,000 |    10,000 |         5,000 |              5,000 |                0 |                    5,000 |                5,000 |                    3.6494 (3.6147–3.7906) |
+| chain         |  10,000 |    10,000 |         9,996 |              9,996 |                0 |            19,706–19,992 |        19,706–19,992 |                 14.1219 (14.0102–14.8702) |
+| mixed         |  10,000 |    10,000 | 10,668–10,946 |        5,586–5,886 |      1,004–1,080 |              5,741–6,047 |          6,782–7,165 |                    8.3292 (8.2619–8.7027) |
+| moderate      |  10,000 |    10,000 | 33,705–38,242 |      19,799–21,220 |                0 |            19,799–21,220 |        19,799–21,220 |                 17.4743 (16.8607–20.2326) |
+| stack         |       6 |         6 |             5 |                  5 |                0 |                       10 |                   10 |                    0.0078 (0.0078–0.0079) |
+| stack         |      11 |        11 |            10 |                 10 |                0 |                       20 |                   20 |                    0.0146 (0.0145–0.0146) |
+| free          | 100,000 |         0 |             0 |                  0 |                0 |                        0 |                    0 |                    1.4734 (1.3816–1.4941) |
+| sparse        | 100,000 |   100,000 |             0 |                  0 |                0 |                        0 |                    0 |                 19.6803 (19.3953–20.8682) |
 
 Representative first and steady medians were 39.122/19.680 ms for
 100k sparse, 2.289/1.473 ms for 100k free, 17.571/14.122 ms for
@@ -241,17 +271,17 @@ cache and retained detector scratch. A zero flag leaves growth in
 other detector capacities, including pair and manifold output
 buffers, and transient allocations unmeasured.
 
-| Estimated bytes, live / reserved at launch 1 tick 8 | 100k free | 100k sparse | 10k chain | 10k moderate |
-| --- | ---: | ---: | ---: | ---: |
-| Bodies | 14,800,000 / 14,800,000 | 14,800,000 / 14,800,000 | 1,480,000 / 1,480,000 | 1,480,000 / 1,480,000 |
-| Colliders | 0 / 0 | 8,400,000 / 8,400,000 | 840,000 / 840,000 | 840,000 / 840,000 |
-| Checked geometry | 0 / 0 | 16,000,000 / 20,971,520 | 1,600,000 / 2,621,440 | 1,600,000 / 2,621,440 |
-| Tree | 0 / 0 | 11,199,944 / 11,199,944 | 1,119,944 / 1,119,944 | 1,119,944 / 1,119,944 |
-| Detector output before discard | 0 / 0 | 0 / 0 | 1,919,232 / 3,145,728 | 4,473,760 / 7,340,032 |
-| Retained detector scratch | 0 / 0 | 0 / 16,001,088 | 0 / 2,622,528 | 0 / 2,622,528 |
-| Rollback | 4,800,000 / 4,800,000 | 4,800,000 / 4,800,000 | 480,000 / 480,000 | 480,000 / 480,000 |
-| Constraints | 0 / 0 | 0 / 0 | 4,238,080 / 4,239,576 | 6,620,640 / 12,354,576 |
-| Two cache vectors | 0 / 0 | 0 / 0 | 2,640,712 / 5,438,640 | 2,883,200 / 10,770,656 |
+| Estimated bytes, live / reserved at launch 1 tick 8 |               100k free |             100k sparse |             10k chain |           10k moderate |
+| --------------------------------------------------- | ----------------------: | ----------------------: | --------------------: | ---------------------: |
+| Bodies                                              | 14,800,000 / 14,800,000 | 14,800,000 / 14,800,000 | 1,480,000 / 1,480,000 |  1,480,000 / 1,480,000 |
+| Colliders                                           |                   0 / 0 |   8,400,000 / 8,400,000 |     840,000 / 840,000 |      840,000 / 840,000 |
+| Checked geometry                                    |                   0 / 0 | 16,000,000 / 20,971,520 | 1,600,000 / 2,621,440 |  1,600,000 / 2,621,440 |
+| Tree                                                |                   0 / 0 | 11,199,944 / 11,199,944 | 1,119,944 / 1,119,944 |  1,119,944 / 1,119,944 |
+| Detector output before discard                      |                   0 / 0 |                   0 / 0 | 1,919,232 / 3,145,728 |  4,473,760 / 7,340,032 |
+| Retained detector scratch                           |                   0 / 0 |          0 / 16,001,088 |         0 / 2,622,528 |          0 / 2,622,528 |
+| Rollback                                            |   4,800,000 / 4,800,000 |   4,800,000 / 4,800,000 |     480,000 / 480,000 |      480,000 / 480,000 |
+| Constraints                                         |                   0 / 0 |                   0 / 0 | 4,238,080 / 4,239,576 | 6,620,640 / 12,354,576 |
+| Two cache vectors                                   |                   0 / 0 |                   0 / 0 | 2,640,712 / 5,438,640 | 2,883,200 / 10,770,656 |
 
 Live counts describe the completed step's working-set snapshot.
 Detector output counts precede discard at the publication boundary.

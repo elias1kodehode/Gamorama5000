@@ -1,6 +1,8 @@
 use std::mem::size_of;
 
-use super::constraints::{self, Constraints, Impulse, MAX_ROWS, Stamp};
+use super::constraints::{
+    self, Constraints, Group, Impulse, MAX_ROWS, RESTITUTION_THRESHOLD, Row, Stamp,
+};
 use super::{StepReport, reserve};
 use crate::physics::geometry::Vec2;
 use crate::physics::storage::{Dense, LocalId};
@@ -21,6 +23,7 @@ struct Entry {
     anchors: [Vec2; 2],
     normal: Vec2,
     impulse: Impulse,
+    zero_restitution_target: bool,
 }
 
 #[derive(Default)]
@@ -51,36 +54,76 @@ impl Cache {
         (self.previous.capacity() + self.next.capacity()) * size_of::<Entry>()
     }
 
-    pub fn match_previous(&self, constraints: &mut Constraints, report: &mut StepReport) {
+    pub fn match_previous(
+        &self,
+        constraints: &mut Constraints,
+        bodies: &Dense<Body>,
+        gravity: Vec2,
+        dt: f64,
+        report: &mut StepReport,
+    ) {
         for g in &constraints.groups {
-            for row in &mut constraints.rows[g.first..g.first + g.len] {
-                let key = Key {
-                    ids: g.ids,
-                    features: row.features,
+            let rows = &mut constraints.rows[g.first..g.first + g.len];
+            if let [first, second] = rows
+                && (first.target > 0.0) != (second.target > 0.0)
+            {
+                let (impact, support) = if first.target > 0.0 {
+                    (first, second)
+                } else {
+                    (second, first)
                 };
-                let Ok(idx) = self.previous.binary_search_by_key(&key, |e| e.key) else {
-                    report.cache_misses += 1;
-                    continue;
-                };
-                let e = &self.previous[idx];
-                if row.target > 0.0
-                    || e.stamps != g.stamps
-                    || !continuous(e.anchors, e.normal, row.anchors, g.normal)
-                {
-                    report.cache_rejected += 1;
-                    continue;
+                // Match the support row first so classification shares its lookup
+                // and continuity checks. Matching stages impulses in scratch only.
+                if self.match_row(g, support, report).is_some_and(|entry| {
+                    entry.zero_restitution_target && entry.impulse.normal > 0.0
+                }) {
+                    let [a, b] = g.inverse.map(|v| if v.mass > 0.0 { 1.0 } else { 0.0 });
+                    let gravity_closing = -((gravity.dot(g.normal) * (b - a)) * dt);
+                    if gravity_closing > 0.0 {
+                        let endpoints = g.indices.map(|i| bodies.get(i));
+                        let closing = constraints::closing_speed(endpoints, impact.arms, g.normal);
+                        if closing - gravity_closing <= RESTITUTION_THRESHOLD {
+                            impact.target = 0.0;
+                        }
+                    }
                 }
-                let normal = e.impulse.normal.max(0.0);
-                let bound = g.friction * normal;
-                let tangent = e.impulse.tangent * e.normal.perp().dot(g.normal.perp());
-                row.impulse = Impulse {
-                    normal,
-                    tangent: tangent.clamp(-bound, bound),
-                };
-                row.matched = true;
-                report.cache_hits += 1;
+                self.match_row(g, impact, report);
+            } else {
+                for row in rows {
+                    self.match_row(g, row, report);
+                }
             }
         }
+    }
+
+    #[inline]
+    fn match_row(&self, group: &Group, row: &mut Row, report: &mut StepReport) -> Option<&Entry> {
+        let key = Key {
+            ids: group.ids,
+            features: row.features,
+        };
+        let Ok(idx) = self.previous.binary_search_by_key(&key, |e| e.key) else {
+            report.cache_misses += 1;
+            return None;
+        };
+        let entry = &self.previous[idx];
+        if row.target > 0.0
+            || entry.stamps != group.stamps
+            || !continuous(entry.anchors, entry.normal, row.anchors, group.normal)
+        {
+            report.cache_rejected += 1;
+            return None;
+        }
+        let normal = entry.impulse.normal.max(0.0);
+        let bound = group.friction * normal;
+        let tangent = entry.impulse.tangent * entry.normal.perp().dot(group.normal.perp());
+        row.impulse = Impulse {
+            normal,
+            tangent: tangent.clamp(-bound, bound),
+        };
+        row.matched = true;
+        report.cache_hits += 1;
+        Some(entry)
     }
 
     pub fn warm(constraints: &Constraints, bodies: &mut Dense<Body>) -> Result<(), PhysicsError> {
@@ -133,6 +176,7 @@ impl Cache {
                     anchors: row.anchors,
                     normal: g.normal,
                     impulse: row.impulse,
+                    zero_restitution_target: row.target == 0.0,
                 });
                 retained += usize::from(row.matched);
             }
@@ -151,3 +195,6 @@ fn continuous(a: [Vec2; 2], na: Vec2, b: [Vec2; 2], nb: Vec2) -> bool {
             diff.dot(diff) <= ANCHOR_DISTANCE * ANCHOR_DISTANCE
         })
 }
+
+#[cfg(test)]
+mod tests;
