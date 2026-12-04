@@ -41,3 +41,37 @@ timestamps. `summary.json` records verified observations. Pass
 The recorded rates distinguish callback completions, successful
 application-side presentation calls and distinct sampled poses.
 The script measures neither physical refresh nor scanout.
+
+## 011F.2 lifecycle and latch
+
+The lifecycle trial uses the regular 30 Hz startup scene with
+restitution 0.9 and full-speed admission. The normal demo uses
+0.65. The runner first waits for a rectangle to leave play without
+input, then exercises native minimize and focus restoration and waits
+for the initial run to exceed tick 4357. The Windows capture harness
+uses a temporary Tkinter window as the focus target. Allow around
+three minutes.
+
+```powershell
+cargo build --locked --offline --release -p gamorama5000-sandbox --features text,profiling
+python -B experiments/native-interpolation/validate_lifecycle.py target/release/gamorama5000-sandbox.exe evidence/011f2/native-reproduction
+```
+
+The runner then exercises controls, Direct and Fixed, Latest and
+Interpolated, and intentional pause and single-step. **F8** in
+`--validate-lifecycle` is the separate injected condition. It sets an
+accepted force on one rectangle that would cross the engine’s
+velocity limit at the next tick. The harness checks continued presents
+and responsive display controls while the tick and remainder are held.
+It verifies that **R** restores the dynamic bodies, admits zero time
+on the reset update and resumes ticking. Pass `--verify-existing` to
+verify archived records without relaunching the demo.
+
+The `life` records carry update ID, committed tick, admitted elapsed
+and tick count, live rectangle count, escape count, extra body flag,
+scene reset count, simulation status, native focus, raster and sampling
+modes, follow flag, scheduler remainder, reset reason and contact
+begins. `injected` and `latched` identify the explicit test input
+and its typed engine result. Sampled `present` records give cumulative
+successful presentation calls and composite count. These are
+application-side measurements.

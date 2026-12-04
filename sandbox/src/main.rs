@@ -172,17 +172,24 @@ fn main() -> ExitCode {
         #[cfg(feature = "text")]
         Some("--interpolation-demo") => {
             let option = arguments.next();
-            if arguments.next().is_some()
-                || option.as_deref().is_some_and(|arg| arg != "--validate")
-            {
-                eprintln!("Usage: --interpolation-demo [--validate]");
+            let mode = match option.as_deref().and_then(OsStr::to_str) {
+                None if option.is_none() => None,
+                Some("--validate") => Some(interpolation_demo::ValidationMode::Short),
+                Some("--validate-lifecycle") => Some(interpolation_demo::ValidationMode::Lifecycle),
+                _ => {
+                    eprintln!("Usage: --interpolation-demo [--validate | --validate-lifecycle]");
+                    return ExitCode::FAILURE;
+                }
+            };
+            if arguments.next().is_some() {
+                eprintln!("Usage: --interpolation-demo [--validate | --validate-lifecycle]");
                 return ExitCode::FAILURE;
             }
             if option.is_some() && !cfg!(feature = "profiling") {
                 eprintln!("Interpolation validation requires the profiling feature.");
                 return ExitCode::FAILURE;
             }
-            return exit_with(interpolation_demo::run(config, option.is_some()));
+            return exit_with(interpolation_demo::run(config, mode));
         }
         #[cfg(not(feature = "text"))]
         Some("--interpolation-demo") => {

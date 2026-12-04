@@ -129,11 +129,36 @@ exercise gravity and contact delivery.
   **Toggle mode** to compare visually with Latest.
 - Press **Space** to pause, **T** to teleport the probe and **N** to
   advance one paused tick. Press **Space** again to resume. **B** adds or
-  removes a falling body. **C** follows the sampled probe.
+  removes a falling body. **C** follows the sampled probe. **R** restores
+  the startup bodies and resumes the simulation.
 - Use **1** for Direct and **2** for a 400 × 300 Fixed world. Resize the
   window and compare the native HUD. **3** uses strict integer fit with
   an 800 × 600 target. In a smaller window, return to **1** or **2** to
   recover presentation.
+
+The demo despawns each dynamic rectangle whose authoritative center
+falls below Y = −24 m, including the optional body. The floor bottom
+is at −13.9 m. The cutoff leaves room for bodies to visibly leave the
+floor and lies well inside the numerical domain. The demo checks the
+cutoff around its fixed-step admissions. Runtime despawn releases the
+entity, collider, binding and history row, and the demo removes the
+corresponding draw record.
+
+The HUD distinguishes running, intentional pause and a latched failure.
+A tick failure retains its attempted tick and typed cause alongside
+the last committed scene. While latched, presentation and camera
+controls remain available. **R** stages a fresh scene, resets the
+simulation clock and clears the failure on success. That update
+admits zero time. Subsequent updates use their ordinary elapsed
+duration. Mode, camera follow, raster selection and simulation speed
+remain selected across the reset.
+
+For the profiled lifecycle trial, use `--validate-lifecycle`. It uses
+the 30 Hz startup scene at restitution 0.9 and full simulation speed.
+**F8** in that trial injects a force to trigger the existing numerical
+velocity guard so failure and explicit recovery can be observed.
+The regular demonstration uses restitution 0.65.
+[Lifecycle capture and verification](../experiments/native-interpolation/README.md#011f2-lifecycle-and-latch)
 
 The Windows Vulkan FIFO trace recorded 432 draw callbacks and 377
 successful presentations, including 274 from zero-tick admissions.

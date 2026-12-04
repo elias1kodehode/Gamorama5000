@@ -1,9 +1,10 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use std::{error::Error, fmt};
 
 use gamorama5000_engine::ecs::Entity;
 use gamorama5000_engine::physics::runtime::{
-    PhysicsRuntime2d, PoseSampling2d, PresentationScale2d,
+    PhysicsRuntime2d, PoseSampling2d, PresentationScale2d, RuntimeError, TickFailure,
 };
 use gamorama5000_engine::physics::{
     BodyDesc2d, BodyId, BodyMode2d, ColliderDesc2d, MassProperties2d, Pose2d, Shape2d,
@@ -24,10 +25,12 @@ use gamorama5000_engine::{
     WindowConfig, run_presented_with_redraw,
 };
 
+mod scene;
 #[cfg(feature = "profiling")]
 mod validation;
-
-const HZ: u32 = 30;
+use scene::{Scene, SceneConfig};
+#[cfg(test)]
+mod tests;
 const REQUEST_CEILING: u16 = 240;
 const UNITS: f64 = 40.0;
 const START: [f64; 2] = [2.0, -5.5];
@@ -54,13 +57,6 @@ fn grid() -> Color {
     Color::rgba(0.09, 0.15, 0.22, 1.0)
 }
 
-#[derive(Clone, Copy)]
-struct Shape {
-    entity: Entity,
-    half_extents: [f32; 2],
-    color: Color,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Raster {
     Direct,
@@ -82,10 +78,12 @@ impl Raster {
 }
 
 struct Demo {
-    runtime: PhysicsRuntime2d,
-    probe: (Entity, BodyId),
-    shapes: Vec<Shape>,
-    extra: Option<Shape>,
+    scene: Scene,
+    config: SceneConfig,
+    failure: Option<Failure>,
+    restore_error: Option<Box<dyn Error>>,
+    escaped: u64,
+    scene_resets: u64,
     ui: UiState,
     mode_button: Option<ButtonResponse>,
     mode: PoseSampling2d,
@@ -102,107 +100,42 @@ struct Demo {
     admitted: Duration,
 }
 
-fn actor(position: [f64; 2], mode: BodyMode2d) -> BodyDesc2d {
-    BodyDesc2d {
-        pose: Pose2d {
-            position,
-            angle: 0.0,
-        },
-        mode,
-    }
+#[derive(Debug)]
+enum Failure {
+    Tick { attempted: u128, error: TickFailure },
+    Runtime(RuntimeError),
 }
 
-fn add_box(
-    runtime: &mut PhysicsRuntime2d,
-    body: BodyDesc2d,
-    half_extents: [f64; 2],
-    color: Color,
-) -> Shape {
-    let mut collider = ColliderDesc2d::new(Shape2d::Box { half_extents });
-    collider.material.restitution = 0.65;
-    let (entity, _) = runtime.spawn_bound(body, Some(collider)).unwrap();
-    Shape {
-        entity,
-        half_extents: half_extents.map(|v| (v * UNITS) as f32),
-        color,
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Tick { attempted, error } => {
+                write!(f, "Tick {attempted} attempt failed\n{error}")
+            }
+            Self::Runtime(error) => write!(f, "Runtime rejected the update or edit\n{error}"),
+        }
     }
-}
-
-fn falling_box(position: [f64; 2], angular: f64) -> BodyDesc2d {
-    actor(
-        position,
-        BodyMode2d::Dynamic {
-            velocity: Velocity2d {
-                linear: [0.0; 2],
-                angular,
-            },
-            mass: MassProperties2d {
-                mass: 1.0,
-                bare_inertia: 0.3,
-            },
-        },
-    )
 }
 
 impl Demo {
-    fn new(slow: bool) -> Self {
-        let mut runtime = PhysicsRuntime2d::new(
-            StepConfig2d {
-                frequency_hz: HZ,
-                ..StepConfig2d::default()
-            },
-            PresentationScale2d::new(UNITS).unwrap(),
-            4,
-        )
-        .unwrap();
-        runtime.set_pose_history_enabled(true).unwrap();
-        runtime.set_contact_tracking(true);
-        let probe = runtime
-            .spawn_bound(
-                actor(
-                    START,
-                    BodyMode2d::Kinematic {
-                        velocity: Velocity2d {
-                            linear: [PROBE_SPEED, 0.0],
-                            angular: 2.0,
-                        },
-                    },
-                ),
-                None,
-            )
-            .unwrap();
-        let shapes = vec![
-            add_box(
-                &mut runtime,
-                actor([10.0, -13.6], BodyMode2d::Static),
-                [9.6, 0.30],
-                grid(),
-            ),
-            add_box(
-                &mut runtime,
-                falling_box([10.0, -9.5], 2.25),
-                [0.55, 0.45],
-                Color::rgba(0.18, 0.82, 0.74, 1.0),
-            ),
-            add_box(
-                &mut runtime,
-                falling_box([14.0, -9.0], -1.9),
-                [0.65, 0.40],
-                Color::rgba(0.77, 0.49, 0.91, 1.0),
-            ),
-        ];
+    fn new(config: SceneConfig, slow: bool) -> Self {
         Self {
-            runtime,
-            probe,
-            shapes,
-            extra: None,
+            scene: Scene::new(config).expect("valid demonstration scene"),
+            config,
+            failure: None,
+            restore_error: None,
+            escaped: 0,
+            scene_resets: 0,
             ui: UiState::default(),
             mode_button: None,
             mode: PoseSampling2d::Interpolated,
             raster: Raster::Direct,
             follow: false,
             slow,
-            previous: actor(START, BodyMode2d::Static).pose,
+            previous: Pose2d {
+                position: START,
+                angle: 0.0,
+            },
             ticks_this_update: 0,
             collision_begins: 0,
             clicks: 0,
@@ -214,12 +147,37 @@ impl Demo {
     }
 
     fn reset_reference(&mut self, reason: &'static str) {
-        self.previous = self.runtime.physics().body(self.probe.1).unwrap().pose;
+        self.previous = self
+            .scene
+            .runtime
+            .physics()
+            .body(self.scene.probe.1)
+            .unwrap()
+            .pose;
         self.reset_count += 1;
         self.reset_reason = reason;
     }
 
+    /// Stage a complete fresh scene before replacing the live runtime.
+    fn restore(&mut self) {
+        match Scene::new(self.config) {
+            Ok(scene) => {
+                self.scene = scene;
+                self.failure = None;
+                self.restore_error = None;
+                self.escaped = 0;
+                self.collision_begins = 0;
+                self.scene_resets += 1;
+                self.reset_reference("scene reset");
+            }
+            Err(error) => self.restore_error = Some(error),
+        }
+    }
+
     fn update(&mut self, elapsed: Duration, input: &InputState, frame: &PresentationFrame) {
+        self.elapsed = elapsed;
+        self.admitted = Duration::ZERO;
+        self.ticks_this_update = 0;
         let mut ui = self.ui.begin(1, false);
         ui.button(
             MODE_BUTTON,
@@ -236,19 +194,6 @@ impl Demo {
                 PoseSampling2d::Interpolated => PoseSampling2d::Latest,
             };
         }
-        if input.is_key_pressed(Key::Space) {
-            self.runtime.set_paused(!self.runtime.is_paused());
-            self.reset_reference(if self.runtime.is_paused() {
-                "pause"
-            } else {
-                "resume"
-            });
-        }
-        if input.is_key_pressed(Key::S) {
-            self.slow = !self.slow;
-            self.runtime.reset_pose_history();
-            self.reset_reference("time-scale");
-        }
         if input.is_key_pressed(Key::C) {
             self.follow = !self.follow;
         }
@@ -261,73 +206,102 @@ impl Demo {
         if input.is_key_pressed(Key::Digit3) {
             self.raster = Raster::Strict;
         }
-        if input.is_key_pressed(Key::B) {
-            if let Some(shape) = self.extra.take() {
-                self.runtime.despawn(shape.entity).unwrap();
-            } else {
-                self.extra = Some(add_box(
-                    &mut self.runtime,
-                    falling_box([7.0, -7.5], 3.5),
-                    [0.46; 2],
-                    gold(),
-                ));
-            }
+        if input.is_key_pressed(Key::R) {
+            // The reset update admits no elapsed time. The next update starts
+            // with a new scheduler and the application's next delivered delta.
+            self.restore();
+            return;
         }
-        let keyboard_teleport = input.is_key_pressed(Key::T);
-        if keyboard_teleport
+        if self.failure.is_some() {
+            return;
+        }
+        if input.is_key_pressed(Key::Space) {
+            let paused = !self.scene.runtime.is_paused();
+            self.scene.runtime.set_paused(paused);
+            self.reset_reference(if paused { "pause" } else { "resume" });
+        }
+        if input.is_key_pressed(Key::S) {
+            self.slow = !self.slow;
+            self.scene.runtime.reset_pose_history();
+            self.reset_reference("time-scale");
+        }
+        if input.is_key_pressed(Key::B)
+            && let Err(error) = self.scene.toggle_extra(self.config)
+        {
+            self.failure = Some(Failure::Runtime(error));
+            return;
+        }
+        self.advance(
+            elapsed,
+            input.is_key_pressed(Key::N),
+            input.is_key_pressed(Key::T),
+        );
+    }
+
+    fn advance(&mut self, elapsed: Duration, step: bool, teleport: bool) {
+        self.admitted = Duration::ZERO;
+        self.ticks_this_update = 0;
+        if self.failure.is_some() {
+            return;
+        }
+        if let Err(error) = self.scene.remove_escaped(&mut self.escaped) {
+            self.failure = Some(Failure::Runtime(error));
+            return;
+        }
+        self.advance_ticks(elapsed, step, teleport);
+        if self.failure.is_none()
+            && let Err(error) = self.scene.remove_escaped(&mut self.escaped)
+        {
+            self.failure = Some(Failure::Runtime(error));
+        }
+    }
+
+    fn advance_ticks(&mut self, elapsed: Duration, step: bool, teleport: bool) {
+        let probe = self.scene.probe.1;
+        if teleport
             || self
+                .scene
                 .runtime
                 .physics()
-                .body(self.probe.1)
+                .body(probe)
                 .unwrap()
                 .pose
                 .position[0]
                 >= 17.0
         {
-            self.runtime
-                .teleport(
-                    self.probe.1,
-                    Pose2d {
-                        position: START,
-                        angle: 0.0,
-                    },
-                )
-                .unwrap();
-            self.reset_reference(if keyboard_teleport {
-                "teleport"
-            } else {
-                "loop"
-            });
+            if let Err(error) = self.scene.runtime.teleport(
+                probe,
+                Pose2d {
+                    position: START,
+                    angle: 0.0,
+                },
+            ) {
+                self.failure = Some(Failure::Runtime(RuntimeError::Physics(error)));
+                return;
+            }
+            self.reset_reference(if teleport { "teleport" } else { "loop" });
         }
 
-        let manual = self.runtime.is_paused() && input.is_key_pressed(Key::N);
-        self.elapsed = elapsed;
+        let manual = self.scene.runtime.is_paused() && step;
         let admitted = if self.slow { elapsed / 2 } else { elapsed };
         let mut previous = self.previous;
-        let report = self
-            .runtime
-            .update(admitted, manual, |tick| {
-                // An independent reference for this probe. This reads the solver
-                // at tick entry so the trace can check the production sampler.
-                previous = tick.body(self.probe.1)?.pose;
-                Ok(())
-            })
-            .unwrap();
+        let report = match self.scene.runtime.update(admitted, manual, |tick| {
+            // The trace compares this independent tick-entry reference with the sampler.
+            previous = tick.body(probe)?.pose;
+            Ok(())
+        }) {
+            Ok(report) => report,
+            Err(error) => {
+                self.failure = Some(Failure::Runtime(error));
+                return;
+            }
+        };
         self.admitted = report.schedule.admitted;
         self.ticks_this_update = report.schedule.completed;
         self.previous = previous;
-        if report.failure.is_some() || report.schedule.discarded > 0 || manual {
-            let reason = if report.failure.is_some() {
-                "failure"
-            } else if manual {
-                "manual"
-            } else {
-                "discard"
-            };
-            self.reset_reference(reason);
-        }
         if report.event_batches > 0 {
             self.collision_begins += self
+                .scene
                 .runtime
                 .contact_batches()
                 .flat_map(|batch| batch.events)
@@ -336,6 +310,23 @@ impl Demo {
                         == gamorama5000_engine::physics::events::ContactTransition::PhysicalBegin
                 })
                 .count() as u64;
+        }
+        if let Some(error) = report.failure {
+            let attempted = u128::from(self.scene.runtime.physics().completed_ticks()) + 1;
+            self.failure = Some(Failure::Tick { attempted, error });
+            self.reset_reference("failure");
+        } else if report.schedule.discarded > 0 || manual {
+            self.reset_reference(if manual { "manual" } else { "discard" });
+        }
+    }
+
+    fn simulation_status(&self) -> &'static str {
+        if self.failure.is_some() {
+            "Latched / awaiting reset"
+        } else if self.scene.runtime.is_paused() {
+            "Paused"
+        } else {
+            "Running"
         }
     }
 }
@@ -370,7 +361,7 @@ impl Hud {
             .unwrap();
         let mut layout = |text| fonts.layout(font, text, TEXT).unwrap();
         let controls = layout(
-            "I Mode   Space Pause   N Step   T Teleport   S Speed   B Body   C Follow   1 Direct   2 Fixed",
+            "I Mode   Space Pause   N Step   T Teleport   S Speed   B Body   C Follow   R Reset   1 Direct   2 Fixed",
         );
         let button = layout("Toggle mode [I]");
         let legend = layout("Gold cross  /  authoritative pose");
@@ -400,9 +391,15 @@ impl Hud {
                 self.rate_since = Some((obs.started_at, id));
             }
         }
-        let sampler = demo.runtime.presentation_sampler(demo.mode);
-        let visible = sampler.pose(demo.probe.0).unwrap();
-        let current = demo.runtime.physics().body(demo.probe.1).unwrap().pose;
+        let sampler = demo.scene.runtime.presentation_sampler(demo.mode);
+        let visible = sampler.pose(demo.scene.probe.0).unwrap();
+        let current = demo
+            .scene
+            .runtime
+            .physics()
+            .body(demo.scene.probe.1)
+            .unwrap()
+            .pose;
         let [x, y] = visible.position();
         let camera_x = if demo.follow {
             x.clamp(240.0, 560.0)
@@ -427,7 +424,7 @@ impl Hud {
             world.draw_line([x as f32, 160.0], [x as f32, 555.0], 1.0, grid());
         }
         world.draw_line([38.0, y as f32], [762.0, y as f32], 2.0, grid());
-        for shape in demo.shapes.iter().chain(demo.extra.iter()) {
+        for shape in demo.scene.shapes() {
             let [w, h] = shape.half_extents;
             world.set_transform(sampler.pose(shape.entity).unwrap().transform());
             world.fill_rectangle(-w, -h, 2.0 * w, 2.0 * h, shape.color);
@@ -451,20 +448,20 @@ impl Hud {
         } else {
             "1x simulation speed"
         };
-        let pause = if demo.runtime.is_paused() {
-            " / paused"
-        } else {
-            ""
-        };
         let status = format!(
-            "{:?} / {:?}    {HZ} Hz solver    {:.1} observed presents/s\n{speed}{pause}",
-            demo.mode, demo.raster, self.observed_hz,
+            "{:?} / {:?}    {} Hz solver    {:.1} observed presents/s\n{speed} / {}",
+            demo.mode,
+            demo.raster,
+            demo.config.hz,
+            self.observed_hz,
+            demo.simulation_status(),
         );
         let status = self.fonts.layout(self.font, &status, TEXT).unwrap();
         let details = format!(
-            "Tick {}   alpha {phase}   contact begins {}   history {} ({})\nPrevious ({:.1}, {:.1})   Current ({:.1}, {:.1})   Shown ({x:.1}, {y:.1})",
-            demo.runtime.physics().completed_ticks(),
+            "Tick {}   alpha {phase}   contacts {}   escaped {}   history {} ({})\nPrevious ({:.1}, {:.1})   Current ({:.1}, {:.1})   Shown ({x:.1}, {y:.1})",
+            demo.scene.runtime.physics().completed_ticks(),
             demo.collision_begins,
+            demo.escaped,
             demo.reset_count,
             demo.reset_reason,
             demo.previous.position[0] * UNITS,
@@ -477,7 +474,31 @@ impl Hud {
             .metrics()
             .map_or(800.0, |m| m.logical_size()[0] as f32);
         let mut overlay = frame.overlay();
-        overlay.fill_rectangle(0.0, 0.0, width, 127.0, Color::rgba(0.05, 0.085, 0.13, 0.96));
+        let extra_height = f32::from(u8::from(demo.failure.is_some())) * 54.0
+            + f32::from(u8::from(demo.restore_error.is_some())) * 22.0;
+        overlay.fill_rectangle(
+            0.0,
+            0.0,
+            width,
+            127.0 + extra_height,
+            Color::rgba(0.05, 0.085, 0.13, 0.96),
+        );
+        let mut diagnostics_y = 126.0;
+        if let Some(failure) = &demo.failure {
+            let text = format!("{failure}\nPress R to restore and resume");
+            let layout = self.fonts.layout(self.font, &text, TEXT).unwrap();
+            overlay
+                .draw_layout(&layout, [16.0, diagnostics_y], gold())
+                .unwrap();
+            diagnostics_y += 54.0;
+        }
+        if let Some(error) = &demo.restore_error {
+            let line = format!("Reset failed: {error}");
+            let layout = self.fonts.layout(self.font, &line, TEXT).unwrap();
+            overlay
+                .draw_layout(&layout, [16.0, diagnostics_y], gold())
+                .unwrap();
+        }
         overlay
             .draw_layout(&status, [166.0, 16.0], Color::WHITE)
             .unwrap();
@@ -516,7 +537,16 @@ impl Hud {
     }
 }
 
-pub fn run(mut window: WindowConfig, validate: bool) -> Result<(), ApplicationError> {
+#[derive(Clone, Copy)]
+pub enum ValidationMode {
+    Short,
+    Lifecycle,
+}
+
+pub fn run(
+    mut window: WindowConfig,
+    validate: Option<ValidationMode>,
+) -> Result<(), ApplicationError> {
     window.title = "Gamorama5000 — Fixed-step interpolation".into();
     let presentation = PresentationConfig {
         visibility: FIT,
@@ -524,16 +554,16 @@ pub fn run(mut window: WindowConfig, validate: bool) -> Result<(), ApplicationEr
         background: dark(),
     };
     #[cfg(feature = "profiling")]
-    if validate {
-        return validation::run(window, presentation);
+    if let Some(mode) = validate {
+        return validation::run(window, presentation, mode);
     }
-    debug_assert!(!validate);
+    debug_assert!(validate.is_none());
     let mut hud = Hud::new();
     run_presented_with_redraw(
         window,
         presentation,
         RedrawRate::new(REQUEST_CEILING).unwrap(),
-        |_| Ok(Demo::new(false)),
+        |_| Ok(Demo::new(SceneConfig::default(), false)),
         Demo::update,
         move |demo, obs, frame| {
             hud.draw(demo, obs, frame);
