@@ -44,6 +44,7 @@ struct Mode {
 }
 
 impl Mode {
+    #[cfg(feature = "profiling")]
     const fn fixed(size: [u32; 2], sampling: CompositeSampling) -> Self {
         Self {
             size: Some(size),

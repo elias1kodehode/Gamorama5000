@@ -225,7 +225,10 @@ impl Demo {
             layout_time = started.elapsed();
         }
 
+        #[cfg(feature = "profiling")]
         let with_text = !matches!(workload, Workload::Control | Workload::DenseControl);
+        #[cfg(not(feature = "profiling"))]
+        let with_text = true;
         let mut world = frame.world();
         world.fill_rectangle(
             -1500.0,
@@ -313,6 +316,7 @@ impl Demo {
             11.0,
             Color::rgba(0.07, 0.12, 0.24, 0.74),
         );
+        #[cfg(feature = "profiling")]
         if matches!(workload, Workload::Dense | Workload::DenseControl) {
             for index in 0..384 {
                 let x = 15.0 + (index % 9) as f32 * 134.0;
@@ -358,11 +362,14 @@ enum Workload {
     Demo,
     #[cfg(feature = "profiling")]
     Cold,
+    #[cfg(feature = "profiling")]
     Control,
     #[cfg(feature = "profiling")]
     Resident,
     Changing,
+    #[cfg(feature = "profiling")]
     DenseControl,
+    #[cfg(feature = "profiling")]
     Dense,
     Buckets,
     Exhausted,

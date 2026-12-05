@@ -20,6 +20,8 @@ mod offscreen_demo;
 mod physics_demo;
 mod physics_lab;
 mod physics_scene_demo;
+#[cfg(feature = "text")]
+mod presentation_lab;
 mod scene_demo;
 mod sprites;
 #[cfg(feature = "text")]
@@ -47,6 +49,7 @@ fn main() -> ExitCode {
             | "--viewport-demo"
             | "--offscreen-demo"
             | "--interpolation-demo"
+            | "--presentation-lab"
             | "--text-demo"
             | "--ui-demo"
             | "--ecs"
@@ -69,6 +72,9 @@ fn main() -> ExitCode {
                 "--interpolation-demo compares latest and fixed-step interpolated physics poses (text feature)."
             );
             println!("--physics-lab opens the interactive 2D physics laboratory.");
+            println!(
+                "--presentation-lab [--redraw-hz 30|60|120|240] opens the integrated laboratory (text feature)."
+            );
             println!(
                 "--viewport-demo opens the direct world and overlay presentation demonstration."
             );
@@ -126,6 +132,13 @@ fn main() -> ExitCode {
             );
         }
         Some("--sprites") => return exit_with(sprites::run(config)),
+        #[cfg(feature = "text")]
+        Some("--presentation-lab") => return presentation_lab::launch(config, arguments),
+        #[cfg(not(feature = "text"))]
+        Some("--presentation-lab") => {
+            eprintln!("The presentation laboratory requires the text feature.");
+            return ExitCode::FAILURE;
+        }
         #[cfg(feature = "text")]
         Some("--text-demo") => {
             let option = arguments.next();
