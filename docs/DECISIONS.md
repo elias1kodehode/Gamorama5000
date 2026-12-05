@@ -550,6 +550,16 @@ and revision checks. Classify during matching to reuse the existing lookup,
 and recompute the closing speed before warm impulses to keep prepared-row
 storage unchanged. [Simulation contract](PHYSICS_SIMULATION.md)
 
+## 011G.1 configurable native world panel
+
+The application selects a single physical client rectangle through the
+configured frame or draw interface. A missing selection uses the full
+client. Use one validated mapping for the Direct viewport, Fixed composite
+destination and published pointer transform. Keep native overlay layout
+independent of the world panel. Destination changes reuse compatible
+fixed-size attachments and leave historical snapshots intact.
+[Native viewport contract](NATIVE_VIEWPORT_PRESENTATION.md#application-defined-world-panel)
+
 ## Future proposals
 
 Procedural audio extensions and explicit backend replacement remain

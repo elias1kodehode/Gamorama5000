@@ -1,7 +1,9 @@
 use super::*;
 use crate::presentation::PresentationConfig;
 use crate::text::{HorizontalAlign as H, VerticalAlign as V};
-use crate::viewport::{PhysicalPoint, ViewportMapping, Visibility2d, WindowMetrics};
+use crate::viewport::{
+    PhysicalPoint, PhysicalRect, Pick2d, ViewportMapping, Visibility2d, WindowMetrics,
+};
 use crate::{Camera2d, Color};
 
 const FIRST: ButtonId = ButtonId(101);
@@ -259,6 +261,46 @@ fn cancellation_on_geometry_screen_disable_or_removal_keeps_release_owned() {
                 .is_none_or(|response| response.activations == 0)
         );
     }
+}
+
+#[test]
+fn panel_change_cancels_capture_on_layout_change_and_keeps_overlay_interactive() {
+    let mut d = Driver::new();
+    let original = [(FIRST, rect(8.0, 7.0, 40.0, 22.0), true)];
+    d.ready(false, &original);
+    d.event(true, [20.0, 14.0]);
+    assert_eq!(
+        d.resolve(1, false, &original).button(FIRST).unwrap().state,
+        ButtonState::Pressed
+    );
+    d.frame.set_world_panel(Some(PhysicalRect {
+        origin: [30, 40],
+        size: [109, 65],
+    }));
+    d.next();
+    let moved = [(FIRST, rect(9.0, 7.0, 40.0, 22.0), true)];
+    d.event(false, [20.0, 14.0]);
+    assert_eq!(
+        d.frame.pointer_button_events()[0].pick(),
+        Pick2d::OutsidePanel
+    );
+    let result = d.resolve(1, false, &moved);
+    assert_eq!(result.button(FIRST).unwrap().activations, 0);
+    assert!(!result.world_available(0));
+    d.next();
+    d.event(true, [20.0, 14.0]);
+    d.event(false, [20.0, 14.0]);
+    assert_eq!(
+        d.resolve(1, false, &moved)
+            .button(FIRST)
+            .unwrap()
+            .activations,
+        1
+    );
+    d.ready(true, &moved);
+    d.event(true, [80.0, 70.0]);
+    d.event(false, [80.0, 70.0]);
+    assert!(!d.resolve(1, true, &moved).world_available(0));
 }
 
 #[test]

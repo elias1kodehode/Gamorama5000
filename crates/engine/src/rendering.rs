@@ -77,7 +77,7 @@ impl<'a> RenderFrame<'a> {
 
 struct Acquired {
     texture: CurrentSurfaceTexture,
-    fixed: Option<PreparedPresentation>,
+    prepared: Option<PreparedPresentation>,
 }
 
 struct Encoding {
@@ -393,7 +393,7 @@ impl Renderer {
                     self.configured_size = None;
                 }
                 self.present_frame(
-                    (texture, size, acquired.fixed),
+                    (texture, size, acquired.prepared),
                     source,
                     report,
                     #[cfg(feature = "profiling")]
@@ -418,14 +418,15 @@ impl Renderer {
         report: Option<&mut WorldRenderReport>,
         #[cfg(feature = "profiling")] mut profile: Option<&mut RenderSample>,
     ) -> Result<Option<Acquired>, String> {
-        let mut fixed = None;
+        let mut prepared = None;
         if let RenderFrame::Configured(drawing) = source
-            && let WorldRenderMode::Fixed(settings) = drawing.world_rendering()
+            && (drawing.has_custom_world_panel()
+                || matches!(drawing.world_rendering(), WorldRenderMode::Fixed(_)))
         {
             let report = report.expect("configured redraw has a report");
             // Deliberate policy skips must happen before swapchain acquisition.
             // Repeated discards can otherwise exhaust native swapchain images.
-            let prepared = match drawing.prepare_world() {
+            let world = match drawing.prepare_world() {
                 Ok(prepared) => prepared,
                 Err((issue, requested)) => {
                     report.requested = requested;
@@ -433,33 +434,35 @@ impl Renderer {
                     return Ok(None);
                 }
             };
-            report.requested = Some(prepared.requested);
-            #[cfg(feature = "text")]
-            self.ensure_text_renderer(drawing)?;
-            let request = offscreen::Request {
-                size: settings.size(),
-                surface: self.pipeline_format,
-                sprite_layout: self.sprites.as_ref().map(|s| &s.store.layout),
+            report.requested = Some(world.requested);
+            if let WorldRenderMode::Fixed(settings) = world.mode {
                 #[cfg(feature = "text")]
-                text_layout: self.text.as_ref().map(text::NativeText::layout),
-            };
-            if let Err(issue) = measure_stage!(
-                profile,
-                world_resources,
-                self.offscreen
-                    .prepare(&self.adapter, &self.device, &self.queue, request)
-            ) {
-                self.check_error()?;
-                report.outcome = WorldRenderOutcome::Skipped(issue);
-                return Ok(None);
+                self.ensure_text_renderer(drawing)?;
+                let request = offscreen::Request {
+                    size: settings.size(),
+                    surface: self.pipeline_format,
+                    sprite_layout: self.sprites.as_ref().map(|s| &s.store.layout),
+                    #[cfg(feature = "text")]
+                    text_layout: self.text.as_ref().map(text::NativeText::layout),
+                };
+                if let Err(issue) = measure_stage!(
+                    profile,
+                    world_resources,
+                    self.offscreen
+                        .prepare(&self.adapter, &self.device, &self.queue, request)
+                ) {
+                    self.check_error()?;
+                    report.outcome = WorldRenderOutcome::Skipped(issue);
+                    return Ok(None);
+                }
             }
-            fixed = Some(prepared);
+            prepared = Some(world);
         }
         let texture = self.acquire_frame(
             #[cfg(feature = "profiling")]
             profile,
         )?;
-        Ok(Some(Acquired { texture, fixed }))
+        Ok(Some(Acquired { texture, prepared }))
     }
 
     #[cfg(feature = "text")]
@@ -599,7 +602,7 @@ impl Renderer {
 
     fn present_frame(
         &mut self,
-        (frame, size, fixed): (
+        (frame, size, prepared): (
             wgpu::SurfaceTexture,
             PhysicalSize<u32>,
             Option<PreparedPresentation>,
@@ -641,9 +644,9 @@ impl Renderer {
                 drawing.observe([observed.width, observed.height], scale, drawable);
                 if [observed.width, observed.height]
                     != [frame.texture.width(), frame.texture.height()]
-                    || fixed.is_some_and(|p| drawing.metrics() != Some(p.mapping.metrics()))
+                    || prepared.is_some_and(|p| drawing.metrics() != Some(p.mapping.metrics()))
                 {
-                    if fixed.is_some() {
+                    if prepared.is_some() {
                         // Recover the swapchain if it raced the approved mapping.
                         self.configured_size = None;
                     }
@@ -652,7 +655,7 @@ impl Renderer {
                 let world_report = report
                     .as_deref_mut()
                     .expect("configured redraw has a report");
-                let prepared = match fixed.map_or_else(|| drawing.prepare_world(), Ok) {
+                let prepared = match prepared.map_or_else(|| drawing.prepare_world(), Ok) {
                     Ok(prepared) => prepared,
                     Err((issue, requested)) => {
                         world_report.requested = requested;

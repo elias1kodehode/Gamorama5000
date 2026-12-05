@@ -6,7 +6,7 @@ use gamorama5000_engine::text::{FontHandle, Fonts, HorizontalAlign, TextLayout, 
 use gamorama5000_engine::ui::{
     ButtonAppearance, ButtonId, ButtonResponse, ButtonStyle, PanelStyle, UiPainter, UiRect, UiScale,
 };
-use gamorama5000_engine::viewport::WindowMetrics;
+use gamorama5000_engine::viewport::{PhysicalRect, WindowMetrics};
 
 pub(super) fn ink() -> Color {
     Color::rgba(0.86, 0.92, 1.0, 1.0)
@@ -44,12 +44,13 @@ pub(super) enum Action {
     Remove,
     Camera,
     Reset,
+    Panel,
     ApplyReset,
     Cancel,
 }
 
 impl Action {
-    pub(super) const NORMAL: [Self; 18] = [
+    pub(super) const NORMAL: [Self; 19] = [
         Self::Direct,
         Self::Low,
         Self::High,
@@ -68,6 +69,7 @@ impl Action {
         Self::Remove,
         Self::Camera,
         Self::Reset,
+        Self::Panel,
     ];
     pub(super) const MODAL: [Self; 2] = [Self::ApplyReset, Self::Cancel];
     pub(super) const COUNT: usize = Self::NORMAL.len() + Self::MODAL.len();
@@ -96,6 +98,7 @@ impl Action {
             Self::Remove => "Remove",
             Self::Camera => "Reset camera",
             Self::Reset => "Reset scene...",
+            Self::Panel => "World panel",
             Self::ApplyReset => "Reset scene",
             Self::Cancel => "Keep scene",
         }
@@ -124,7 +127,7 @@ impl Layout {
                 (w - 2.0 * gutter).clamp(180.0, 733.0),
                 121.0,
             ),
-            settings: rect((w - rail - gutter).max(gutter), 145.0, rail, 316.0),
+            settings: rect((w - rail - gutter).max(gutter), 145.0, rail, 335.0),
             body: rect(
                 gutter,
                 (h - 88.0).max(134.0),
@@ -138,6 +141,20 @@ impl Layout {
                 122.0,
             ),
         }
+    }
+
+    pub(super) fn world_panel(self) -> PhysicalRect {
+        let [left, top, _, hud_height] = self.hud.bounds();
+        let scale = self.metrics.scale_factor();
+        let origin = [left, top + hud_height + 12.0].map(|v| (f64::from(v) * scale).ceil() as u32);
+        let end = [
+            self.settings.bounds()[0] - 12.0,
+            self.body.bounds()[1] - 12.0,
+        ]
+        .map(|v| (f64::from(v) * scale).floor() as u32);
+        // A collapsed layout requests a zero extent and reports an invalid destination.
+        let size = std::array::from_fn(|i| end[i].saturating_sub(origin[i]));
+        PhysicalRect { origin, size }
     }
 
     pub(super) fn button(self, action: Action) -> UiRect {

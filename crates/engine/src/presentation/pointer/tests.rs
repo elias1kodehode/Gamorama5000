@@ -3,7 +3,7 @@ use std::f64::consts::FRAC_PI_2;
 use crate::Camera2d;
 use crate::input::{InputState, MouseButton};
 use crate::presentation::{PresentationConfig, PresentationFrame, PresentedFrame};
-use crate::viewport::{LogicalPoint, PhysicalPoint, Pick2d, Visibility2d};
+use crate::viewport::{LogicalPoint, PhysicalPoint, PhysicalRect, Pick2d, Visibility2d};
 
 const FIT: Visibility2d = Visibility2d::Fit {
     reference: [800.0, 600.0],
@@ -95,6 +95,56 @@ fn physical_logical_and_world_points_have_independent_meaning() {
     );
     motion(&input, &mut frame, [f64::NAN, 150.0]);
     assert_eq!(frame.pointer(), None);
+}
+
+#[test]
+fn panel_change_between_press_and_release_preserves_event_time_mapping() {
+    let (mut input, mut frame) = setup();
+    let first = present(&mut frame);
+    motion(&input, &mut frame, [220.0, 320.0]);
+    button(&mut input, &mut frame, true);
+    let panel = PhysicalRect {
+        origin: [300, 100],
+        size: [620, 402],
+    };
+    frame.start_redraw(None).set_world_panel(Some(panel));
+    assert_eq!(frame.last_presented(), Some(first));
+    let second = present(&mut frame);
+    assert_eq!(
+        first.identity.metrics_generation,
+        second.identity.metrics_generation
+    );
+    assert_eq!(second.identity.frame_id.0, first.identity.frame_id.0 + 1);
+    assert_eq!(second.mapping.panel(), panel);
+    button(&mut input, &mut frame, false);
+    let events = frame.pointer_button_events();
+    assert_eq!(events[0].presentation(), Some(&first));
+    inside(events[0].pick(), [120.0, 320.0]);
+    assert_eq!(events[1].presentation(), Some(&second));
+    assert_eq!(events[1].pick(), Pick2d::OutsidePanel);
+    assert_eq!(
+        events[1].position().unwrap().logical(),
+        LogicalPoint([176.0, 256.0])
+    );
+    assert_eq!(
+        second.mapping.pick(PhysicalPoint([320.0, 110.0])),
+        Pick2d::Bar
+    );
+    assert_eq!(
+        second.mapping.pick(PhysicalPoint([610.0, 301.0])),
+        Pick2d::Inside {
+            world: [400.0, 300.0]
+        }
+    );
+    let point = frame.pointer().unwrap();
+    frame.observe([801, 600], 1.25, true);
+    assert!(frame.last_presented().is_none());
+    frame.set_world_panel(None);
+    assert_eq!(
+        point.pick_in(Some(present(&mut frame))),
+        Pick2d::Unavailable
+    );
+    inside(frame.pointer_button_events()[0].pick(), [120.0, 320.0]);
 }
 
 #[test]

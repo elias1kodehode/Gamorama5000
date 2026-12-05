@@ -5,6 +5,33 @@ use gamorama5000_engine::viewport::{PhysicalPoint, PhysicalRect, ViewportMapping
 use super::*;
 
 #[test]
+fn separate_panel_uses_the_space_between_native_controls_at_two_scales() {
+    let a = Layout::new(WindowMetrics::new([1200, 760], 1.0).unwrap());
+    let b = Layout::new(WindowMetrics::new([1500, 950], 1.25).unwrap());
+    assert_eq!(
+        a.world_panel(),
+        PhysicalRect {
+            origin: [12, 145],
+            size: [906, 515]
+        }
+    );
+    assert_eq!(
+        b.world_panel(),
+        PhysicalRect {
+            origin: [15, 182],
+            size: [1132, 643]
+        }
+    );
+    assert_eq!(a.button(Action::Panel), b.button(Action::Panel));
+    assert_eq!(
+        Layout::new(WindowMetrics::new([670, 225], 1.0).unwrap())
+            .world_panel()
+            .size[1],
+        0
+    );
+}
+
+#[test]
 fn laboratory_text_uses_the_approved_layout_repertoire() {
     let mut text = Text::new();
     text.update(

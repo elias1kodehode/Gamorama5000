@@ -19,6 +19,7 @@ simulation setting. The render rate does not measure monitor scanout.
 | F / C | Follow the selected body / restore the camera |
 | 1 / 2 / 3 | Direct / fixed 400 x 300 / fixed 800 x 600 |
 | V | Cycle Fit, Fixed Height and Legacy Logical with Direct |
+| P | Toggle between the full client and a separate world panel |
 | L / J | Toggle Nearest and Linear / toggle continuous and integer placement |
 | I | Toggle Latest and Interpolated pose sampling |
 | Space / N | Pause or resume / commit one tick while paused |
@@ -34,7 +35,8 @@ are unavailable in the current mode. Select Fit on Direct before asking
 for a fixed target. Linear composite sampling uses continuous placement.
 Integer placement uses nearest sampling. A window too small for the
 selected integer target skips presentation. **1** opens Direct again,
-and **2** chooses the smaller target when it fits. Keyboard updates
+**2** chooses the smaller target when it fits, and **P** restores the
+full client if the separate panel is too small. Keyboard updates
 continue when the renderer skips an image. A reset removes the failed
 scene and starts a fresh scheduler at tick zero. It retains the user's
 camera, rendering and speed preferences.
@@ -78,11 +80,16 @@ In the read-only draw callback sample the desired pose mode, optionally
 center the camera on the sampled pose, and record the world and native
 overlay. Repeated draws can paint the same UI response without replaying
 an interaction. Published mappings refer to the last successful
-application-side presentation. The native world panel is the full
-client. The authored arena is a rectangle inside the world. The HUD
-reports the panel and actual content bounds separately, including the
-bars left by Fit and integer placement. An application-defined native
-panel requires a future configured presentation API decision.
+application-side presentation. The World Panel button and **P** switch
+between the full client and a separate world panel. The separate panel
+reserves space above for the HUD, at right for settings and below for
+the selected body. The lab computes those margins in client-logical
+units, rounds inward to physical edges and submits them using current
+draw metrics. The authored arena is a rectangle in world coordinates.
+The HUD reports panel origin and size, actual content bounds and fixed
+target resolution separately. Pressing **P** restores full-client
+presentation if a resize collapses the selected panel. The settings
+and HUD keep their native logical positions.
 
 For a first game integration, start with one runtime, one configured
 view and a bounded set of bound entities. Load shared textures and
@@ -95,4 +102,5 @@ follow after checking the published coordinates with a known point.
 [Text](TEXT_RENDERING_ARCHITECTURE.md) · [Native UI](NATIVE_UI.md) ·
 [Fixed world rendering](OFFSCREEN_WORLD_RENDERING.md) ·
 [Pose interpolation](RENDER_INTERPOLATION.md) ·
-[Windows reproduction](../experiments/native-presentation-lab/README.md)
+[Windows reproduction](../experiments/native-presentation-lab/README.md) ·
+[World panel verification](../experiments/native-world-panels/README.md)

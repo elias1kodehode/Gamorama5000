@@ -33,7 +33,7 @@ fn run_profiled_presented_with_textures<T>(
 ) -> Result<(), ApplicationError> { todo!() }
 ```
 
-`PresentationConfig` contains `visibility: Visibility2d`, `camera: Camera2d` and `background: Color`. Its default is legacy logical visibility with camera position (0,0), rotation zero and zoom 1. World origin appears at the client center. The default background is opaque black. The active panel is the whole client. Fit centers its reference extent and may leave bars, fixed height expands or contracts horizontal visibility, and legacy logical uses the window's logical extent with the configured camera.
+`PresentationConfig` contains `visibility: Visibility2d`, `camera: Camera2d` and `background: Color`. Its default is legacy logical visibility with camera position (0,0), rotation zero and zoom 1. World origin appears at the client center. The default background is opaque black, and the default panel is the whole client. Fit centers its reference extent and may leave bars, Fixed Height expands or contracts horizontal visibility, and Legacy Logical uses the panel's physical extent divided by the client scale factor.
 
 ```rust
 use gamorama5000_engine::{Camera2d, Color, WindowConfig, run_presented};
@@ -63,6 +63,55 @@ run_presented(
 
 The two layers preserve submission order within their own command streams. Adjacent sprites sharing a texture stay in one batch within the same layer. Even identical textures require separate batches across the world/overlay boundary because viewport and scissor differ. The renderer prepares both CPU streams into its reusable buffers and issues one surface pass. Texture initialization uses the same constrained registry borrow and owner checks.
 
+## Application-defined world panel
+
+Call `set_world_panel(Some(PhysicalRect { origin, size }))` on
+`PresentationFrame` or `PresentationDraw2d`. Both arrays use integral
+physical pixels, measured from the top-left client edge with Y down.
+`set_world_panel(None)` restores the full client. The setting persists
+across updates and redraw command resets until replaced. The most recent
+call supplies the panel for the next attempted presentation. In the split
+API, update owns the layout policy and draw submits its chosen rectangle
+using current `metrics()`. Update's frame is read-only in that API.
+`PresentationConfig` and callback signatures are unchanged.
+
+Choose the UI in client-logical units, then convert its anchoring edges to
+physical pixels using the current `WindowMetrics`. Recompute on client size,
+drawable state or DPI changes. For an app that reserves a right-hand rail,
+the following uses a logical gutter of 16 and a rail allowance of 256.
+
+```rust
+use gamorama5000_engine::{Color, presentation::PresentationFrame};
+use gamorama5000_engine::viewport::PhysicalRect;
+
+fn display(frame: &mut PresentationFrame) {
+    if let Some(metrics) = frame.metrics() {
+        let [w, h] = metrics.physical_size();
+        let g = (16.0 * metrics.scale_factor()).ceil() as u32;
+        let rail = (256.0 * metrics.scale_factor()).ceil() as u32;
+        frame.set_world_panel(Some(PhysicalRect {
+            origin: [g, g],
+            size: [w.saturating_sub(g.saturating_add(rail)), h.saturating_sub(g.saturating_mul(2))],
+        }));
+        frame.world().fill_circle(0.0, 0.0, 40.0, Color::WHITE);
+        let [lw, lh] = metrics.logical_size();
+        frame.overlay().fill_rectangle((lw as f32 - 236.0).max(0.0), 16.0, 220.0,
+            (lh as f32 - 32.0).max(0.0), Color::rgba(0.03, 0.05, 0.09, 1.0));
+    }
+}
+```
+
+The selected rectangle must have positive extents and lie inside the
+drawable client. The engine checks the panel, projection and pixel-center
+coverage during preparation. An invalid rectangle or empty coverage skips
+the redraw with `WorldRenderIssue::InvalidDestination`. A missing drawable
+reports `DrawableUnavailable`. An accepted panel is never clamped or
+replaced by the full client. Keep a keyboard recovery option when the
+window can shrink far enough to lose the panel. Fit can give fractional
+content edges inside the integral panel. The camera maps world coordinates
+into that content, and the overlay keeps full-client logical coordinates
+independent of the panel. [Fixed target and composition](OFFSCREEN_WORLD_RENDERING.md)
+
 ## Preparation, bounds and resize
 
 The native application observes physical size, scale and drawable state before configured updates/redraws and on window events. A changed observation invalidates the last-presented snapshot and advances the window-metrics generation. A monitor move that keeps the same size, scale and drawable state keeps the generation. Zero dimensions, minimization and occlusion suspend configured drawing. Native events still clear or preserve cursor state according to the original InputState contract.
@@ -75,7 +124,7 @@ Fit fills its limiting axis exactly and computes the other axis as panel length 
 
 ## Presentation identity
 
-`metrics()` exposes the most recently observed valid drawable metrics. `last_presented()` returns `Option<PresentedFrame>`; the value has `identity: PresentationIdentity` and `mapping: ViewportMapping`. There is no snapshot before the first successful configured frame. A changed camera under the same metrics can leave the last-presented mapping available until another image is successfully presented. Each successful present advances the frame ID. Skipped or failed acquisitions publish no ID. A prepared frame with stale metrics cannot publish. A successful submit and present refers to the application-side calls. Exact physical display timing depends on the compositor and monitor.
+`metrics()` exposes the most recently observed valid drawable metrics. `last_presented()` returns `Option<PresentedFrame>` with an identity and mapping. There is no snapshot before the first successful configured frame. A changed camera or panel under the same metrics keeps the previous mapping until another successful presentation, using the same metrics generation. Each successful present advances the frame ID. Skipped or failed acquisitions publish no ID. A prepared frame with stale metrics cannot publish. A successful submit and present refers to the application-side calls. Exact physical display timing depends on the compositor and monitor.
 
 ## Presentation-aware pointer input
 

@@ -5,6 +5,52 @@ const LARGE: [u32; 2] = [4096; 2];
 const LARGE_BYTES: u64 = 64 * 1024 * 1024;
 
 #[test]
+fn offscreen_panel_moves_keep_the_prepared_target_key_and_reuse_allocation() {
+    use crate::presentation::{
+        CompositePlacement, CompositeSampling, FixedWorldTarget, PresentationConfig,
+        PresentationFrame, WorldRenderMode,
+    };
+    use crate::viewport::{PhysicalRect, Visibility2d};
+    let mut frame = PresentationFrame::new(PresentationConfig {
+        visibility: Visibility2d::Fit {
+            reference: [800.0, 600.0],
+        },
+        ..Default::default()
+    });
+    frame.observe([1301, 901], 1.0, true);
+    frame.begin_frame(None);
+    let target = FixedWorldTarget::new(
+        [400, 300],
+        CompositeSampling::Nearest,
+        CompositePlacement::IntegerFit,
+        crate::Color::WHITE,
+    )
+    .unwrap();
+    frame
+        .set_world_rendering(WorldRenderMode::Fixed(target))
+        .unwrap();
+    let mut pool = Pool::default();
+    pool.replace(target.size(), 4096, || Ok(42), |_| panic!("no retirement"))
+        .unwrap();
+    for x in 1..40 {
+        frame.set_world_panel(Some(PhysicalRect {
+            origin: [x, 150],
+            size: [889, 702],
+        }));
+        let ready = frame.prepare_world().unwrap();
+        assert_eq!(ready.mapping.panel().origin[0], x);
+        assert!(pool.matches(ready.world_viewport.scissor.size));
+        pool.reuse();
+    }
+    assert_eq!(pool.active(), Some(&42));
+    let stats = pool.stats();
+    assert_eq!(
+        (stats.allocations, stats.reuses, stats.retirements),
+        (1, 39, 0)
+    );
+}
+
+#[test]
 fn offscreen_payload_checks_device_and_exact_budget_boundaries() {
     assert_eq!(payload(LARGE, 4096), Ok(LARGE_BYTES));
     assert_eq!(payload(LARGE, 2048), Err(Issue::DeviceDimensions));

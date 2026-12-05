@@ -141,7 +141,39 @@ fn observe_update(lab: &Lab, input: &InputState, frame: &PresentationFrame) {
         lab.scene.collision_begins,
         lab.view.filter,
     );
+    let stats = report.map_or_else(Default::default, |r| r.attachments());
+    let generation = published.map_or(0, |p| p.identity.metrics_generation.0);
+    let rectangle = published.map_or([0; 4], |p| {
+        let panel = p.mapping.panel();
+        [
+            panel.origin[0],
+            panel.origin[1],
+            panel.size[0],
+            panel.size[1],
+        ]
+    });
+    let (size, dpi) = frame
+        .metrics()
+        .map_or(([0; 2], 0.0), |m| (m.physical_size(), m.scale_factor()));
+    println!(
+        "panel|{}|{}|{snapshot}|{generation}|{size:?}|{dpi}|{rectangle:?}|{}|{}|{}|{}|{}",
+        d.updates,
+        lab.view.separate,
+        stats.active_bytes,
+        stats.retired_bytes,
+        stats.peak_reserved_bytes,
+        stats.allocations,
+        stats.reuses
+    );
     for event in frame.pointer_button_events() {
+        let id = event.presentation().map_or(0, |p| p.identity.frame_id.0);
+        println!(
+            "panel_pointer|{}|{}|{id}|{}|{:?}",
+            d.updates,
+            event.pressed,
+            event.metrics_generation.0,
+            event.pick()
+        );
         if let Some(pos) = event.position() {
             println!(
                 "pointer|{}|{}|{:?}|{:?}",

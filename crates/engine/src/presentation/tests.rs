@@ -1,6 +1,8 @@
 use super::*;
 use crate::drawing::{BatchKind, LayerProjection, SpriteFrame};
 
+mod panels;
+
 const FIT: Visibility2d = Visibility2d::Fit {
     reference: [800.0, 600.0],
 };

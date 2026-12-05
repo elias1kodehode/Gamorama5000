@@ -49,6 +49,7 @@ pub struct PresentationFrame {
     pub(crate) world: Draw2d,
     pub(crate) overlay: Draw2d,
     settings: PresentationConfig,
+    world_panel: Option<PhysicalRect>,
     state: PresentationState,
     input: PresentationInput,
     submitted: bool,
@@ -65,6 +66,7 @@ impl PresentationFrame {
             world: Draw2d::default(),
             overlay: Draw2d::default(),
             settings,
+            world_panel: None,
             state: PresentationState::default(),
             input: PresentationInput::new(),
             submitted: false,
@@ -80,6 +82,19 @@ impl PresentationFrame {
     pub fn set_view(&mut self, visibility: Visibility2d, camera: Camera2d) {
         self.settings.visibility = visibility;
         self.settings.camera = camera;
+    }
+
+    /// Select the world panel for the next redraw. `None` restores the full client.
+    /// A rectangle uses physical pixels relative to the top-left client edge.
+    /// The selection persists until replaced and does not move the native overlay.
+    /// An invalid rectangle skips presentation with `InvalidDestination` at
+    /// preparation. Recompute the rectangle when client size or scale changes.
+    pub fn set_world_panel(&mut self, panel: Option<PhysicalRect>) {
+        self.world_panel = panel;
+    }
+
+    pub(crate) fn has_custom_world_panel(&self) -> bool {
+        self.world_panel.is_some()
     }
 
     /// Select world rasterization for the retained commands at the next redraw.
@@ -246,19 +261,28 @@ impl PresentationFrame {
         self.world_rendering
             .check_visibility(self.settings.visibility)
             .map_err(|_| (Issue::IncompatibleSettings, None))?;
+        let panel = self.world_panel.unwrap_or_else(|| metrics.full_panel());
         let continuous = ViewportMapping::new(
             metrics,
-            metrics.full_panel(),
+            panel,
             self.settings.visibility,
             self.settings.camera,
         );
+        // Integer placement assumes the panel's edges passed checked validation.
+        // Preserve the established TooSmall priority for the other mapping errors.
+        if matches!(
+            continuous,
+            Err(crate::viewport::ViewportError::InvalidPanel)
+        ) {
+            return Err((Issue::InvalidDestination, None));
+        }
         let requested = continuous.as_ref().ok().map(ViewportMapping::content);
         let integer = match self.world_rendering {
             WorldRenderMode::Fixed(fixed)
                 if fixed.placement() == CompositePlacement::IntegerFit =>
             {
                 Some(
-                    offscreen::integer_destination(metrics.full_panel(), fixed.size())
+                    offscreen::integer_destination(panel, fixed.size())
                         .map_err(|issue| (issue, requested))?,
                 )
             }
@@ -312,6 +336,12 @@ impl PresentationDraw2d<'_> {
 
     pub fn set_view(&mut self, visibility: Visibility2d, camera: Camera2d) {
         self.0.set_view(visibility, camera);
+    }
+
+    /// Select a physical world panel for this redraw and later redraws.
+    /// See [`PresentationFrame::set_world_panel`] for validation and persistence.
+    pub fn set_world_panel(&mut self, panel: Option<PhysicalRect>) {
+        self.0.set_world_panel(panel);
     }
 
     pub fn set_world_rendering(

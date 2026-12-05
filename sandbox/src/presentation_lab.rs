@@ -8,7 +8,9 @@ use gamorama5000_engine::presentation::{
     PresentationDraw2d, PresentationFrame, WorldRenderMode, WorldRenderSettingsError,
 };
 use gamorama5000_engine::ui::{ButtonResponse, UiState};
-use gamorama5000_engine::viewport::{Pick2d, Visibility2d};
+use gamorama5000_engine::viewport::{
+    ContentRect, PhysicalRect, Pick2d, Visibility2d, WindowMetrics,
+};
 use gamorama5000_engine::{
     Camera2d, Color, InputState, Key, MouseButton, RedrawRate, TextureError, TextureFilter,
     TextureHandle, TextureRegistry, WindowConfig, run_presented_with_redraw,
@@ -45,6 +47,7 @@ struct Options {
     population: usize,
     fixed: bool,
     latest: bool,
+    separate: bool,
 }
 
 impl Options {
@@ -55,6 +58,7 @@ impl Options {
             population: 8,
             fixed: false,
             latest: false,
+            separate: false,
         };
         while let Some(arg) = args.next() {
             match arg.to_str()? {
@@ -78,10 +82,13 @@ impl Options {
                 "--dense" => opts.population = 32,
                 "--fixed" => opts.fixed = true,
                 "--latest" => opts.latest = true,
+                "--separate" => opts.separate = true,
                 _ => return None,
             }
         }
-        if opts.mode != RunMode::Measure && (opts.population != 8 || opts.fixed || opts.latest) {
+        if opts.mode != RunMode::Measure
+            && (opts.population != 8 || opts.fixed || opts.latest || opts.separate)
+        {
             return None;
         }
         Some(opts)
@@ -105,6 +112,7 @@ struct View {
     zoom: f64,
     follow: bool,
     poses: PoseSampling2d,
+    separate: bool,
 }
 
 impl View {
@@ -126,6 +134,7 @@ impl View {
             } else {
                 PoseSampling2d::Interpolated
             },
+            separate: opts.separate,
         }
     }
 
@@ -162,6 +171,7 @@ struct Diagnostics {
     last_rate_frame: Option<u64>,
     observed_presents: Option<f64>,
     refresh: Duration,
+    published_layout: Option<(WindowMetrics, PhysicalRect, ContentRect)>,
 }
 
 struct Lab {
@@ -240,7 +250,8 @@ impl Lab {
         for &action in actions {
             enabled[action as usize] = self.enabled(action);
         }
-        let mut registration = self.ui.begin(u64::from(modal), modal);
+        let screen = u64::from(modal) | (u64::from(self.view.separate) << 1);
+        let mut registration = self.ui.begin(screen, modal);
         self.responses = [None; Action::COUNT];
         if let Some(layout) = self.layout {
             if !modal {
@@ -409,6 +420,7 @@ impl Lab {
                 self.view.follow = false;
             }
             Action::Reset => self.modal = true,
+            Action::Panel => self.view.separate = !self.view.separate,
             Action::ApplyReset => {
                 self.scene = Scene::new(self.options.population)?;
                 self.diagnostics.resets = self.diagnostics.resets.saturating_add(1);
@@ -436,7 +448,8 @@ impl Lab {
     }
 
     fn refresh(&mut self, delta: Duration, frame: &PresentationFrame, dirty: bool) {
-        let present = frame.last_presented().map(|p| p.identity.frame_id.0);
+        let shown = frame.last_presented();
+        let present = shown.map(|p| p.identity.frame_id.0);
         self.diagnostics.rate_interval = self.diagnostics.rate_interval.saturating_add(delta);
         if self.diagnostics.last_rate_frame.is_none() {
             self.diagnostics.last_rate_frame = present;
@@ -451,7 +464,11 @@ impl Lab {
             self.diagnostics.rate_interval = Duration::ZERO;
         }
         self.diagnostics.refresh = self.diagnostics.refresh.saturating_add(delta);
-        if !dirty && self.diagnostics.refresh < Duration::from_millis(220) {
+        let published_layout =
+            shown.map(|p| (p.mapping.metrics(), p.mapping.panel(), p.mapping.content()));
+        let layout_changed = self.diagnostics.published_layout != published_layout;
+        self.diagnostics.published_layout = published_layout;
+        if !dirty && !layout_changed && self.diagnostics.refresh < Duration::from_millis(220) {
             return;
         }
         self.diagnostics.refresh = Duration::ZERO;
@@ -461,7 +478,7 @@ impl Lab {
             Raster::High => "Fixed 800 x 600",
         };
         let [x, y] = self.center();
-        let stats = frame.last_presented().map_or_else(|| "Awaiting presentation".into(), |p| {
+        let stats = shown.map_or_else(|| "Awaiting presentation".into(), |p| {
             let [w, h] = p.mapping.metrics().physical_size();
             let [lw, lh] = p.mapping.metrics().logical_size();
             let d = p.mapping.metrics().scale_factor();
@@ -469,7 +486,9 @@ impl Lab {
             let rect = p.mapping.content();
             let [cx, cy] = rect.min().0;
             let [cw, ch] = rect.size();
-            format!("Client {lw:.0}x{lh:.0} logical / {w}x{h} px / DPI {d:.2} / panel {}x{} / content {cx:.0},{cy:.0} {cw:.0}x{ch:.0}", panel.size[0], panel.size[1])
+            let [px, py] = panel.origin;
+            let [pw, ph] = panel.size;
+            format!("Client {lw:.0}x{lh:.0} logical / {w}x{h} px / DPI {d:.2} / Panel {px},{py} {pw}x{ph} / Content {cx:.1},{cy:.1} {cw:.1}x{ch:.1}")
         });
         let rate = self
             .diagnostics
@@ -482,7 +501,12 @@ impl Lab {
             .alpha()
             .map_or("-".into(), |n| format!("{n:.3}"));
         let view = format!(
-            "{mode} / {} / {:?}/{:?} / Camera {x:.0},{y:.0} x{:.2} / {:?} alpha {alpha}",
+            "{mode} / {} panel / {} / {:?}/{:?} / Camera {x:.0},{y:.0} x{:.2} / {:?} alpha {alpha}",
+            if self.view.separate {
+                "Separate"
+            } else {
+                "Full"
+            },
             self.view.view_name(),
             self.view.filter,
             self.view.placement,
@@ -508,7 +532,7 @@ impl Lab {
             )
         }) {
             format!(
-                "{:?} / 1 restores Direct",
+                "{:?} / P restores full panel / 1 selects Direct",
                 frame.world_render_report().unwrap().outcome()
             )
         } else {
@@ -538,7 +562,7 @@ impl Lab {
             simulation,
             status,
             selected,
-            "Arrows pan / Q/E zoom / C camera / R reset / Space pause / N step".into(),
+            "Arrows pan / Q/E zoom / C camera / P panel / R reset / Space pause / N step".into(),
         ]);
     }
 
@@ -546,6 +570,14 @@ impl Lab {
         let camera = Camera2d::new(self.center(), 0.0, self.view.zoom).unwrap();
         frame.set_background(Color::rgba(0.012, 0.022, 0.043, 1.0));
         frame.set_view(self.view.visibility, camera);
+        let panel = if self.view.separate {
+            frame
+                .metrics()
+                .map(|metrics| Layout::new(metrics).world_panel())
+        } else {
+            None
+        };
+        frame.set_world_panel(panel);
         frame.set_world_rendering(self.view.mode()?)?;
         {
             let mut world = frame.world();
@@ -644,6 +676,7 @@ fn shortcut(action: Action) -> Option<Key> {
         Action::Remove => Key::Delete,
         Action::Camera => Key::C,
         Action::Reset => Key::R,
+        Action::Panel => Key::P,
         Action::ApplyReset => Key::Enter,
         Action::Cancel => Key::Escape,
     })
@@ -669,7 +702,7 @@ fn marker_texture(registry: &mut TextureRegistry<'_>) -> Result<TextureHandle, T
 pub(super) fn launch(mut window: WindowConfig, args: impl Iterator<Item = OsString>) -> ExitCode {
     let Some(options) = Options::parse(args) else {
         eprintln!(
-            "Usage: --presentation-lab [--redraw-hz 30|60|120|240] [--validate | --measure [--dense] [--fixed] [--latest]] (validation and measurement need profiling)"
+            "Usage: --presentation-lab [--redraw-hz 30|60|120|240] [--validate | --measure [--dense] [--fixed] [--latest] [--separate]] (validation and measurement need profiling)"
         );
         return ExitCode::FAILURE;
     };

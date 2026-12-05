@@ -34,6 +34,11 @@ commands. Invalid settings leave the accepted mode intact. Existing
 points keep their signatures. The setter works independently of the
 optional text feature. A subsequent `set_view` that makes the fixed
 mode incompatible suspends presentation until the settings agree.
+Set the destination separately with `set_world_panel(Some(rect))`, or
+use `None` for the full client. This rectangle is in physical client
+pixels. It chooses the placement region and leaves the fixed target's
+dimensions in texels. Validation and persistence match the [native panel
+contract](NATIVE_VIEWPORT_PRESENTATION.md#application-defined-world-panel).
 
 ## Placement, input and color
 
@@ -48,7 +53,8 @@ logical and fixed-height visibility use Direct.
 | `IntegerFit` | Nearest | Largest positive integer magnification that fits the physical panel. Floor the centered origin and leave leftover odd pixels on the right or bottom. Report `TooSmall` when the target cannot fit. |
 
 The integer mapping preserves the outer panel. Pixels inside the panel
-and outside the snapped content remain bars. A successful mapping
+and outside the snapped content remain bars. A pixel outside the selected
+panel is `OutsidePanel` even if it is inside the native client. A successful mapping
 shares its destination with the composite viewport, pixel-center scissor,
 world picking, and content-relative UI. Inverse picking stays continuous.
 Nearest magnification repeats rendered texels at integral placement.
@@ -81,7 +87,7 @@ accounts for four bytes. Two maximum-size targets reserve the full cap.
 Driver memory, row or allocation alignment, staging, texture metadata,
 surface images, immutable assets and the glyph atlas are separate.
 
-Camera, viewport size, overlay changes and composite filtering reuse a
+Camera, panel placement or size, viewport size, overlay changes and composite filtering reuse a
 compatible target. A replacement is staged with both sampler bindings
 and compatible pipelines. An unsuccessful candidate leaves the previous
 target intact. After publication the old slot is charged until the
