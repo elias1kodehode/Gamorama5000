@@ -65,6 +65,7 @@ pub use collision::{
 pub use geometry::{Face as ContactFace, Feature as ContactFeature};
 #[cfg(feature = "profiling")]
 pub use simulation::StepTimings;
+pub use simulation::ccd;
 pub use simulation::{StepConfig2d, StepReport, StepStorage};
 pub use types::*;
 
@@ -400,6 +401,9 @@ impl PhysicsWorld2d {
             debug_assert_eq!(self.colliders.get(collider_row).body, id.local);
             self.colliders.remove(collider_row);
             self.detection.invalidate_spatial();
+        }
+        if let Some(ccd) = &mut self.simulation.ccd {
+            ccd.remove_body(id.local);
         }
         self.bodies.remove(row);
         Ok(())

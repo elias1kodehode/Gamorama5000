@@ -113,6 +113,9 @@ refreshes to current poses and is the way to query final contacts.
 
 ## Public workflow and recovery
 
+Opted-in dynamic bodies can request translational impact advancement
+after the ordinary velocity solve. [CCD integration and budgets](PHYSICS_CCD.md)
+
 Opt-in detailed batches publish the pre-integration contact geometry,
 pre-warm point motion and final velocity-solver impulses after each
 successful tick. [Detailed contact timing](PHYSICS_QUERIES_AND_CONTACTS.md#detailed-contacts)

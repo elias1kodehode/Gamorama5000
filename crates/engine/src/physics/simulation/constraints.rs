@@ -4,8 +4,8 @@ use super::{StepConfig2d, reserve};
 use crate::physics::geometry::{self, Manifold, Vec2};
 use crate::physics::storage::{Dense, LocalId};
 use crate::physics::{
-    Body, ContactFeature, ContactKind, Material2d, PhysicsError, PhysicsWorld2d, Pose2d,
-    RestitutionCombine2d, Shape2d,
+    Body, ColliderPair, ContactFeature, ContactKind, ContactManifold2d, Material2d, PhysicsError,
+    PhysicsWorld2d, Pose2d, RestitutionCombine2d, Shape2d,
 };
 
 pub(super) const MAX_ROWS: usize = 65_536;
@@ -80,7 +80,7 @@ pub(super) struct Impulse {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Stamp {
-    owner: LocalId,
+    pub(super) owner: LocalId,
     shape: u32,
     policy: u32,
     mass: u32,
@@ -141,15 +141,28 @@ impl Constraints {
         restitution_combine: RestitutionCombine2d,
         budget: Budget,
     ) -> Result<Work, PhysicsError> {
+        self.prepare_contacts(
+            world,
+            world.detection.contacts(),
+            config,
+            restitution_combine,
+            budget,
+            |_| true,
+        )
+    }
+
+    pub(super) fn prepare_contacts(
+        &mut self,
+        world: &PhysicsWorld2d,
+        contacts: &[ContactManifold2d],
+        config: StepConfig2d,
+        restitution_combine: RestitutionCombine2d,
+        budget: Budget,
+        restitution_allowed: impl Fn(ColliderPair) -> bool,
+    ) -> Result<Work, PhysicsError> {
         self.groups.clear();
         self.rows.clear();
-        let physical = || {
-            world
-                .detection
-                .contacts()
-                .iter()
-                .filter(|m| m.kind == ContactKind::Physical)
-        };
+        let physical = || contacts.iter().filter(|m| m.kind == ContactKind::Physical);
         let mut rows = 0_usize;
         let pairs = physical().try_fold(0_usize, |count, m| {
             rows = rows
@@ -179,6 +192,7 @@ impl Constraints {
             let normal = Vec2::from(m.normal);
             let (friction, restitution) =
                 contact_coefficients(a.desc.material, b.desc.material, restitution_combine);
+            let bounce = restitution_allowed(m.pair);
             let stamps = std::array::from_fn(|i| {
                 let c = [a, b][i];
                 let body = bodies[i];
@@ -199,7 +213,7 @@ impl Constraints {
                 let kn = effective_inverse_mass(inverse, arms, normal)?;
                 let kt = effective_inverse_mass(inverse, arms, normal.perp())?;
                 let closing = closing_speed(bodies, arms, normal);
-                let target = if closing > RESTITUTION_THRESHOLD {
+                let target = if bounce && closing > RESTITUTION_THRESHOLD {
                     closing * restitution
                 } else {
                     0.0

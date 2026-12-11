@@ -1,0 +1,110 @@
+"""Exercise the CCD lab on the interactive Windows desktop."""
+
+import argparse
+import ctypes as c
+from hashlib import sha256
+import json
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "investigations/011f1"))
+from native import activate_demo
+from capture import capture, client_size, dpi_context, find_window, post, set_pos
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", type=Path, default=ROOT / "evidence/physics-ccd/native")
+    out = parser.parse_args().out
+    out.mkdir(parents=True, exist_ok=True)
+    binary = ROOT / "target/release/gamorama5000-sandbox.exe"
+    dpi_context(c.c_void_p(-4))
+    shots, observations = {}, []
+    command = [str(binary), "--physics-ccd"]
+    trace = out / "native.log"
+    with trace.open("wb") as log:
+        app = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
+        try:
+            hwnd = find_window(app.pid)
+            assert set_pos(hwnd, c.c_void_p(-1), 24, 30, 0, 0, 0x11)
+            client_size(hwnd, 1180, 675, 24, 30)
+            time.sleep(0.7)
+            active = activate_demo(hwnd)
+
+            def key(vk, scan, extended=False):
+                flags = (scan << 16) | (0x1000000 if extended else 0) | 1
+                assert post(hwnd, 0x100, vk, flags)
+                time.sleep(0.065)
+                assert post(hwnd, 0x101, vk, flags | 0xC0000000)
+                time.sleep(0.05)
+
+            def tick():
+                key(ord("N"), 0x31)
+                for _ in range(100):
+                    lines = [line for line in trace.read_text(encoding="utf-8").splitlines()
+                             if line.startswith("ccd-demo,")]
+                    assert app.poll() is None
+                    if len(lines) > len(observations):
+                        _, mode, *fields = lines[len(observations)].split(",")
+                        row = dict(mode=mode, **dict(field.split("=") for field in fields))
+                        observations.append(row)
+                        return row
+                    time.sleep(0.08)
+                raise AssertionError("No completed tick in native trace")
+
+            def snap(name):
+                time.sleep(0.18)
+                output = out / f"{name}.png"
+                shots[name] = capture(hwnd, output)
+                shots[name]["sha256"] = sha256(output.read_bytes()).hexdigest()
+
+            cases = ("wall", "peg", "head-on", "moving-target", "rebounds", "stack", "graze", "box", "rotation")
+            for i, case in enumerate(cases, 1):
+                key(ord("0") + i, 1 + i)
+                row = tick()
+                assert row["mode"] == str(i) and row["tick"] == "1", row
+                count = int(row["impacts"])
+                if case == "rotation":
+                    assert count == 0 and int(row["rotating"]) > 0, row
+                else:
+                    assert count >= (3 if case == "rebounds" else 1), row
+                if case == "wall":
+                    left, right = map(float, row["x"].split("/"))
+                    assert left > 0 > right, row
+                snap(case)
+
+            key(ord("1"), 0x02)
+            key(ord("C"), 0x2E)
+            row = tick()
+            left, right = row["x"].split("/")
+            assert row["enabled"] == "false" and left == right and row["impacts"] == "0"
+            key(ord("C"), 0x2E)
+            key(ord("F"), 0x21)
+            key(ord("D"), 0x20)
+            key(ord("Q"), 0x10)
+            key(0x26, 0x48, True)
+            row = tick()
+            assert (row["hz"], row["size"], row["bounce"], row["speed"], row["enabled"]) == (
+                "120", "1.20", "0.90", "295", "true",
+            ), row
+            snap("adjusted")
+            key(ord("R"), 0x13)
+            assert tick() == row
+            assert post(hwnd, 0x0010, 0, 0)
+            assert app.wait(timeout=5) == 0
+            assert len({shot["sha256"] for shot in shots.values()}) == len(shots)
+        finally:
+            if app.poll() is None:
+                app.terminate()
+                app.wait(timeout=5)
+    (out / "checks.json").write_text(json.dumps(dict(
+        command=command, binary_sha256=sha256(binary.read_bytes()).hexdigest(),
+        exit=app.returncode, activated=active, observations=observations, screenshots=shots,
+    ), indent=2) + "\n", encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()

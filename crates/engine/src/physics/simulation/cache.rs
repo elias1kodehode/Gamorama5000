@@ -186,6 +186,15 @@ impl Cache {
         self.next.clear();
         Ok(())
     }
+
+    pub(super) fn remove_affected(&mut self, affected: &[LocalId]) {
+        self.previous.retain(|entry| {
+            entry
+                .stamps
+                .iter()
+                .all(|stamp| affected.binary_search(&stamp.owner).is_err())
+        });
+    }
 }
 
 fn continuous(a: [Vec2; 2], na: Vec2, b: [Vec2; 2], nb: Vec2) -> bool {

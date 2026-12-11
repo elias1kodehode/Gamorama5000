@@ -606,6 +606,17 @@ and explicit teleport revisions identify geometry invalidation without
 treating force, velocity or material edits as new impacts.
 [Query and detail contracts](PHYSICS_QUERIES_AND_CONTACTS.md)
 
+## Opt-in translational continuous collision detection
+
+Keep the discrete force, contact and support phases. Enabled dynamic
+colliders request relative-motion TOI advancement during pose integration.
+Reuse static leaves of the ordinary AABB tree and build swept bounds for
+moving targets. Resolve newly hit pairs and touching dynamic neighbors
+with the shared velocity solver. Publish transient impacts in a
+separate stream and reject the tick when CCD reaches computational or
+numeric bounds. Rotating rectangle pairs use a diagnosed discrete fallback.
+[Architecture comparison](PHYSICS_CCD_RESEARCH.md) · [Public contract](PHYSICS_CCD.md)
+
 ## Future proposals
 
 Procedural audio extensions and explicit backend replacement remain

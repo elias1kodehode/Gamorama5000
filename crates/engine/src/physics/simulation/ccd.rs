@@ -1,0 +1,327 @@
+//! Opt-in translational time-of-impact advancement.
+
+use std::mem::size_of;
+use std::ops::Range;
+use std::time::{Duration, Instant};
+
+use super::{MAX_BODIES, StepConfig2d, elapsed, integrate_pose, reserve};
+use crate::physics::events::{ContactPointMotion2d, EffectiveContactMaterial2d, MAX_BATCHES};
+use crate::physics::storage::LocalId;
+use crate::physics::{
+    BodyId, BodyKind, ContactManifold2d, PhysicsError, PhysicsWorld2d, RestitutionCombine2d,
+};
+
+mod solve;
+mod sweep;
+use solve::ImpactSolver;
+use sweep::Sweeps;
+
+#[cfg(test)]
+mod tests;
+
+const MAX_ADVANCES: u8 = 32;
+const MAX_IMPACTS: usize = 32_768;
+const MAX_VISITS: usize = 2_000_000;
+const MAX_TESTS: usize = 131_072;
+const MAX_SCAN_LEAVES: usize = 1_000_000;
+const MAX_SOLVER_WORK: usize = 2_000_000;
+const TIME_TIE: f64 = 1e-12;
+const CONTACT_SKIN: f64 = 4e-8;
+const MIN_CLOSING: f64 = 1e-8;
+
+/// World limits for opt-in CCD. Neither construction nor this setting
+/// opts individual bodies in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct CcdConfig2d {
+    /// Minimum relative translation in meters over the remaining part of
+    /// the tick. Zero admits every nonzero relative translation.
+    pub minimum_travel: f64,
+    /// Maximum impact batches within a tick. Exhaustion rejects the tick.
+    pub max_advances: u8,
+}
+
+impl Default for CcdConfig2d {
+    fn default() -> Self {
+        Self {
+            minimum_travel: 0.0,
+            max_advances: 16,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CcdStats {
+    pub sweeps: usize,
+    pub tree_visits: usize,
+    pub leaf_examinations: usize,
+    pub candidates: usize,
+    pub toi_tests: usize,
+    /// Swept candidates excluded because a rectangle was rotating.
+    pub rotating_candidates: usize,
+    pub initial_overlaps: usize,
+    pub island_checks: usize,
+    pub velocity_work: usize,
+    pub advances: usize,
+    pub impacts: usize,
+    pub reserved_bytes: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+#[non_exhaustive]
+pub struct CcdTimings {
+    pub preparation: Duration,
+    pub traversal: Duration,
+    pub time_of_impact: Duration,
+    pub resolution: Duration,
+    pub advancement: Duration,
+}
+
+/// One transient physical impact. The manifold normal points from A to B,
+/// in the same canonical order as the body and collider handles.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct CcdImpact2d {
+    /// Fraction of the original fixed tick, independent of the number of advances.
+    pub fraction: f64,
+    /// One-based simultaneous batch number within the original tick.
+    pub sequence: usize,
+    pub manifold: ContactManifold2d,
+    pub bodies: [BodyId; 2],
+    /// Body poses at the impact batch, in canonical collider order.
+    pub poses: [crate::physics::Pose2d; 2],
+    pub material: EffectiveContactMaterial2d,
+    /// A bounded geometry-only skin recovered a numerically missed touch.
+    pub recovered_geometry: bool,
+    motion: [ContactPointMotion2d; 2],
+}
+
+impl CcdImpact2d {
+    /// Incoming point velocities and the resulting velocity-solver impulses.
+    pub fn point_motion(&self) -> &[ContactPointMotion2d] {
+        &self.motion[..self.manifold.points().len()]
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct CcdImpactBatch2d<'world> {
+    pub tick: u64,
+    pub impacts: &'world [CcdImpact2d],
+}
+
+struct Span {
+    tick: u64,
+    impacts: Range<usize>,
+}
+
+#[derive(Default)]
+pub(in crate::physics) struct Ccd {
+    enabled: Vec<LocalId>,
+    sweeps: Sweeps,
+    solver: ImpactSolver,
+    staged: Vec<CcdImpact2d>,
+    delivered: Vec<CcdImpact2d>,
+    batches: Vec<Span>,
+}
+
+impl Ccd {
+    pub(in crate::physics) fn remove_body(&mut self, id: LocalId) {
+        if let Ok(index) = self.enabled.binary_search(&id) {
+            self.enabled.remove(index);
+        }
+    }
+
+    pub(super) fn set_enabled(&mut self, id: LocalId, enabled: bool) -> Result<(), PhysicsError> {
+        match self.enabled.binary_search(&id) {
+            Ok(index) if !enabled => {
+                self.enabled.remove(index);
+            }
+            Err(index) if enabled => {
+                let needed = self.enabled.len() + 1;
+                reserve(&mut self.enabled, needed, MAX_BODIES, "CCD enabled bodies")?;
+                self.enabled.insert(index, id);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    pub(super) fn has_enabled(&self) -> bool {
+        !self.enabled.is_empty()
+    }
+
+    pub(super) fn begin(&mut self) {
+        self.staged.clear();
+        self.solver.affected.clear();
+    }
+
+    pub(super) fn prepare_publication(&mut self, append: bool) -> Result<(), PhysicsError> {
+        let prior = if append { self.delivered.len() } else { 0 };
+        let spans = if append { self.batches.len() + 1 } else { 1 };
+        reserve(
+            &mut self.delivered,
+            prior + self.staged.len(),
+            MAX_IMPACTS,
+            "CCD delivered impacts",
+        )?;
+        reserve(&mut self.batches, spans, MAX_BATCHES, "CCD tick batches")
+    }
+
+    pub(super) fn commit(&mut self, tick: u64, append: bool) {
+        if !append {
+            self.delivered.clear();
+            self.batches.clear();
+        }
+        let start = self.delivered.len();
+        self.delivered.extend_from_slice(&self.staged);
+        self.batches.push(Span {
+            tick,
+            impacts: start..self.delivered.len(),
+        });
+    }
+
+    pub(super) fn affected(&self) -> &[LocalId] {
+        &self.solver.affected
+    }
+
+    pub(super) fn advance(
+        &mut self,
+        world: &mut PhysicsWorld2d,
+        step: StepConfig2d,
+        rule: RestitutionCombine2d,
+        config: CcdConfig2d,
+        profile: bool,
+    ) -> Result<(CcdStats, CcdTimings), PhysicsError> {
+        let mut stats = CcdStats::default();
+        let mut timings = CcdTimings::default();
+        let dt = step.interval_seconds();
+        let t = profile.then(Instant::now);
+        self.sweeps.index_movers(world)?;
+        let moving = self.sweeps.has_motion(world);
+        timings.preparation = elapsed(t);
+        if !moving {
+            let t = profile.then(Instant::now);
+            advance_poses(world, dt)?;
+            timings.advancement = elapsed(t);
+            return Ok((stats, timings));
+        }
+        let mut left = dt;
+        let mut island_work = MAX_SOLVER_WORK;
+        while left > 0.0 {
+            let t = profile.then(Instant::now);
+            self.sweeps
+                .prepare(world, &self.enabled, &self.solver.affected, left)?;
+            timings.preparation += elapsed(t);
+            let t = profile.then(Instant::now);
+            self.sweeps.candidates(world, &mut stats)?;
+            timings.traversal += elapsed(t);
+            let t = profile.then(Instant::now);
+            let next = self
+                .sweeps
+                .predict(world, left, config.minimum_travel, &mut stats)?;
+            timings.time_of_impact += elapsed(t);
+            stats.sweeps += 1;
+            let Some(advance) = next else {
+                let t = profile.then(Instant::now);
+                advance_poses(world, left)?;
+                timings.advancement += elapsed(t);
+                break;
+            };
+            if stats.advances >= usize::from(config.max_advances) {
+                return Err(PhysicsError::SimulationLimit("CCD impact advances"));
+            }
+            let t = profile.then(Instant::now);
+            if advance > 0.0 {
+                advance_poses(world, advance)?;
+            }
+            left = (left - advance).max(0.0);
+            timings.advancement += elapsed(t);
+            stats.advances += 1;
+            let fraction = ((dt - left) / dt).clamp(0.0, 1.0);
+            let t = profile.then(Instant::now);
+            let work = self.solver.resolve(
+                world,
+                &self.sweeps,
+                (step, rule),
+                (fraction, island_work),
+                &mut stats,
+                &mut self.staged,
+            )?;
+            island_work -= work;
+            timings.resolution += elapsed(t);
+        }
+        stats.impacts = self.staged.len();
+        Ok((stats, timings))
+    }
+
+    pub(super) fn reserved_bytes(&self) -> usize {
+        self.sweeps.reserved_bytes()
+            + self.solver.reserved_bytes()
+            + self.enabled.capacity() * size_of::<LocalId>()
+            + (self.staged.capacity() + self.delivered.capacity()) * size_of::<CcdImpact2d>()
+            + self.batches.capacity() * size_of::<Span>()
+    }
+}
+
+fn advance_poses(world: &mut PhysicsWorld2d, elapsed: f64) -> Result<(), PhysicsError> {
+    for body in world.bodies.values_mut() {
+        integrate_pose(body, elapsed)?;
+    }
+    Ok(())
+}
+
+impl PhysicsWorld2d {
+    pub fn ccd_config(&self) -> CcdConfig2d {
+        self.simulation.ccd_config
+    }
+
+    /// Set world CCD limits for subsequent ticks.
+    pub fn set_ccd_config(&mut self, config: CcdConfig2d) -> Result<(), PhysicsError> {
+        if !(0.0..=1_000.0).contains(&config.minimum_travel) {
+            return Err(PhysicsError::InvalidNumber("CCD minimum travel"));
+        }
+        if !(1..=MAX_ADVANCES).contains(&config.max_advances) {
+            return Err(PhysicsError::InvalidNumber("CCD maximum advances"));
+        }
+        self.simulation.ccd_config = config;
+        Ok(())
+    }
+
+    /// Opt a live dynamic body in or out. It may be configured before a
+    /// collider is attached. Collision partners need no opt-in.
+    pub fn set_body_ccd(&mut self, body: BodyId, enabled: bool) -> Result<(), PhysicsError> {
+        if self.bodies.get(self.body_index(body)?).kind != BodyKind::Dynamic {
+            return Err(PhysicsError::BodyKindMismatch);
+        }
+        if enabled {
+            self.simulation
+                .ccd
+                .get_or_insert_with(Box::<Ccd>::default)
+                .set_enabled(body.local, true)?;
+        } else if let Some(ccd) = &mut self.simulation.ccd {
+            ccd.set_enabled(body.local, false)?;
+        }
+        Ok(())
+    }
+
+    pub fn body_ccd_enabled(&self, body: BodyId) -> Result<bool, PhysicsError> {
+        self.body_index(body)?;
+        Ok(self
+            .simulation
+            .ccd
+            .as_ref()
+            .is_some_and(|ccd| ccd.enabled.binary_search(&body.local).is_ok()))
+    }
+
+    /// Results from the last successful standalone tick or runtime update.
+    /// They are distinct from discrete contact and detailed contact batches.
+    pub fn ccd_impact_batches(&self) -> impl Iterator<Item = CcdImpactBatch2d<'_>> {
+        self.simulation.ccd.iter().flat_map(|ccd| {
+            ccd.batches.iter().map(|span| CcdImpactBatch2d {
+                tick: span.tick,
+                impacts: &ccd.delivered[span.impacts.clone()],
+            })
+        })
+    }
+}

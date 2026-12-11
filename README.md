@@ -431,6 +431,15 @@ Inspect point and shape overlaps, cast hits and per-point solver
 observations against live editable geometry.
 [Controls and public API](docs/PHYSICS_QUERIES_AND_CONTACTS.md)
 
+### Continuous collision detection sandbox
+
+~~~powershell
+cargo run --offline --locked --release -p gamorama5000-sandbox --features text -- --physics-ccd
+~~~
+
+Compare discrete and continuous impact timing, rebounds and trajectories
+under adjustable launch conditions. [Controls and CCD API](docs/PHYSICS_CCD.md)
+
 ### File-backed texture demo
 
 ```powershell

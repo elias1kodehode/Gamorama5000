@@ -14,6 +14,7 @@ pub(super) use box_box::projected_radius;
 pub use manifold::{Face, Feature};
 pub(super) use manifold::{Manifold, contact};
 pub(super) use math::Vec2;
+pub(super) use shapes::Error as ShapeError;
 pub(super) use shapes::{Aabb, Box2, Shape};
 
 impl From<shapes::Error> for PhysicsError {

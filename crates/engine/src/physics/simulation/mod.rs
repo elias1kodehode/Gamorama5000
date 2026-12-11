@@ -8,10 +8,12 @@ use super::{
 };
 
 mod cache;
+pub mod ccd;
 mod constraints;
 pub(super) mod detail;
 mod position;
 use cache::Cache;
+use ccd::{Ccd, CcdConfig2d, CcdStats, CcdTimings};
 use constraints::{Budget, Constraints};
 
 const MAX_BODIES: usize = 100_000;
@@ -126,6 +128,7 @@ pub struct StepReport {
     pub cache_invalidated: usize,
     pub storage: StepStorage,
     pub scratch_grew: bool,
+    pub ccd: CcdStats,
 }
 
 /// Opt-in CPU timings. Ordinary stepping does not read a clock.
@@ -146,6 +149,7 @@ pub struct StepTimings {
     pub event_preparation: Duration,
     pub event_publication: Duration,
     pub total: Duration,
+    pub ccd: CcdTimings,
 }
 
 #[derive(Default)]
@@ -156,6 +160,8 @@ pub(super) struct Simulation {
     backup: Vec<(Pose2d, Velocity2d)>,
     constraints: Constraints,
     cache: Cache,
+    pub(super) ccd_config: CcdConfig2d,
+    pub(super) ccd: Option<Box<Ccd>>,
 }
 
 impl PhysicsWorld2d {
@@ -284,6 +290,9 @@ impl Simulation {
         )?;
         self.backup
             .extend(world.bodies.iter().map(|(_, b)| (b.pose, b.velocity)));
+        if let Some(ccd) = &mut self.ccd {
+            ccd.begin();
+        }
         timings.preflight = elapsed(t);
         let mut report = StepReport {
             tick,
@@ -316,6 +325,9 @@ impl Simulation {
                         append_events,
                     )?;
                     timings.event_preparation = elapsed(t);
+                }
+                if let Some(ccd) = &mut self.ccd {
+                    ccd.prepare_publication(append_events)?;
                 }
                 Ok(())
             });
@@ -360,6 +372,10 @@ impl Simulation {
         }
         if let Some(details) = &mut world.contact_details {
             details.commit(tick, append_events);
+        }
+        if let Some(ccd) = &mut self.ccd {
+            ccd.commit(tick, append_events);
+            report.ccd.reserved_bytes = ccd.reserved_bytes();
         }
         Ok((report, timings))
     }
@@ -420,8 +436,20 @@ impl Simulation {
             details.finish_solve(&self.constraints);
         }
         let t = profile.then(Instant::now);
-        for body in world.bodies.values_mut() {
-            integrate_pose(body, dt)?;
+        if let Some(ccd) = &mut self.ccd
+            && ccd.has_enabled()
+        {
+            (report.ccd, timings.ccd) = ccd.advance(
+                world,
+                self.config,
+                self.restitution_combine,
+                self.ccd_config,
+                profile,
+            )?;
+        } else {
+            for body in world.bodies.values_mut() {
+                integrate_pose(body, dt)?;
+            }
         }
         timings.integration = elapsed(t);
 
@@ -434,6 +462,11 @@ impl Simulation {
             let t = profile.then(Instant::now);
             self.cache
                 .refresh(&self.constraints, &world.bodies, report)?;
+            if let Some(ccd) = &self.ccd
+                && !ccd.affected().is_empty()
+            {
+                self.cache.remove_affected(ccd.affected());
+            }
             timings.cache_refresh = elapsed(t);
         }
         let t = profile.then(Instant::now);

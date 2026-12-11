@@ -370,21 +370,7 @@ fn observe(
     phase: ContactPhase2d,
     rule: RestitutionCombine2d,
 ) -> DetailedContact2d {
-    let mut motion = [ContactPointMotion2d::default(); 2];
-    let normal = Vec2::from(manifold.normal);
-    let bodies = ends.each_ref().map(|end| end.body);
-    for (point, motion) in manifold.points().iter().zip(&mut motion) {
-        let a = Vec2::from(point.witness_a);
-        let midpoint = a + (Vec2::from(point.witness_b) - a) * 0.5;
-        let arms = bodies.map(|body| midpoint - Vec2::from(body.pose.position));
-        let velocity = relative(bodies, arms);
-        *motion = ContactPointMotion2d {
-            relative_velocity: velocity.into(),
-            normal_speed: velocity.dot(normal),
-            tangent_speed: velocity.dot(normal.perp()),
-            solved_impulse: None,
-        };
-    }
+    let motion = point_motion(manifold, ends.each_ref().map(|end| end.body));
     let material = (manifold.kind == ContactKind::Physical).then(|| {
         let [a, b] = ends.each_ref().map(|end| end.collider.desc.material);
         let (friction, restitution) = contact_coefficients(a, b, rule);
@@ -400,6 +386,27 @@ fn observe(
         material,
         motion,
     }
+}
+
+pub(super) fn point_motion(
+    manifold: ContactManifold2d,
+    bodies: [&Body; 2],
+) -> [ContactPointMotion2d; 2] {
+    let mut motion = [ContactPointMotion2d::default(); 2];
+    let normal = Vec2::from(manifold.normal);
+    for (point, motion) in manifold.points().iter().zip(&mut motion) {
+        let a = Vec2::from(point.witness_a);
+        let midpoint = a + (Vec2::from(point.witness_b) - a) * 0.5;
+        let arms = bodies.map(|body| midpoint - Vec2::from(body.pose.position));
+        let velocity = relative(bodies, arms);
+        *motion = ContactPointMotion2d {
+            relative_velocity: velocity.into(),
+            normal_speed: velocity.dot(normal),
+            tangent_speed: velocity.dot(normal.perp()),
+            solved_impulse: None,
+        };
+    }
+    motion
 }
 
 impl PhysicsWorld2d {

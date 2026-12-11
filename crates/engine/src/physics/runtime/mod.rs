@@ -174,6 +174,8 @@ pub struct UpdateReport {
     pub event_batches: u8,
     /// Newly delivered detailed batches, including empty observed ticks.
     pub detailed_contact_batches: u8,
+    /// Newly delivered CCD batches, including successful ticks with no impact.
+    pub ccd_impact_batches: u8,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -324,6 +326,18 @@ impl PhysicsRuntime2d {
     /// Select the world's restitution rule for subsequent ticks.
     pub fn set_restitution_combine(&mut self, rule: RestitutionCombine2d) {
         self.physics.set_restitution_combine(rule);
+    }
+
+    pub fn set_ccd_config(&mut self, config: super::ccd::CcdConfig2d) -> Result<(), PhysicsError> {
+        self.physics.set_ccd_config(config)
+    }
+
+    pub fn set_body_ccd(&mut self, body: BodyId, enabled: bool) -> Result<(), PhysicsError> {
+        self.physics.set_body_ccd(body, enabled)
+    }
+
+    pub fn ccd_impact_batches(&self) -> impl Iterator<Item = super::ccd::CcdImpactBatch2d<'_>> {
+        self.physics.ccd_impact_batches()
     }
 
     pub fn set_solver_iterations(
@@ -730,6 +744,11 @@ impl PhysicsRuntime2d {
                     0
                 },
                 detailed_contact_batches: if self.physics.contact_details.is_some() {
+                    schedule.completed
+                } else {
+                    0
+                },
+                ccd_impact_batches: if self.physics.simulation.ccd.is_some() {
                     schedule.completed
                 } else {
                     0

@@ -179,6 +179,14 @@ pub(super) enum Update {
 }
 
 impl Tree {
+    pub(super) fn reset_bulk(&mut self) {
+        self.nodes.clear();
+        self.root = NONE;
+        self.free_head = NONE;
+        self.free_count = 0;
+        self.pending.clear();
+    }
+
     /// Walk one shape through the existing hierarchy with a private DFS stack.
     pub(super) fn search(
         &self,

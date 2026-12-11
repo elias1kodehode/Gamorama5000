@@ -1,11 +1,12 @@
 use std::mem::size_of;
 use std::time::{Duration, Instant};
 
-use super::geometry::{self, Aabb, Feature, Shape};
+use super::geometry::{self, Aabb, Feature, Manifold, Shape};
 use super::storage::LocalId;
 use super::{BodyKind, ColliderId, CollisionFilter2d, PhysicsError, PhysicsWorld2d, Pose2d};
 
 pub mod query;
+pub(super) mod swept;
 #[cfg(test)]
 mod tests;
 mod tree;
@@ -74,6 +75,40 @@ impl ContactManifold2d {
     /// One or two points in lexicographic feature-pair order.
     pub fn points(&self) -> &[ContactPoint2d] {
         &self.points[..self.count]
+    }
+
+    pub(super) fn from_geometry(
+        pair: ColliderPair,
+        kind: ContactKind,
+        manifold: Manifold,
+    ) -> Result<Self, PhysicsError> {
+        let count = manifold.points().len();
+        let normal = manifold.normal;
+        let mut points = [ContactPoint2d::default(); 2];
+        for (out, p) in points.iter_mut().zip(manifold.points()) {
+            let tolerance = 32.0 * f64::EPSILON * p.a.max_abs().max(p.b.max_abs()).max(1.0);
+            if ((p.b - p.a).dot(normal) - p.separation).abs() > tolerance {
+                return Err(PhysicsError::CollisionGeometry(
+                    "inconsistent witness separation",
+                ));
+            }
+            *out = ContactPoint2d {
+                witness_a: p.a.into(),
+                witness_b: p.b.into(),
+                separation: p.separation,
+                features: p.features,
+            };
+        }
+        if count == 2 && points[0].features >= points[1].features {
+            return Err(PhysicsError::CollisionIntegrity("contact feature ordering"));
+        }
+        Ok(Self {
+            pair,
+            kind,
+            normal: normal.into(),
+            points,
+            count,
+        })
     }
 }
 
@@ -246,6 +281,30 @@ impl Detection {
 
     pub(super) fn contacts(&self) -> &[ContactManifold2d] {
         &self.contacts
+    }
+
+    pub(super) fn cached_shape(&self, id: LocalId) -> Result<Shape, PhysicsError> {
+        Ok(proxy(&self.slots, id)?.shape)
+    }
+
+    pub(super) fn search_static(
+        &self,
+        bounds: Aabb,
+        limit: usize,
+        mut leaf: impl FnMut(LocalId) -> Result<(), PhysicsError>,
+    ) -> Result<usize, PhysicsError> {
+        let low = bounds.min();
+        let high = bounds.max();
+        self.tree.search(
+            limit,
+            |min, max| low.x <= max.x && min.x <= high.x && low.y <= max.y && min.y <= high.y,
+            |id| {
+                if proxy(&self.slots, id)?.policy.kind == BodyKind::Static {
+                    leaf(id)?;
+                }
+                Ok(())
+            },
+        )
     }
 
     pub(super) fn discard_output(&mut self) {
@@ -489,32 +548,8 @@ impl Detection {
                 stats.physical_manifolds += 1;
                 ContactKind::Physical
             };
-            let normal = manifold.normal;
-            let mut points = [ContactPoint2d::default(); 2];
-            for (out, p) in points.iter_mut().zip(manifold.points()) {
-                let tolerance = 32.0 * f64::EPSILON * p.a.max_abs().max(p.b.max_abs()).max(1.0);
-                if ((p.b - p.a).dot(normal) - p.separation).abs() > tolerance {
-                    return Err(PhysicsError::CollisionGeometry(
-                        "inconsistent witness separation",
-                    ));
-                }
-                *out = ContactPoint2d {
-                    witness_a: [p.a.x, p.a.y],
-                    witness_b: [p.b.x, p.b.y],
-                    separation: p.separation,
-                    features: p.features,
-                };
-            }
-            if count == 2 && points[0].features >= points[1].features {
-                return Err(PhysicsError::CollisionIntegrity("contact feature ordering"));
-            }
-            self.contacts.push(ContactManifold2d {
-                pair,
-                kind,
-                normal: [normal.x, normal.y],
-                points,
-                count,
-            });
+            self.contacts
+                .push(ContactManifold2d::from_geometry(pair, kind, manifold)?);
             stats.points += count;
         }
         Ok(())

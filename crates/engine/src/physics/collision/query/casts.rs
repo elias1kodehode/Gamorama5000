@@ -14,7 +14,7 @@ fn box_axes(a: Box2, b: Box2) -> impl Iterator<Item = (Vec2, f64)> {
     })
 }
 
-pub(super) fn shapes_overlap(a: Shape, b: Shape) -> bool {
+pub(in crate::physics) fn shapes_overlap(a: Shape, b: Shape) -> bool {
     match (a, b) {
         (Shape::Circle(a), Shape::Circle(b)) => {
             (b.center() - a.center()).length() <= a.radius() + b.radius()
@@ -86,25 +86,8 @@ impl Cast {
         let (distance, normal) = if initial_overlap {
             (0.0, None)
         } else {
-            match (self.start, target) {
-                (Shape::Circle(a), Shape::Circle(b)) => {
-                    self.ray.circle_entry(b.center(), a.radius() + b.radius())?
-                }
-                (Shape::Circle(circle), Shape::Box(rect)) => {
-                    rounded_box(self.ray, rect, circle.radius())?
-                }
-                (Shape::Box(rect), Shape::Circle(circle)) => {
-                    // In the moving box frame the stationary circle travels in reverse.
-                    let ray = Ray {
-                        from: circle.center(),
-                        direction: -self.ray.direction,
-                        ..self.ray
-                    };
-                    let (distance, normal) = rounded_box(ray, rect, circle.radius())?;
-                    (distance, normal.map(|normal| -normal))
-                }
-                (Shape::Box(a), Shape::Box(b)) => swept_boxes(self.ray, a, b)?,
-            }
+            let (distance, normal, _) = entry(self.ray, self.start, target)?;
+            (distance, normal)
         };
         if !(0.0..=self.ray.length).contains(&distance) {
             return None;
@@ -124,6 +107,43 @@ impl Cast {
             initial_overlap,
         })
     }
+}
+
+/// Entry for an initially separated pair with fixed orientations. A tangential
+/// box sweep with no interior intersection has no physical TOI.
+pub(in crate::physics) fn translation_entry(
+    start: Shape,
+    target: Shape,
+    displacement: Vec2,
+) -> Option<(f64, Option<Vec2>)> {
+    let ray = Ray {
+        from: start.center(),
+        direction: displacement.unit()?,
+        length: displacement.length(),
+    };
+    let (distance, normal, grazing) = entry(ray, start, target)?;
+    (!grazing && (0.0..=ray.length).contains(&distance)).then_some((distance / ray.length, normal))
+}
+
+fn entry(ray: Ray, start: Shape, target: Shape) -> Option<(f64, Option<Vec2>, bool)> {
+    let (distance, normal) = match (start, target) {
+        (Shape::Circle(a), Shape::Circle(b)) => {
+            ray.circle_entry(b.center(), a.radius() + b.radius())?
+        }
+        (Shape::Circle(circle), Shape::Box(rect)) => rounded_box(ray, rect, circle.radius())?,
+        (Shape::Box(rect), Shape::Circle(circle)) => {
+            // In the moving box frame the stationary circle travels in reverse.
+            let local = Ray {
+                from: circle.center(),
+                direction: -ray.direction,
+                ..ray
+            };
+            let (distance, normal) = rounded_box(local, rect, circle.radius())?;
+            (distance, normal.map(|normal| -normal))
+        }
+        (Shape::Box(a), Shape::Box(b)) => return swept_boxes(ray, a, b),
+    };
+    Some((distance, normal, false))
 }
 
 // The rectangle expanded by a disk is exactly the union of two strips and
@@ -172,7 +192,7 @@ fn rounded_box(ray: Ray, rect: Box2, radius: f64) -> Option<(f64, Option<Vec2>)>
 }
 
 // Translation fixes the four separating axes. Intersect their time intervals.
-fn swept_boxes(ray: Ray, moving: Box2, target: Box2) -> Option<(f64, Option<Vec2>)> {
+fn swept_boxes(ray: Ray, moving: Box2, target: Box2) -> Option<(f64, Option<Vec2>, bool)> {
     let offset = moving.center() - target.center();
     let mut near = 0.0;
     let mut far = f64::INFINITY;
@@ -207,12 +227,10 @@ fn swept_boxes(ray: Ray, moving: Box2, target: Box2) -> Option<(f64, Option<Vec2
             return None;
         }
     }
+    let grazing = along_boundary || near == far;
     Some((
         near,
-        if ambiguous || along_boundary || near == far {
-            None
-        } else {
-            normal
-        },
+        if ambiguous || grazing { None } else { normal },
+        grazing,
     ))
 }

@@ -125,6 +125,48 @@ pub enum Shape {
 }
 
 impl Shape {
+    pub fn center(self) -> Vec2 {
+        match self {
+            Self::Circle(circle) => circle.center(),
+            Self::Box(rect) => rect.center(),
+        }
+    }
+
+    pub fn padded(self, margin: f64) -> Self {
+        match self {
+            Self::Circle(circle) => Self::Circle(Circle {
+                radius: circle.radius + margin,
+                ..circle
+            }),
+            Self::Box(rect) => Self::Box(Box2 {
+                half: rect.half + Vec2::new(margin, margin),
+                ..rect
+            }),
+        }
+    }
+
+    /// Include every center on the segment. A rotating rectangle uses its
+    /// circumscribed disk for candidate bounds only.
+    pub fn swept_aabb(self, translation: Vec2, rotates: bool) -> Aabb {
+        let start = match self {
+            Self::Box(rect) if rotates => {
+                let radius = rect.half().length().next_up();
+                Aabb::from_extent(rect.center(), Vec2::new(radius, radius))
+            }
+            _ => self.aabb(),
+        };
+        Aabb {
+            min: Vec2::new(
+                (start.min.x + translation.x.min(0.0)).next_down(),
+                (start.min.y + translation.y.min(0.0)).next_down(),
+            ),
+            max: Vec2::new(
+                (start.max.x + translation.x.max(0.0)).next_up(),
+                (start.max.y + translation.y.max(0.0)).next_up(),
+            ),
+        }
+    }
+
     pub fn aabb(self) -> Aabb {
         match self {
             Self::Circle(circle) => {
