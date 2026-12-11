@@ -67,6 +67,7 @@ fn main() -> ExitCode {
             | "--physics-materials"
             | "--physics-queries"
             | "--physics-ccd"
+            | "--physics-rotational-ccd"
             | "--assets"
             | "--audio"
             | "--audio-spatial"
@@ -88,6 +89,7 @@ fn main() -> ExitCode {
                 "--physics-queries inspects spatial queries and detailed contacts (text feature)."
             );
             println!("--physics-ccd compares discrete and continuous simulation (text feature).");
+            println!("--physics-rotational-ccd opens nine angular CCD comparisons (text feature).");
             println!(
                 "--presentation-lab [--redraw-hz 30|60|120|240] opens the integrated laboratory (text feature)."
             );
@@ -142,8 +144,12 @@ fn main() -> ExitCode {
         Some("--physics-lab") => return physics_lab::run(config, arguments),
         #[cfg(feature = "text")]
         Some("--physics-ccd") => return exit_with(physics_ccd_demo::run(config)),
+        #[cfg(feature = "text")]
+        Some("--physics-rotational-ccd") => {
+            return exit_with(physics_ccd_demo::run_angular(config));
+        }
         #[cfg(not(feature = "text"))]
-        Some("--physics-ccd") => {
+        Some("--physics-ccd" | "--physics-rotational-ccd") => {
             eprintln!("The CCD demonstration requires the text feature.");
             return ExitCode::FAILURE;
         }

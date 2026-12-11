@@ -1,4 +1,4 @@
-//! Opt-in translational time-of-impact advancement.
+//! Opt-in time-of-impact advancement.
 
 use std::mem::size_of;
 use std::ops::Range;
@@ -11,6 +11,7 @@ use crate::physics::{
     BodyId, BodyKind, ContactManifold2d, PhysicsError, PhysicsWorld2d, RestitutionCombine2d,
 };
 
+mod angular;
 mod solve;
 mod sweep;
 use solve::ImpactSolver;
@@ -34,8 +35,9 @@ const MIN_CLOSING: f64 = 1e-8;
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct CcdConfig2d {
-    /// Minimum relative translation in meters over the remaining part of
-    /// the tick. Zero admits every nonzero relative translation.
+    /// Minimum relative travel in meters over the remaining part of the tick.
+    /// For rotating rectangles this uses an upper bound on boundary travel.
+    /// Zero admits all nonzero geometric motion.
     pub minimum_travel: f64,
     /// Maximum impact batches within a tick. Exhaustion rejects the tick.
     pub max_advances: u8,
@@ -58,8 +60,12 @@ pub struct CcdStats {
     pub leaf_examinations: usize,
     pub candidates: usize,
     pub toi_tests: usize,
-    /// Swept candidates excluded because a rectangle was rotating.
+    /// Swept candidates routed to angular CCD.
     pub rotating_candidates: usize,
+    /// Angular pairs searched after travel threshold filtering.
+    pub angular_tests: usize,
+    /// Separation evaluations for angular pairs in this tick.
+    pub angular_samples: usize,
     pub initial_overlaps: usize,
     pub island_checks: usize,
     pub velocity_work: usize,
@@ -92,6 +98,8 @@ pub struct CcdImpact2d {
     /// Body poses at the impact batch, in canonical collider order.
     pub poses: [crate::physics::Pose2d; 2],
     pub material: EffectiveContactMaterial2d,
+    /// At least one rectangle was rotating during the impact search.
+    pub rotational: bool,
     /// A bounded geometry-only skin recovered a numerically missed touch.
     pub recovered_geometry: bool,
     motion: [ContactPointMotion2d; 2],
@@ -154,6 +162,7 @@ impl Ccd {
     pub(super) fn begin(&mut self) {
         self.staged.clear();
         self.solver.affected.clear();
+        self.solver.manifolds.clear();
     }
 
     pub(super) fn prepare_publication(&mut self, append: bool) -> Result<(), PhysicsError> {
@@ -217,9 +226,13 @@ impl Ccd {
             self.sweeps.candidates(world, &mut stats)?;
             timings.traversal += elapsed(t);
             let t = profile.then(Instant::now);
-            let next = self
-                .sweeps
-                .predict(world, left, config.minimum_travel, &mut stats)?;
+            let next = self.sweeps.predict(
+                world,
+                left,
+                config.minimum_travel,
+                &self.solver.manifolds,
+                &mut stats,
+            )?;
             timings.time_of_impact += elapsed(t);
             stats.sweeps += 1;
             let Some(advance) = next else {

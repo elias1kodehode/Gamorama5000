@@ -20,7 +20,7 @@ pub(super) struct ImpactSolver {
     // Marks are indexed by stable dense rows for the duration of a tick.
     marks: Vec<Mark>,
     queue: Vec<LocalId>,
-    manifolds: Vec<ContactManifold2d>,
+    pub(super) manifolds: Vec<ContactManifold2d>,
     padded: Vec<ColliderPair>,
     constraints: Constraints,
     pub affected: Vec<LocalId>,
@@ -92,6 +92,8 @@ impl ImpactSolver {
                     friction,
                     restitution,
                 },
+                rotational: sweeps.motion(world, manifold.pair.a.local)?.angular != 0.0
+                    || sweeps.motion(world, manifold.pair.b.local)?.angular != 0.0,
                 recovered_geometry: self.padded.binary_search(&manifold.pair).is_ok(),
                 motion: point_motion(manifold, group.indices.map(|row| world.bodies.get(row))),
             });

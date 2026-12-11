@@ -254,7 +254,7 @@ fn multiple_impacts_rebuild_trajectories_and_progress_on_one_clock() {
 }
 
 #[test]
-fn off_center_impact_solves_with_rotational_inertia_and_reports_spin_limit() {
+fn off_center_impact_solves_with_rotational_inertia_and_enables_angular_search() {
     let mut w = world(60);
     let ball = body(
         &mut w,
@@ -527,8 +527,9 @@ fn rotating_rectangles_sensors_and_filters_have_explicit_behavior() {
     w.set_body_ccd(a, true).unwrap();
     w.set_contact_tracking(true);
     let report = w.step().unwrap();
-    assert_eq!((report.ccd.rotating_candidates, report.ccd.impacts), (1, 0));
-    near(w.body(a).unwrap().pose.position[0], 2.0, 1e-13);
+    assert!(report.ccd.rotating_candidates > 0);
+    assert_eq!(report.ccd.impacts, 1);
+    assert!(impacts(&w)[0].rotational);
     w.teleport(a, pose([-2.0, 0.0])).unwrap();
     let collider = w.body(b).unwrap().collider.unwrap();
     let mut desc = w.collider(collider).unwrap().desc;
@@ -543,6 +544,9 @@ fn rotating_rectangles_sensors_and_filters_have_explicit_behavior() {
     w.edit_collider(collider, desc).unwrap();
     assert_eq!(w.step().unwrap().ccd.candidates, 0);
 }
+
+#[path = "tests_angular.rs"]
+mod angular;
 
 #[test]
 fn ccd_configuration_lifetime_limits_and_queries_are_deterministic() {

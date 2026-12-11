@@ -65,13 +65,18 @@ impl Box2 {
         if angle.abs() > TAU {
             return Err(Error::AngleOutOfRange);
         }
-        let (sin, cos) = angle.sin_cos();
-        let x = Vec2::new(cos, sin).unit().ok_or(Error::Nonrepresentable)?;
         Ok(Self {
             center,
             half,
-            axes: [x, x.perp()],
+            axes: box_axes(angle).ok_or(Error::Nonrepresentable)?,
         })
+    }
+
+    pub(in crate::physics) fn with_angle(self, angle: f64) -> Self {
+        Self {
+            axes: box_axes(angle).expect("finite CCD sample angle"),
+            ..self
+        }
     }
 
     pub fn half(self) -> Vec2 {
@@ -106,6 +111,12 @@ impl Box2 {
     }
 }
 
+fn box_axes(angle: f64) -> Option<[Vec2; 2]> {
+    let (sin, cos) = angle.sin_cos();
+    let x = Vec2::new(cos, sin).unit()?;
+    Some([x, x.perp()])
+}
+
 impl Circle {
     pub fn center(self) -> Vec2 {
         self.center
@@ -132,6 +143,19 @@ impl Shape {
         }
     }
 
+    pub(in crate::physics) fn translated(self, displacement: Vec2) -> Self {
+        match self {
+            Self::Circle(circle) => Self::Circle(Circle {
+                center: circle.center + displacement,
+                ..circle
+            }),
+            Self::Box(rect) => Self::Box(Box2 {
+                center: rect.center + displacement,
+                ..rect
+            }),
+        }
+    }
+
     pub fn padded(self, margin: f64) -> Self {
         match self {
             Self::Circle(circle) => Self::Circle(Circle {
@@ -145,16 +169,21 @@ impl Shape {
         }
     }
 
-    /// Include every center on the segment. A rotating rectangle uses its
-    /// circumscribed disk for candidate bounds only.
-    pub fn swept_aabb(self, translation: Vec2, rotates: bool) -> Aabb {
-        let start = match self {
-            Self::Box(rect) if rotates => {
-                let radius = rect.half().length().next_up();
-                Aabb::from_extent(rect.center(), Vec2::new(radius, radius))
-            }
-            _ => self.aabb(),
-        };
+    /// Intersect the disk envelope with the original bounds grown by the
+    /// maximum point travel from rotation, then sweep along the center path.
+    pub fn swept_aabb(self, translation: Vec2, turn: f64) -> Aabb {
+        let mut start = self.aabb();
+        if let Self::Box(rect) = self
+            && turn != 0.0
+        {
+            let radius = rect.half().length().next_up();
+            let disk = Aabb::from_extent(rect.center(), Vec2::new(radius, radius));
+            let growth = (radius * (turn.abs().next_up() + 16.0 * f64::EPSILON)).next_up();
+            start.min.x = (start.min.x - growth).next_down().max(disk.min.x);
+            start.min.y = (start.min.y - growth).next_down().max(disk.min.y);
+            start.max.x = (start.max.x + growth).next_up().min(disk.max.x);
+            start.max.y = (start.max.y + growth).next_up().min(disk.max.y);
+        }
         Aabb {
             min: Vec2::new(
                 (start.min.x + translation.x.min(0.0)).next_down(),

@@ -614,8 +614,21 @@ Reuse static leaves of the ordinary AABB tree and build swept bounds for
 moving targets. Resolve newly hit pairs and touching dynamic neighbors
 with the shared velocity solver. Publish transient impacts in a
 separate stream and reject the tick when CCD reaches computational or
-numeric bounds. Rotating rectangle pairs use a diagnosed discrete fallback.
+numeric bounds. This decision originally excluded rotating pairs. The
+following decision extends the same machinery to angular motion.
 [Architecture comparison](PHYSICS_CCD_RESEARCH.md) · [Public contract](PHYSICS_CCD.md)
+
+## Rotational continuous collision detection
+
+Extend the existing dynamic-body opt-in to angular motion. Retain analytical
+casts for fixed orientations and use conservative interval culling for
+rotating rectangles. A sampled overlap is required for a new angular impact.
+The shared contact solver consumes the actual impact pose and point velocities,
+then the remaining segment uses the updated trajectories. The interval search
+can report bounded failure, which rejects the tick transactionally. Combining
+small-angle AABBs with a disk envelope keeps the existing static-index reuse
+and covers complete revolutions. Continuous sensors and public angular casts
+remain proposals. [Design and public contract](PHYSICS_ROTATIONAL_CCD.md)
 
 ## Future proposals
 

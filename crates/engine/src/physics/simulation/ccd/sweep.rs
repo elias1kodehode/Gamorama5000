@@ -1,5 +1,6 @@
 use std::mem::size_of;
 
+use super::angular::{self, Prediction};
 use super::{
     CcdStats, MAX_BODIES, MAX_SCAN_LEAVES, MAX_TESTS, MAX_VISITS, MIN_CLOSING, TIME_TIE, reserve,
 };
@@ -8,8 +9,8 @@ use crate::physics::collision::swept::SweptTree;
 use crate::physics::geometry::{self, Aabb, Shape, Vec2};
 use crate::physics::storage::LocalId;
 use crate::physics::{
-    BodyKind, ColliderDesc2d, ColliderId, ColliderPair, CollisionFilter2d, PhysicsError,
-    PhysicsWorld2d,
+    BodyKind, ColliderDesc2d, ColliderId, ColliderPair, CollisionFilter2d, ContactManifold2d,
+    PhysicsError, PhysicsWorld2d,
 };
 
 #[derive(Clone, Copy)]
@@ -19,10 +20,11 @@ pub(super) struct Motion {
     pub kind: BodyKind,
     pub shape: Shape,
     pub bounds: Aabb,
-    linear: Vec2,
+    pub linear: Vec2,
+    pub angle: f64,
+    pub angular: f64,
     filter: CollisionFilter2d,
     sensor: bool,
-    rotates: bool,
     enabled: bool,
 }
 
@@ -57,7 +59,8 @@ pub(super) struct Sweeps {
     movers: Vec<Mover>,
     motions: Vec<Motion>,
     candidates: Vec<ColliderPair>,
-    hits: Vec<(f64, ColliderPair)>,
+    angular_candidates: Vec<ColliderPair>,
+    hits: Vec<(f64, ColliderPair, bool)>,
     pub selected: Vec<ColliderPair>,
 }
 
@@ -120,7 +123,11 @@ impl Sweeps {
         {
             let body = world.bodies.get(row);
             let shape = geometry::shape(body.pose, desc.shape)?;
-            let rotates = matches!(shape, Shape::Box(_)) && body.velocity.angular != 0.0;
+            let angular = if matches!(shape, Shape::Box(_)) {
+                body.velocity.angular
+            } else {
+                0.0
+            };
             let linear = Vec2::from(body.velocity.linear);
             self.motions.push(Motion {
                 id: ColliderId {
@@ -131,10 +138,11 @@ impl Sweeps {
                 kind: body.kind,
                 shape,
                 linear,
-                bounds: shape.swept_aabb(linear * left, rotates),
+                angle: body.pose.angle,
+                angular,
+                bounds: shape.swept_aabb(linear * left, angular * left),
                 filter: desc.filter,
                 sensor: desc.sensor,
-                rotates,
                 enabled: enabled.binary_search(&owner).is_ok()
                     || affected.binary_search(&owner).is_ok(),
             });
@@ -155,6 +163,7 @@ impl Sweeps {
         stats: &mut CcdStats,
     ) -> Result<(), PhysicsError> {
         self.candidates.clear();
+        self.angular_candidates.clear();
         for &moving in self.motions.iter().filter(|m| m.enabled && !m.sensor) {
             let limit = MAX_VISITS - stats.tree_visits;
             let visits = search(world, &self.tree, moving.bounds, limit, |id| {
@@ -170,18 +179,14 @@ impl Sweeps {
                     return Err(PhysicsError::SimulationLimit("CCD candidate pairs"));
                 }
                 stats.candidates += 1;
-                if moving.rotates || other.rotates {
+                let queue = if moving.angular != 0.0 || other.angular != 0.0 {
                     stats.rotating_candidates += 1;
-                    return Ok(());
-                }
-                let needed = self.candidates.len() + 1;
-                reserve(
-                    &mut self.candidates,
-                    needed,
-                    MAX_TESTS,
-                    "CCD candidate queue",
-                )?;
-                self.candidates.push(pair(moving.id, other.id));
+                    &mut self.angular_candidates
+                } else {
+                    &mut self.candidates
+                };
+                reserve(queue, queue.len() + 1, MAX_TESTS, "CCD candidate queue")?;
+                queue.push(pair(moving.id, other.id));
                 Ok(())
             })?;
             stats.tree_visits += visits;
@@ -194,6 +199,7 @@ impl Sweeps {
         world: &PhysicsWorld2d,
         left: f64,
         minimum: f64,
+        solved: &[ContactManifold2d],
         stats: &mut CcdStats,
     ) -> Result<Option<f64>, PhysicsError> {
         self.hits.clear();
@@ -224,8 +230,34 @@ impl Sweeps {
                 earliest = earliest.min(time);
                 let needed = self.hits.len() + 1;
                 reserve(&mut self.hits, needed, MAX_TESTS, "CCD predicted impacts")?;
-                self.hits.push((time, pair));
+                self.hits.push((time, pair, false));
             }
+        }
+        let mut unresolved = None::<(f64, PhysicsError)>;
+        let angular_end = left.min(earliest + angular::MAX_TIME_ERROR);
+        for &pair in &self.angular_candidates {
+            let a = self.motion(world, pair.a.local)?;
+            let b = self.motion(world, pair.b.local)?;
+            let was_solved = solved.binary_search_by_key(&pair, |m| m.pair).is_ok();
+            match angular::predict(a, b, angular_end, left, minimum, was_solved, stats)? {
+                Prediction::Clear => {}
+                Prediction::Unresolved { from, error } => {
+                    if unresolved.as_ref().is_none_or(|(t, _)| from < *t) {
+                        unresolved = Some((from, error));
+                    }
+                }
+                Prediction::Hit(time) => {
+                    earliest = earliest.min(time);
+                    let needed = self.hits.len() + 1;
+                    reserve(&mut self.hits, needed, MAX_TESTS, "CCD predicted impacts")?;
+                    self.hits.push((time, pair, true));
+                }
+            }
+        }
+        if let Some((from, error)) = unresolved
+            && from <= earliest + TIME_TIE
+        {
+            return Err(error);
         }
         if !earliest.is_finite() {
             return Ok(None);
@@ -236,11 +268,22 @@ impl Sweeps {
             MAX_TESTS,
             "CCD simultaneous impacts",
         )?;
-        self.selected.extend(
-            self.hits
-                .iter()
-                .filter_map(|&(t, pair)| (t <= earliest + TIME_TIE).then_some(pair)),
-        );
+        for &(time, pair, angular) in &self.hits {
+            if time <= earliest + TIME_TIE
+                || (angular
+                    && time <= earliest + angular::MAX_TIME_ERROR
+                    && angular::overlaps_at(
+                        self.motion(world, pair.a.local)?,
+                        self.motion(world, pair.b.local)?,
+                        earliest,
+                    ))
+            {
+                // An angular witness can lag a genuine simultaneous touch
+                // at a cut chosen by another pair. Include actual overlaps
+                // before they become initial contacts on the next segment.
+                self.selected.push(pair);
+            }
+        }
         self.selected.sort_unstable();
         Ok(Some(earliest))
     }
@@ -249,8 +292,11 @@ impl Sweeps {
         self.tree.reserved_bytes()
             + self.movers.capacity() * size_of::<Mover>()
             + self.motions.capacity() * size_of::<Motion>()
-            + (self.candidates.capacity() + self.selected.capacity()) * size_of::<ColliderPair>()
-            + self.hits.capacity() * size_of::<(f64, ColliderPair)>()
+            + (self.candidates.capacity()
+                + self.angular_candidates.capacity()
+                + self.selected.capacity())
+                * size_of::<ColliderPair>()
+            + self.hits.capacity() * size_of::<(f64, ColliderPair, bool)>()
     }
 }
 
@@ -274,9 +320,10 @@ fn lookup(world: &PhysicsWorld2d, motions: &[Motion], id: LocalId) -> Result<Mot
         shape,
         bounds: shape.aabb(),
         linear: Vec2::ZERO,
+        angle: world.bodies.get(row).pose.angle,
+        angular: 0.0,
         filter: collider.desc.filter,
         sensor: collider.desc.sensor,
-        rotates: false,
         enabled: false,
     })
 }
