@@ -11,6 +11,7 @@ use super::{PhysicsError, Pose2d, Shape2d};
 use shapes::Circle;
 
 pub(super) use box_box::projected_radius;
+pub(super) use manifold::query_contact;
 pub use manifold::{Face, Feature};
 pub(super) use manifold::{Manifold, contact};
 pub(super) use math::Vec2;

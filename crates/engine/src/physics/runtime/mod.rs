@@ -273,6 +273,43 @@ pub struct PhysicsRuntime2d {
 }
 
 impl PhysicsRuntime2d {
+    /// Query against the current physics poses of this runtime.
+    pub fn query_rotational_sweep(
+        &mut self,
+        sweep: super::query::RotationalSweep2d,
+        filter: super::query::GeometryFilter2d,
+    ) -> Result<super::query::AngularSweepResult2d, PhysicsError> {
+        self.physics.query_rotational_sweep(sweep, filter)
+    }
+
+    /// Apply an in-place edit without replacing bound identities. Pose
+    /// changes resample the affected interpolation history.
+    pub fn apply_edits(
+        &mut self,
+        edits: &[super::PhysicsEdit2d],
+        clearance: super::ClearancePolicy2d,
+    ) -> Result<super::PhysicsEditReport2d, super::PhysicsEditError2d> {
+        let report = self.physics.apply_edits(edits, clearance)?;
+        for edit in edits {
+            if let super::PhysicsEdit2d::Body(body, patch) = edit
+                && patch.pose.is_some()
+                && let Some(entity) = self.bodies.get(body)
+                && let Some(rows) = &self.pose_history.rows
+            {
+                let pose = self
+                    .physics
+                    .body(*body)
+                    .expect("committed edit has a live body")
+                    .pose;
+                let row = self.entities[entity];
+                if rows[row].current != pose {
+                    self.pose_history.seed_row(row, pose);
+                }
+            }
+        }
+        Ok(report)
+    }
+
     pub fn new(
         config: StepConfig2d,
         scale: PresentationScale2d,

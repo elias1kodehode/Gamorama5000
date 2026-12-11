@@ -7,13 +7,18 @@ use std::time::{Duration, Instant};
 
 use super::super::geometry::{self, Shape, Vec2};
 use super::super::{BodyId, BodyKind, ColliderId, PhysicsError, PhysicsWorld2d, Pose2d, Shape2d};
-use super::{CollisionStats, CollisionTimings, Detection, MAX_COLLIDERS, proxy};
+use super::{CollisionStats, CollisionTimings, Detection, MAX_COLLIDERS, Policy, proxy};
 
+mod angular_sweep;
 mod casts;
+pub use angular_sweep::{
+    AngularSweepHit2d, AngularSweepIssue2d, AngularSweepOutcome2d, AngularSweepResult2d,
+    RotationalSweep2d,
+};
 use casts::Cast;
-pub(in crate::physics) use casts::shapes_overlap;
 pub(in crate::physics) use casts::translation_entry;
 pub(in crate::physics) use casts::translation_overlap;
+pub(in crate::physics) use casts::{shapes_overlap, shapes_penetrate};
 
 pub const MAX_QUERY_COORDINATE: f64 = 1_000_000.0;
 pub const MAX_QUERY_RESULTS: usize = 65_536;
@@ -132,6 +137,19 @@ impl From<QueryFilter> for GeometryFilter2d {
             exclude_body: filter.exclude_body,
             exclude_collider: filter.exclude_collider,
         }
+    }
+}
+
+impl GeometryFilter2d {
+    fn accepts(self, collider: ColliderId, body: BodyId, policy: Policy) -> bool {
+        (self.include_sensors || !policy.sensor)
+            && self.categories & policy.filter.category != 0
+            && self.exclude_body != Some(body)
+            && self.exclude_collider != Some(collider)
+            && self.kinds.includes(policy.kind)
+            && self
+                .accepted_categories
+                .is_none_or(|bits| bits & policy.filter.mask != 0)
     }
 }
 
@@ -495,14 +513,7 @@ impl Search {
                     local: proxy.body,
                 };
                 let policy = proxy.policy;
-                if (!filter.include_sensors && policy.sensor)
-                    || filter.categories & policy.filter.category == 0
-                    || filter.exclude_body == Some(body)
-                    || filter.exclude_collider == Some(collider)
-                    || !filter.kinds.includes(policy.kind)
-                    || filter
-                        .accepted_categories
-                        .is_some_and(|bits| bits & policy.filter.mask == 0)
+                if !filter.accepts(collider, body, policy)
                     || !test.intersects_bounds(proxy.bounds.min(), proxy.bounds.max())
                 {
                     return Ok(());

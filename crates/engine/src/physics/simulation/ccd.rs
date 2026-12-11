@@ -12,7 +12,7 @@ use crate::physics::{
     BodyId, BodyKind, ContactManifold2d, PhysicsError, PhysicsWorld2d, RestitutionCombine2d,
 };
 
-mod angular;
+pub(in crate::physics) mod angular;
 mod solve;
 pub(super) mod sweep;
 use solve::ImpactSolver;
@@ -127,7 +127,7 @@ struct Span {
 
 #[derive(Default)]
 pub(in crate::physics) struct Ccd {
-    enabled: Vec<LocalId>,
+    pub(in crate::physics) enabled: Vec<LocalId>,
     sweeps: Sweeps,
     solver: ImpactSolver,
     staged: Vec<CcdImpact2d>,

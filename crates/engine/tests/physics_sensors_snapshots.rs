@@ -308,6 +308,9 @@ fn both_opted_sensors_share_one_pair_and_unsupported_rotation_is_explicit() {
     near(observations(&w)[1].fraction, 0.65);
 
     let mut w = world(60, [0.0; 2]);
+    let mut legacy = w.continuous_sensor_config();
+    legacy.max_angular_samples_per_tick = 0;
+    w.set_continuous_sensor_config(legacy).unwrap();
     let (paddle, _) = sensor(&mut w, [0.0; 2], rect(1.8, 0.03), kinematic([0.0; 2], 0.0));
     add(&mut w, [1.2, 0.0], disk(0.1), dynamic([0.0; 2], 0.0), false);
     w.step().unwrap();

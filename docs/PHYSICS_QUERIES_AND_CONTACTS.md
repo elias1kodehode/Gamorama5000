@@ -82,8 +82,9 @@ intersections against rounded boxes. The inverse circle/box order uses
 relative translation in the box frame. Box/box casts intersect time
 intervals along four fixed separating axes. All casts keep orientation
 and targets fixed. They provide a continuous geometric query along an
-explicit path. Solver steps remain discrete, and rotational casts and
-automatic CCD are outside the supported capability.
+explicit path. The separate [rotational sweep](PHYSICS_TRANSACTIONS_ANGULAR_QUERIES.md)
+accepts angular displacement. Physical [continuous collision detection](PHYSICS_CCD.md)
+is an optional simulation setting.
 
 ### Filters and freshness
 

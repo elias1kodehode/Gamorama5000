@@ -137,3 +137,7 @@ fn ordered(a: Shape, b: Shape) -> Result<Option<Manifold>, Error> {
         (Shape::Box(a), Shape::Box(b)) => super::box_box::contact(a, b),
     }
 }
+
+pub(in crate::physics) fn query_contact(a: Shape, b: Shape) -> Option<Manifold> {
+    ordered(a, b).ok().flatten()
+}

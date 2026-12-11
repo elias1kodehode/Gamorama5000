@@ -18,7 +18,7 @@ request observations, one canonical stream carries both flags.
 | Two fixed-orientation rectangles, either endpoint moving | Analytical four-axis interval |
 | Two static colliders | Excluded by ordinary sensor policy |
 | Moving kinematic sensor or kinematic visitor | Supported under reciprocal filters when either endpoint is a sensor |
-| Translating and rotating rectangle, including spin gained in an impact | Continuous interval unsupported. The tick reports affected candidate segments and samples final occupancy |
+| Translating and rotating rectangle, including spin gained in an impact | Bounded [angular interval observation](PHYSICS_TRANSACTIONS_ANGULAR_QUERIES.md), with explicit coverage gaps |
 | Sensor with neither endpoint opted in | Ordinary discrete sensor policy |
 
 A convex fixed-orientation pair has at most one overlap interval for a
@@ -49,11 +49,10 @@ to the continuous stream during one tick and leave no ordinary event.
   at the beginning of a tick sets `initial_overlap` and uses fraction 0.
 - `Exit` removes the pair. Configuration exits cover filter changes, removal,
   or disabling the last opt-in. Those records can contain retired handles.
-- `CoverageLost` clears an active continuous pair on an unsupported angular
-  segment. Final occupancy can be re-established by an `Endpoint` observation.
-  Consumers that depend on complete angular histories should use the
-  `unsupported_rotating_pairs` count in `StepReport::sensors` to identify
-  incomplete coverage even when no active pair was lost.
+- `CoverageLost` identifies an angular candidate segment whose interval
+  could not be certified. Final occupancy can be re-established by an
+  `Endpoint` observation. `StepReport::sensors` reports unresolved pairs
+  and pairs using endpoint-only mode separately.
 
 Apply the transitions in sequence to reconstruct the tracked overlap set.
 Fractions refer to the original tick. Ordering is fraction, canonical
@@ -72,11 +71,9 @@ rejects the step. Previous publications, poses, velocities and warm-start
 state survive a sensor failure. Commands already applied to the world
 before a step remain explicit inputs.
 
-A future angular extension should enumerate every provable interior and
-clearance interval per accepted segment, using the existing angular CCD
-bounds and independent interval and storage limits. The physical CCD
-first-impact search's contact-release band is specific to physical contact
-episodes and unsuitable for a complete sensor lifecycle.
+The [angular observer](PHYSICS_TRANSACTIONS_ANGULAR_QUERIES.md) uses the
+CCD bounds with separate classification and storage limits. It does not
+use physical CCD's contact-release band to infer sensor lifecycles.
 
 ## Capture, restore and branch
 

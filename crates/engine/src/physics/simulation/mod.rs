@@ -18,7 +18,7 @@ use ccd::{Ccd, CcdConfig2d, CcdStats, CcdTimings};
 use constraints::{Budget, Constraints};
 use sensors::{ContinuousSensorStats2d, Segment, Sensors};
 
-const MAX_BODIES: usize = 100_000;
+pub(super) const MAX_BODIES: usize = 100_000;
 
 /// Fixed-step settings. The rate and iteration budgets are selected at
 /// construction. All values use the production physics units.
@@ -523,7 +523,9 @@ impl Simulation {
         }
         timings.position = elapsed(t);
         if let Some(sensors) = &mut self.sensors
-            && (report.correction_points != 0 || sensors.stats.unsupported_rotating_pairs != 0)
+            && (report.correction_points != 0
+                || sensors.stats.unsupported_rotating_pairs != 0
+                || sensors.stats.inconclusive_angular_pairs != 0)
         {
             sensors.observe_current(
                 world,
@@ -589,7 +591,7 @@ fn integrate_pose(body: &mut Body, dt: f64) -> Result<(), PhysicsError> {
     Ok(())
 }
 
-fn wrap_angle(angle: f64) -> f64 {
+pub(in crate::physics) fn wrap_angle(angle: f64) -> f64 {
     if angle.abs() > TAU {
         angle % TAU
     } else {

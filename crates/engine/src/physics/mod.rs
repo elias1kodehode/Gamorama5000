@@ -55,6 +55,7 @@ mod geometry;
 mod simulation;
 mod snapshot;
 mod storage;
+mod transaction;
 mod types;
 #[cfg(feature = "profiling")]
 pub use collision::CollisionTimings;
@@ -74,6 +75,10 @@ pub use simulation::sensors::{
 pub use simulation::{StepConfig2d, StepReport, StepStorage};
 pub use snapshot::{
     PhysicsBranch2d, PhysicsHandleMap2d, PhysicsSnapshotInfo2d, PhysicsWorldSnapshot2d,
+};
+pub use transaction::{
+    BodyPatch2d, ClearancePolicy2d, ColliderPatch2d, PhysicsEdit2d, PhysicsEditError2d,
+    PhysicsEditReport2d,
 };
 pub use types::*;
 
@@ -198,7 +203,7 @@ pub struct StorageStats {
     pub reserved_bytes: usize,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Body {
     kind: BodyKind,
     pose: Pose2d,
@@ -233,7 +238,7 @@ impl Body {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Collider {
     body: LocalId,
     desc: ColliderDesc2d,

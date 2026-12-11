@@ -5,7 +5,10 @@ use std::num::NonZeroU64;
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
-use super::ccd::sweep::{Sweeps, pair, search};
+use super::ccd::{
+    angular::sensor_intervals,
+    sweep::{Sweeps, pair, search},
+};
 use super::{elapsed, reserve};
 use crate::physics::collision::query::translation_overlap;
 use crate::physics::events::MAX_BATCHES;
@@ -14,11 +17,12 @@ use crate::physics::snapshot::{copy_slice, retoken_bodies, retoken_pair};
 use crate::physics::storage::LocalId;
 use crate::physics::{BodyId, ColliderId, ColliderPair, PhysicsError, PhysicsWorld2d};
 
-const MAX_CANDIDATES: usize = 131_072;
+pub(in crate::physics) const MAX_CANDIDATES: usize = 131_072;
 const MAX_VISITS: usize = 2_000_000;
 const MAX_LEAVES: usize = 1_000_000;
 const MAX_TRANSITIONS: usize = 32_768;
 const MAX_DELIVERED: usize = 131_072;
+const MAX_ANGULAR_SAMPLES: usize = 262_144;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SensorTransition2d {
@@ -33,6 +37,7 @@ pub enum SensorOrigin2d {
     Sweep,
     Endpoint,
     Configuration,
+    /// The angular interval was disabled or could not be certified.
     UnsupportedRotation,
 }
 
@@ -62,12 +67,15 @@ pub struct SensorObservationBatch2d<'world> {
 #[non_exhaustive]
 pub struct ContinuousSensorConfig2d {
     pub max_transitions_per_tick: usize,
+    /// Zero keeps endpoint-only coverage for rotating rectangle pairs.
+    pub max_angular_samples_per_tick: usize,
 }
 
 impl Default for ContinuousSensorConfig2d {
     fn default() -> Self {
         Self {
             max_transitions_per_tick: MAX_TRANSITIONS,
+            max_angular_samples_per_tick: MAX_ANGULAR_SAMPLES,
         }
     }
 }
@@ -80,8 +88,11 @@ pub struct ContinuousSensorStats2d {
     pub leaf_examinations: usize,
     pub candidates: usize,
     pub tests: usize,
-    /// Candidate segments whose angular lifecycle could not be observed.
+    /// Candidate segments using the endpoint-only configuration.
     pub unsupported_rotating_pairs: usize,
+    pub angular_tests: usize,
+    pub angular_samples: usize,
+    pub inconclusive_angular_pairs: usize,
     pub transitions: usize,
     pub active_pairs: usize,
     pub reserved_bytes: usize,
@@ -126,7 +137,7 @@ impl Segment {
 
 #[derive(Default)]
 pub(in crate::physics) struct Sensors {
-    enabled: Vec<LocalId>,
+    pub(in crate::physics) enabled: Vec<LocalId>,
     config: ContinuousSensorConfig2d,
     active: Vec<Endpoints>,
     delivered: Vec<SensorObservation2d>,
@@ -386,10 +397,39 @@ impl Sensors {
             sensors: [a, b].map(|m| self.enabled.binary_search(&m.id.local).is_ok()),
         };
         if segment.duration != 0.0 && (a.angular != 0.0 || b.angular != 0.0) {
-            self.stats.unsupported_rotating_pairs += 1;
-            if let Some(previous) = previous {
-                self.push(
+            let limit = self.config.max_angular_samples_per_tick;
+            if limit == 0 {
+                self.stats.unsupported_rotating_pairs += 1;
+                if let Some(previous) = previous {
+                    self.push(
+                        previous,
+                        SensorTransition2d::CoverageLost,
+                        SensorOrigin2d::UnsupportedRotation,
+                        segment.fraction(0.0),
+                        false,
+                    )?;
+                }
+                return Ok(());
+            }
+            self.stats.angular_tests += 1;
+            if let Some(observation) = sensor_intervals(
+                a.into(),
+                b.into(),
+                segment.duration,
+                &mut self.stats.angular_samples,
+                limit,
+            ) {
+                return self.emit_intervals(
+                    endpoints,
                     previous,
+                    segment,
+                    observation.intervals(),
+                    [observation.start_inside, observation.end_inside],
+                );
+            } else {
+                self.stats.inconclusive_angular_pairs += 1;
+                self.push(
+                    endpoints,
                     SensorTransition2d::CoverageLost,
                     SensorOrigin2d::UnsupportedRotation,
                     segment.fraction(0.0),
@@ -405,20 +445,25 @@ impl Sensors {
             (a.linear - b.linear) * segment.duration
         };
         let observation = translation_overlap(a.shape, b.shape, relative)?;
-        let Some([enter, exit]) = observation.interval else {
-            if let Some(previous) = previous {
-                self.push(
-                    previous,
-                    SensorTransition2d::Exit,
-                    SensorOrigin2d::Endpoint,
-                    segment.fraction(0.0),
-                    false,
-                )?;
-            }
-            return Ok(());
-        };
+        self.emit_intervals(
+            endpoints,
+            previous,
+            segment,
+            observation.interval.as_slice(),
+            [observation.start_inside, observation.end_inside],
+        )
+    }
+
+    fn emit_intervals(
+        &mut self,
+        endpoints: Endpoints,
+        previous: Option<Endpoints>,
+        segment: Segment,
+        intervals: &[[f64; 2]],
+        [start_inside, end_inside]: [bool; 2],
+    ) -> Result<(), PhysicsError> {
         if let Some(previous) = previous
-            && enter > 0.0
+            && intervals.first().is_none_or(|[enter, _]| *enter > 0.0)
         {
             self.push(
                 previous,
@@ -428,32 +473,35 @@ impl Sensors {
                 false,
             )?;
         }
-        if previous.is_none() || enter > 0.0 {
-            let origin = if enter == 0.0 && observation.start_inside {
-                SensorOrigin2d::Endpoint
+        for (i, &[enter, exit]) in intervals.iter().enumerate() {
+            if i != 0 || previous.is_none() || enter > 0.0 {
+                let initial = enter == 0.0 && start_inside;
+                let origin = if initial {
+                    SensorOrigin2d::Endpoint
+                } else {
+                    SensorOrigin2d::Sweep
+                };
+                self.push(
+                    endpoints,
+                    SensorTransition2d::Enter,
+                    origin,
+                    segment.fraction(enter),
+                    segment.start == 0.0 && initial,
+                )?;
+            }
+            if exit < 1.0 || (segment.final_cut && !end_inside) {
+                self.push(
+                    endpoints,
+                    SensorTransition2d::Exit,
+                    SensorOrigin2d::Sweep,
+                    segment.fraction(exit),
+                    false,
+                )?;
             } else {
-                SensorOrigin2d::Sweep
-            };
-            self.push(
-                endpoints,
-                SensorTransition2d::Enter,
-                origin,
-                segment.fraction(enter),
-                segment.start == 0.0 && observation.start_inside,
-            )?;
-        }
-        if exit < 1.0 || (segment.final_cut && !observation.end_inside) {
-            self.push(
-                endpoints,
-                SensorTransition2d::Exit,
-                SensorOrigin2d::Sweep,
-                segment.fraction(exit),
-                false,
-            )?;
-        } else {
-            let n = self.next.len() + 1;
-            reserve(&mut self.next, n, MAX_CANDIDATES, "active sensor pairs")?;
-            self.next.push(endpoints);
+                let n = self.next.len() + 1;
+                reserve(&mut self.next, n, MAX_CANDIDATES, "active sensor pairs")?;
+                self.next.push(endpoints);
+            }
         }
         Ok(())
     }
@@ -569,6 +617,11 @@ impl PhysicsWorld2d {
     ) -> Result<(), PhysicsError> {
         if !(1..=MAX_TRANSITIONS).contains(&config.max_transitions_per_tick) {
             return Err(PhysicsError::InvalidNumber("sensor transitions per tick"));
+        }
+        if config.max_angular_samples_per_tick > MAX_ANGULAR_SAMPLES {
+            return Err(PhysicsError::InvalidNumber(
+                "sensor angular samples per tick",
+            ));
         }
         self.simulation
             .sensors

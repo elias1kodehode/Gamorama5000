@@ -652,6 +652,26 @@ capture from aliasing bodies allocated after restoration. A world image
 ends at the physics boundary. ECS bindings and the runtime scheduler
 retain independent ownership. [Snapshot state inventory](PHYSICS_SENSORS_SNAPSHOTS.md)
 
+## Transactional in-place physics edits
+
+Stage one final draft per affected owner and validate the combined mass,
+shape, motion and feature configuration before touching live records.
+An optional bounded clearance check compares the final geometry of
+all edited and unedited participants. Preserve velocities by default
+and compute final inertia once. Direct commit preserves the world
+token and existing generations. Whole-world restore would replace
+identities and copy unrelated state. [Public contract](PHYSICS_TRANSACTIONS_ANGULAR_QUERIES.md)
+
+## Public angular sweeps and angular sensor intervals
+
+Share the physical CCD support bounds with a closest-witness sweep query
+and a separate sensor interval traversal. The query uses current target
+poses and its own budget. Sensors operate on accepted physical segments
+and prove both outside and interior intervals. Unclassified sensor
+segments carry an explicit coverage record, while a sensor publication
+limit still rejects the tick. Keep the linear analytical path and the
+physical CCD contact-release rules. [Numerical contract](PHYSICS_TRANSACTIONS_ANGULAR_QUERIES.md)
+
 ## Future proposals
 
 Procedural audio extensions and explicit backend replacement remain

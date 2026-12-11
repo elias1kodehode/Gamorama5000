@@ -15,11 +15,85 @@ const REFINE_TIME: f64 = 1e-10;
 const MAX_DRIFT: f64 = 2e-7;
 pub(super) const MAX_TIME_ERROR: f64 = 2e-7;
 const CONTACT_RELEASE: f64 = 2.0 * CONTACT_SKIN;
+const MAX_SENSOR_INTERVALS: usize = 64;
 
-pub(super) enum Prediction {
+pub(in crate::physics) enum Prediction {
     Clear,
     Hit(f64),
     Unresolved { from: f64, error: PhysicsError },
+}
+
+/// Constant pose rates over either seconds or a normalized query interval.
+#[derive(Clone, Copy)]
+pub(in crate::physics) struct Trajectory {
+    pub shape: Shape,
+    pub linear: Vec2,
+    pub angle: f64,
+    pub angular: f64,
+}
+
+impl From<Motion> for Trajectory {
+    fn from(motion: Motion) -> Self {
+        Self {
+            shape: motion.shape,
+            linear: motion.linear,
+            angle: motion.angle,
+            angular: motion.angular,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PairPath {
+    a: Trajectory,
+    b: Trajectory,
+    offset: Vec2,
+    relative: Vec2,
+    speed: f64,
+    roundoff: f64,
+}
+
+impl PairPath {
+    fn new(a: Trajectory, b: Trajectory, end: f64) -> Self {
+        let relative = b.linear - a.linear;
+        let radius = |m: Trajectory| match m.shape {
+            Shape::Box(rect) if m.angular != 0.0 => rect.half().length(),
+            _ => 0.0,
+        };
+        let angular_speed = radius(a) * a.angular.abs() + radius(b) * b.angular.abs();
+        let speed = ((relative.length() + angular_speed) * (1.0 + 8.0 * f64::EPSILON)).next_up();
+        // Include world-coordinate and phase arithmetic in the error bound.
+        let scale = 1.0
+            + a.shape.center().max_abs()
+            + b.shape.center().max_abs()
+            + (a.linear.length() + b.linear.length() + angular_speed) * end;
+        Self {
+            a,
+            b,
+            offset: b.shape.center() - a.shape.center(),
+            relative,
+            speed,
+            roundoff: 32.0 * f64::EPSILON * scale,
+        }
+    }
+
+    fn sample(self, time: f64) -> ([Shape; 2], Vec2) {
+        (
+            [sample(self.a, time), sample(self.b, time)],
+            self.offset + self.relative * time,
+        )
+    }
+}
+
+/// First observed interior intersection for a separated angular pair.
+pub(in crate::physics) fn first_witness(
+    a: Trajectory,
+    b: Trajectory,
+    end: f64,
+    samples: &mut usize,
+    limit: usize,
+) -> Result<Prediction, PhysicsError> {
+    Search::new(PairPath::new(a, b, end), samples, limit).crossing(0.0, end, Crossing::Entry)
 }
 
 fn inconclusive(from: f64) -> Prediction {
@@ -38,24 +112,11 @@ pub(super) fn predict(
     was_solved: bool,
     stats: &mut CcdStats,
 ) -> Result<Prediction, PhysicsError> {
-    let relative = b.linear - a.linear;
-    let radius = |m: Motion| match m.shape {
-        Shape::Box(rect) if m.angular != 0.0 => rect.half().length(),
-        _ => 0.0,
-    };
-    let angular_speed = radius(a) * a.angular.abs() + radius(b) * b.angular.abs();
-    let speed = ((relative.length() + angular_speed) * (1.0 + 8.0 * f64::EPSILON)).next_up();
-    if speed * left <= minimum {
+    let path = PairPath::new(a.into(), b.into(), end);
+    if path.speed * left <= minimum {
         return Ok(Prediction::Clear);
     }
-    // Cover coordinates used by the eventual manifold and angular phase
-    // arithmetic as well as the relative-frame separation calculation.
-    let scale = 1.0
-        + a.shape.center().max_abs()
-        + b.shape.center().max_abs()
-        + (a.linear.length() + b.linear.length() + angular_speed) * end;
-    let roundoff = 32.0 * f64::EPSILON * scale;
-    if !speed.is_finite() || !roundoff.is_finite() {
+    if !path.speed.is_finite() || !path.roundoff.is_finite() {
         return Err(PhysicsError::SimulationNumerical("CCD angular motion"));
     }
     stats.toi_tests += 1;
@@ -64,18 +125,7 @@ pub(super) fn predict(
         || (was_solved
             && shapes_overlap(a.shape.padded(CONTACT_SKIN), b.shape.padded(CONTACT_SKIN)));
     stats.initial_overlaps += usize::from(initial);
-    let pair_start = stats.angular_samples;
-    let mut search = Search {
-        a,
-        b,
-        offset: b.shape.center() - a.shape.center(),
-        relative,
-        speed,
-        roundoff,
-        samples: &mut stats.angular_samples,
-        pair_start,
-        uncertain: None,
-    };
+    let mut search = Search::new(path, &mut stats.angular_samples, TICK_SAMPLES);
     let start = if initial {
         match search.crossing(0.0, end, Crossing::Release)? {
             Prediction::Hit(time) => time,
@@ -94,18 +144,24 @@ enum Crossing {
 }
 
 struct Search<'stats> {
-    a: Motion,
-    b: Motion,
-    offset: Vec2,
-    relative: Vec2,
-    speed: f64,
-    roundoff: f64,
+    path: PairPath,
     samples: &'stats mut usize,
     pair_start: usize,
+    limit: usize,
     uncertain: Option<f64>,
 }
 
-impl Search<'_> {
+impl<'stats> Search<'stats> {
+    fn new(path: PairPath, samples: &'stats mut usize, limit: usize) -> Self {
+        let pair_start = *samples;
+        Self {
+            path,
+            samples,
+            pair_start,
+            limit,
+            uncertain: None,
+        }
+    }
     fn crossing(
         &mut self,
         start: f64,
@@ -137,21 +193,28 @@ impl Search<'_> {
                 error: PhysicsError::SimulationLimit("CCD angular samples per pair"),
             });
         }
-        if *self.samples == TICK_SAMPLES {
+        if *self.samples == self.limit {
             return Err(PhysicsError::SimulationLimit(
                 "CCD angular samples per tick",
             ));
         }
         *self.samples += 1;
         let middle = start.midpoint(end);
-        let offset = self.offset + self.relative * middle;
-        let shapes = [sample(self.a, middle), sample(self.b, middle)];
+        let (shapes, offset) = self.path.sample(middle);
+        let PairPath {
+            a,
+            b,
+            relative,
+            speed,
+            roundoff,
+            ..
+        } = self.path;
         let (clearance, axis) = separation(shapes[0], shapes[1], offset, kind);
         // A fixed support plane cannot move faster than relative center speed
         // plus the sum of the two rotating support radii times angular speed.
         let half_width = (middle - start).max(end - middle);
-        let range = (self.speed * half_width + self.roundoff).next_up();
-        let omega = [self.a.angular, self.b.angular];
+        let range = (speed * half_width + roundoff).next_up();
+        let omega = [a.angular, b.angular];
         match kind {
             Crossing::Entry if clearance > range => return Ok(Prediction::Clear),
             Crossing::Release => {
@@ -162,37 +225,35 @@ impl Search<'_> {
                     // The entire preceding half is already separated.
                     return Ok(Prediction::Hit(middle));
                 }
-                if clearance > CONTACT_RELEASE + self.roundoff
+                if clearance > CONTACT_RELEASE + roundoff
                     && axis.is_some_and(|axis| {
-                        projected_lower(shapes, offset, self.relative, omega, axis, half_width)
-                            > self.roundoff
+                        projected_lower(shapes, offset, relative, omega, axis, half_width)
+                            > roundoff
                     })
                 {
                     return Ok(Prediction::Hit(middle));
                 }
-                if release_upper(shapes, offset, self.relative, omega, half_width) + self.roundoff
+                if release_upper(shapes, offset, relative, omega, half_width) + roundoff
                     < 2.0 * CONTACT_RELEASE
-                    || face_bounds(shapes, offset, self.relative, omega, half_width).1
-                        + self.roundoff
+                    || face_bounds(shapes, offset, relative, omega, half_width).1 + roundoff
                         < 2.0 * CONTACT_RELEASE
                 {
                     return Ok(Prediction::Clear);
                 }
             }
             Crossing::Entry => {
-                if clearance > self.roundoff
+                if clearance > roundoff
                     && (axis.is_some_and(|axis| {
-                        projected_lower(shapes, offset, self.relative, omega, axis, half_width)
-                            > self.roundoff
-                    }) || face_bounds(shapes, offset, self.relative, omega, half_width).0
-                        > self.roundoff)
+                        projected_lower(shapes, offset, relative, omega, axis, half_width)
+                            > roundoff
+                    }) || face_bounds(shapes, offset, relative, omega, half_width).0 > roundoff)
                 {
                     return Ok(Prediction::Clear);
                 }
             }
         }
         let terminal = (end - start <= REFINE_TIME
-            && self.speed * (end - start) <= REFINE_DISTANCE.max(self.roundoff))
+            && speed * (end - start) <= REFINE_DISTANCE.max(roundoff))
             || depth == MAX_DEPTH
             || middle == start
             || middle == end;
@@ -202,7 +263,7 @@ impl Search<'_> {
                 return Ok(inconclusive(first));
             }
             return Ok(
-                if matches!(kind, Crossing::Entry) && clearance < -self.roundoff {
+                if matches!(kind, Crossing::Entry) && clearance < -roundoff {
                     Prediction::Hit(middle)
                 } else {
                     Prediction::Clear
@@ -216,11 +277,11 @@ impl Search<'_> {
     }
 
     fn too_late(&self, first: f64, time: f64) -> bool {
-        time - first > MAX_TIME_ERROR || self.speed * (time - first) > MAX_DRIFT
+        time - first > MAX_TIME_ERROR || self.path.speed * (time - first) > MAX_DRIFT
     }
 }
 
-fn sample(motion: Motion, time: f64) -> Shape {
+fn sample(motion: Trajectory, time: f64) -> Shape {
     match motion.shape {
         Shape::Box(rect) if motion.angular != 0.0 => {
             Shape::Box(rect.with_angle(wrap_angle(motion.angle + motion.angular * time)))
@@ -229,9 +290,12 @@ fn sample(motion: Motion, time: f64) -> Shape {
     }
 }
 
+pub(in crate::physics) fn shape_at(motion: Trajectory, time: f64) -> Shape {
+    sample(motion, time).translated(motion.linear * time)
+}
+
 pub(super) fn overlaps_at(a: Motion, b: Motion, time: f64) -> bool {
-    let actual = |motion: Motion| sample(motion, time).translated(motion.linear * time);
-    shapes_overlap(actual(a), actual(b))
+    shapes_overlap(shape_at(a.into(), time), shape_at(b.into(), time))
 }
 
 fn separation(a: Shape, b: Shape, offset: Vec2, kind: Crossing) -> (f64, Option<Vec2>) {
@@ -380,6 +444,24 @@ fn release_upper(
 // velocities. Keeping their first derivatives together avoids charging
 // tangential sliding as if it were normal separation.
 fn face_bounds(
+    shapes: [Shape; 2],
+    offset: Vec2,
+    velocity: Vec2,
+    omega: [f64; 2],
+    half: f64,
+) -> (f64, f64) {
+    let (lower, upper) = signed_face_bounds(shapes, offset, velocity, omega, half);
+    // Rectangle separation is a polygon support gap. Adjacent face
+    // normals are at most 90 degrees apart, so Euclidean distance outside
+    // the Minkowski sum is no more than sqrt(2) times its maximum gap.
+    if matches!(shapes, [Shape::Box(_), Shape::Box(_)]) {
+        (lower, upper.max(0.0) * std::f64::consts::SQRT_2)
+    } else {
+        (lower, upper)
+    }
+}
+
+fn signed_face_bounds(
     [a, b]: [Shape; 2],
     offset: Vec2,
     velocity: Vec2,
@@ -409,7 +491,7 @@ fn face_bounds(
         (Shape::Box(a), Shape::Circle(b)) => disk_gap(a, offset, velocity, omega_a, b.radius()),
         (Shape::Circle(a), Shape::Box(b)) => disk_gap(b, -offset, -velocity, omega_b, a.radius()),
         (Shape::Box(a), Shape::Box(b)) => {
-            let mut upper: f64 = 0.0;
+            let mut upper = f64::NEG_INFINITY;
             let mut lower = f64::NEG_INFINITY;
             for (rect, other, center, speed, spin, other_spin) in [
                 (a, b, offset, velocity, omega_a, omega_b),
@@ -439,11 +521,175 @@ fn face_bounds(
                     }
                 }
             }
-            // The Minkowski rectangle sum has adjacent face normals at most
-            // 90 degrees apart. The largest positive face gap therefore
-            // bounds Euclidean distance from below by distance / sqrt(2).
-            (lower, upper * std::f64::consts::SQRT_2)
+            (lower, upper)
         }
         (Shape::Circle(_), Shape::Circle(_)) => unreachable!("circle spin uses linear casts"),
+    }
+}
+
+/// A fully classified sensor segment, with bounded crossing brackets.
+pub(in crate::physics) struct AngularIntervals {
+    intervals: [[f64; 2]; MAX_SENSOR_INTERVALS],
+    len: usize,
+    pub start_inside: bool,
+    pub end_inside: bool,
+}
+
+impl AngularIntervals {
+    pub fn intervals(&self) -> &[[f64; 2]] {
+        &self.intervals[..self.len]
+    }
+}
+
+/// Enumerate every resolved positive-duration episode on the accepted path.
+/// None means unresolved coverage and carries no provisional transitions.
+pub(in crate::physics) fn sensor_intervals(
+    a: Trajectory,
+    b: Trajectory,
+    end: f64,
+    samples: &mut usize,
+    limit: usize,
+) -> Option<AngularIntervals> {
+    let path = PairPath::new(a, b, end);
+    let pair_start = *samples;
+    let mut search = SensorSearch {
+        path,
+        end,
+        samples,
+        pair_start,
+        limit,
+        pending: None,
+        current: None,
+        opened: None,
+        result: AngularIntervals {
+            intervals: [[0.0; 2]; MAX_SENSOR_INTERVALS],
+            len: 0,
+            start_inside: false,
+            end_inside: false,
+        },
+    };
+    let initial = search.point(0.0)?;
+    let final_state = search.point(end)?;
+    search.result.start_inside = initial == Some(true);
+    search.result.end_inside = final_state == Some(true);
+    if let Some(initial) = initial {
+        search.set(initial, 0.0)?;
+    }
+    search.refine(0.0, end, 0)?;
+    if let Some(final_state) = final_state {
+        search.proven(final_state, end)?;
+    }
+    search.current?;
+    if search.current == Some(true) {
+        search.set(false, end)?;
+    }
+    Some(search.result)
+}
+
+struct SensorSearch<'a> {
+    path: PairPath,
+    end: f64,
+    samples: &'a mut usize,
+    pair_start: usize,
+    limit: usize,
+    pending: Option<f64>,
+    current: Option<bool>,
+    opened: Option<f64>,
+    result: AngularIntervals,
+}
+
+impl SensorSearch<'_> {
+    fn sample(&mut self, time: f64) -> Option<([Shape; 2], Vec2, f64, Option<Vec2>)> {
+        if *self.samples >= self.limit || *self.samples - self.pair_start == PAIR_SAMPLES {
+            return None;
+        }
+        *self.samples += 1;
+        let (shapes, offset) = self.path.sample(time);
+        let (gap, axis) = separation(shapes[0], shapes[1], offset, Crossing::Entry);
+        Some((shapes, offset, gap, axis))
+    }
+
+    fn point(&mut self, time: f64) -> Option<Option<bool>> {
+        let (_, _, gap, _) = self.sample(time)?;
+        Some((gap.abs() > self.path.roundoff).then_some(gap < 0.0))
+    }
+
+    fn refine(&mut self, start: f64, end: f64, depth: u8) -> Option<()> {
+        if let Some(first) = self.pending
+            && (start - first > MAX_TIME_ERROR || self.path.speed * (start - first) > MAX_DRIFT)
+        {
+            return None;
+        }
+        let mid = start.midpoint(end);
+        let half = (mid - start).max(end - mid);
+        let (shapes, offset, gap, axis) = self.sample(mid)?;
+        let PairPath {
+            a,
+            b,
+            relative,
+            speed,
+            roundoff,
+            ..
+        } = self.path;
+        let change = (speed * half + roundoff).next_up();
+        if gap.abs() > change {
+            return self.proven(gap < 0.0, start);
+        }
+        let omega = [a.angular, b.angular];
+        if axis
+            .is_some_and(|n| projected_lower(shapes, offset, relative, omega, n, half) > roundoff)
+        {
+            return self.proven(false, start);
+        }
+        let (lower, upper) = signed_face_bounds(shapes, offset, relative, omega, half);
+        if lower > roundoff {
+            return self.proven(false, start);
+        }
+        if upper < -roundoff {
+            return self.proven(true, start);
+        }
+        if (end - start <= REFINE_TIME && speed * (end - start) <= REFINE_DISTANCE.max(roundoff))
+            || depth == MAX_DEPTH
+            || mid == start
+            || mid == end
+        {
+            let first = *self.pending.get_or_insert(start);
+            return (end - first <= MAX_TIME_ERROR && speed * (end - first) <= MAX_DRIFT)
+                .then_some(());
+        }
+        self.refine(start, mid, depth + 1)?;
+        self.refine(mid, end, depth + 1)
+    }
+
+    fn proven(&mut self, inside: bool, start: f64) -> Option<()> {
+        let time = if let Some(first) = self.pending.take() {
+            match self.current {
+                // A short uncertain bracket between opposite certified
+                // states contains a crossing. Equal states might hide an
+                // entire visit or an isolated tangent.
+                Some(prior) if prior == inside => return None,
+                Some(_) => first.midpoint(start),
+                None => 0.0,
+            }
+        } else {
+            start
+        };
+        self.set(inside, time)
+    }
+
+    fn set(&mut self, inside: bool, time: f64) -> Option<()> {
+        if self.current == Some(inside) {
+            return Some(());
+        }
+        self.current = Some(inside);
+        if inside {
+            self.opened = Some(time);
+        } else if let Some(entry) = self.opened.take()
+            && entry < time
+        {
+            *self.result.intervals.get_mut(self.result.len)? = [entry / self.end, time / self.end];
+            self.result.len += 1;
+        }
+        Some(())
     }
 }

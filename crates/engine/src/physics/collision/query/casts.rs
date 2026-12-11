@@ -18,6 +18,10 @@ pub(in crate::physics) fn shapes_overlap(a: Shape, b: Shape) -> bool {
     overlap(a, b, false)
 }
 
+pub(in crate::physics) fn shapes_penetrate(a: Shape, b: Shape) -> bool {
+    overlap(a, b, true)
+}
+
 fn overlap(a: Shape, b: Shape, strict: bool) -> bool {
     let within = |value, limit| {
         if strict {

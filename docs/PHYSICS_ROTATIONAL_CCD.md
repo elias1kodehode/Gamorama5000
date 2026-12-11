@@ -39,7 +39,7 @@ files and serialized descriptors require no migration.
 | Rounded shape or thin box grazing at numerical resolution | May reject as inconclusive |
 | Initial touching, penetration, and shallow release | Existing contact episode with a bounded clearance band |
 | Sensors | Discrete by default. Opt-in continuous translation is documented in the sensor guide |
-| Public rotational cast or clearance query | Unsupported |
+| Public rotational sweep against current target poses | [Closest read-only angular query](PHYSICS_TRANSACTIONS_ANGULAR_QUERIES.md) |
 
 `CcdConfig2d::minimum_travel` still defaults to zero. For angular pairs it
 compares against an upper bound on relative boundary travel over the
@@ -134,9 +134,9 @@ python sandbox/tools/capture_physics_ccd.py --rotational --out evidence/physics-
 - Run the translational sandbox with `--physics-ccd` to revisit the peg
   and rebound fixtures.
 
-The [continuous sensor interface](PHYSICS_SENSORS_SNAPSHOTS.md)
-implements the segment-local design for fixed orientations. Enumerating
-complete angular sensor intervals remains future work. Public geometry
-queries retain their fixed-orientation semantics.
+The [angular motion interface](PHYSICS_TRANSACTIONS_ANGULAR_QUERIES.md)
+shares these conservative bounds for public closest sweeps and continuous
+sensor intervals. Existing geometry casts retain their fixed-orientation
+semantics.
 
 [Verification and reproduction](PHYSICS_ROTATIONAL_CCD_VERIFICATION.md)

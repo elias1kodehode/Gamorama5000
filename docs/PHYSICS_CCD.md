@@ -61,8 +61,10 @@ now counts candidates routed to that search.
 
 Ordinary sensor enter and exit observations use discrete sampling.
 Opted-in [continuous sensors](PHYSICS_SENSORS_SNAPSHOTS.md) observe
-fixed-orientation trajectories along the accepted CCD segments in a
-separate stream. Both interfaces use the same reciprocal filter rules.
+accepted CCD segments in a separate stream. Fixed orientations use
+analytical intervals. Rotating rectangles use a bounded
+[angular interval search](PHYSICS_TRANSACTIONS_ANGULAR_QUERIES.md).
+Both interfaces use the same reciprocal filter rules.
 Initial overlap and touching are handled by the initial solver or by
 an impact's touching contact network. Pure grazing with no approaching
 physical contact applies no continuous impulse.

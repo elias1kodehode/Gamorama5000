@@ -29,6 +29,8 @@ mod physics_scene_demo;
 #[cfg(feature = "text")]
 mod physics_sensors_snapshots_demo;
 #[cfg(feature = "text")]
+mod physics_transactions_angular_demo;
+#[cfg(feature = "text")]
 mod presentation_lab;
 mod scene_demo;
 mod sprites;
@@ -71,6 +73,7 @@ fn main() -> ExitCode {
             | "--physics-ccd"
             | "--physics-rotational-ccd"
             | "--physics-sensors-snapshots"
+            | "--physics-transactions-angular"
             | "--assets"
             | "--audio"
             | "--audio-spatial"
@@ -95,6 +98,9 @@ fn main() -> ExitCode {
             println!("--physics-rotational-ccd opens nine angular CCD comparisons (text feature).");
             println!(
                 "--physics-sensors-snapshots opens the sensor and world-branch labs (text feature)."
+            );
+            println!(
+                "--physics-transactions-angular opens the edit, sweep and angular sensor labs (text feature)."
             );
             println!(
                 "--presentation-lab [--redraw-hz 30|60|120|240] opens the integrated laboratory (text feature)."
@@ -166,6 +172,15 @@ fn main() -> ExitCode {
         #[cfg(not(feature = "text"))]
         Some("--physics-sensors-snapshots") => {
             eprintln!("The sensor and snapshot labs require the text feature.");
+            return ExitCode::FAILURE;
+        }
+        #[cfg(feature = "text")]
+        Some("--physics-transactions-angular") => {
+            return exit_with(physics_transactions_angular_demo::run(config));
+        }
+        #[cfg(not(feature = "text"))]
+        Some("--physics-transactions-angular") => {
+            eprintln!("The transaction and angular labs require the text feature.");
             return ExitCode::FAILURE;
         }
         #[cfg(feature = "text")]
