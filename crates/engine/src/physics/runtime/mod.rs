@@ -176,6 +176,8 @@ pub struct UpdateReport {
     pub detailed_contact_batches: u8,
     /// Newly delivered CCD batches, including successful ticks with no impact.
     pub ccd_impact_batches: u8,
+    /// Newly delivered continuous sensor batches, including empty tracked ticks.
+    pub sensor_observation_batches: u8,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -338,6 +340,20 @@ impl PhysicsRuntime2d {
 
     pub fn ccd_impact_batches(&self) -> impl Iterator<Item = super::ccd::CcdImpactBatch2d<'_>> {
         self.physics.ccd_impact_batches()
+    }
+
+    pub fn set_sensor_continuous(
+        &mut self,
+        collider: ColliderId,
+        enabled: bool,
+    ) -> Result<(), PhysicsError> {
+        self.physics.set_sensor_continuous(collider, enabled)
+    }
+
+    pub fn sensor_observation_batches(
+        &self,
+    ) -> impl Iterator<Item = super::SensorObservationBatch2d<'_>> {
+        self.physics.sensor_observation_batches()
     }
 
     pub fn set_solver_iterations(
@@ -749,6 +765,11 @@ impl PhysicsRuntime2d {
                     0
                 },
                 ccd_impact_batches: if self.physics.simulation.ccd.is_some() {
+                    schedule.completed
+                } else {
+                    0
+                },
+                sensor_observation_batches: if self.physics.simulation.sensors.is_some() {
                     schedule.completed
                 } else {
                     0

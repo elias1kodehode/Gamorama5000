@@ -14,7 +14,7 @@ use crate::physics::{
 };
 
 #[derive(Clone, Copy)]
-pub(super) struct Motion {
+pub(in crate::physics::simulation) struct Motion {
     pub id: ColliderId,
     pub row: usize,
     pub kind: BodyKind,
@@ -24,11 +24,17 @@ pub(super) struct Motion {
     pub angle: f64,
     pub angular: f64,
     filter: CollisionFilter2d,
-    sensor: bool,
+    pub sensor: bool,
     enabled: bool,
 }
 
 impl Motion {
+    pub(in crate::physics::simulation) fn can_observe(self, other: Self) -> bool {
+        self.id != other.id
+            && (self.sensor || other.sensor)
+            && (self.kind != BodyKind::Static || other.kind != BodyKind::Static)
+            && self.filter.allows_pair(other.filter)
+    }
     pub(super) fn can_hit(self, other: Self) -> bool {
         self.id != other.id
             && !self.sensor
@@ -46,7 +52,7 @@ impl Motion {
     }
 }
 
-pub(super) fn pair(a: ColliderId, b: ColliderId) -> ColliderPair {
+pub(in crate::physics::simulation) fn pair(a: ColliderId, b: ColliderId) -> ColliderPair {
     ColliderPair {
         a: a.min(b),
         b: a.max(b),
@@ -54,7 +60,7 @@ pub(super) fn pair(a: ColliderId, b: ColliderId) -> ColliderPair {
 }
 
 #[derive(Default)]
-pub(super) struct Sweeps {
+pub(in crate::physics::simulation) struct Sweeps {
     pub tree: SweptTree,
     movers: Vec<Mover>,
     motions: Vec<Motion>,
@@ -328,7 +334,7 @@ fn lookup(world: &PhysicsWorld2d, motions: &[Motion], id: LocalId) -> Result<Mot
     })
 }
 
-pub(super) fn search(
+pub(in crate::physics::simulation) fn search(
     world: &PhysicsWorld2d,
     swept: &SweptTree,
     bounds: Aabb,

@@ -1,7 +1,9 @@
 //! Optional contact transitions sampled from successful solver-input observations.
 
+use super::snapshot::{copy_slice, retoken_bodies, retoken_pair};
 use std::cmp::Ordering;
 use std::mem::size_of;
+use std::num::NonZeroU64;
 
 pub use super::simulation::detail::{
     ContactEnd2d, ContactEndReason2d, ContactPhase2d, ContactPointMotion2d, DetailedContact2d,
@@ -73,6 +75,7 @@ impl Observation {
     }
 }
 
+#[derive(Clone)]
 struct Span {
     tick: u64,
     start: usize,
@@ -91,6 +94,24 @@ pub(super) struct ContactHistory {
 }
 
 impl ContactHistory {
+    pub(super) fn copy_persistent(&self, token: NonZeroU64) -> Result<Self, PhysicsError> {
+        let mut result = Self {
+            active: copy_slice(&self.active)?,
+            events: copy_slice(&self.events)?,
+            batches: copy_slice(&self.batches)?,
+            ..Self::default()
+        };
+        for record in &mut result.active {
+            retoken_pair(&mut record.pair, token);
+            retoken_bodies(&mut record.bodies, token);
+        }
+        for record in &mut result.events {
+            retoken_pair(&mut record.pair, token);
+            retoken_bodies(&mut record.bodies, token);
+        }
+        Ok(result)
+    }
+
     pub(super) fn prepare(
         &mut self,
         contacts: &[ContactManifold2d],

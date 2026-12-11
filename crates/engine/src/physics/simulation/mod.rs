@@ -12,9 +12,11 @@ pub mod ccd;
 mod constraints;
 pub(super) mod detail;
 mod position;
+pub(super) mod sensors;
 use cache::Cache;
 use ccd::{Ccd, CcdConfig2d, CcdStats, CcdTimings};
 use constraints::{Budget, Constraints};
+use sensors::{ContinuousSensorStats2d, Segment, Sensors};
 
 const MAX_BODIES: usize = 100_000;
 
@@ -129,6 +131,7 @@ pub struct StepReport {
     pub storage: StepStorage,
     pub scratch_grew: bool,
     pub ccd: CcdStats,
+    pub sensors: ContinuousSensorStats2d,
 }
 
 /// Opt-in CPU timings. Ordinary stepping does not read a clock.
@@ -150,6 +153,7 @@ pub struct StepTimings {
     pub event_publication: Duration,
     pub total: Duration,
     pub ccd: CcdTimings,
+    pub sensors: Duration,
 }
 
 #[derive(Default)]
@@ -162,6 +166,7 @@ pub(super) struct Simulation {
     cache: Cache,
     pub(super) ccd_config: CcdConfig2d,
     pub(super) ccd: Option<Box<Ccd>>,
+    pub(super) sensors: Option<Box<Sensors>>,
 }
 
 impl PhysicsWorld2d {
@@ -255,6 +260,36 @@ impl PhysicsWorld2d {
 }
 
 impl Simulation {
+    pub(super) fn copy_persistent(
+        &self,
+        token: std::num::NonZeroU64,
+    ) -> Result<Self, PhysicsError> {
+        Ok(Self {
+            config: self.config,
+            restitution_combine: self.restitution_combine,
+            tick: self.tick,
+            cache: self.cache.copy_persistent()?,
+            ccd_config: self.ccd_config,
+            ccd: self
+                .ccd
+                .as_ref()
+                .map(|c| c.copy_persistent(token).map(Box::new))
+                .transpose()?,
+            sensors: self
+                .sensors
+                .as_ref()
+                .map(|s| s.copy_persistent(token).map(Box::new))
+                .transpose()?,
+            ..Self::default()
+        })
+    }
+
+    pub(super) fn persistent_bytes(&self) -> usize {
+        self.cache.bytes().0
+            + self.ccd.as_ref().map_or(0, |c| c.persistent_bytes())
+            + self.sensors.as_ref().map_or(0, |s| s.persistent_bytes())
+    }
+
     pub(super) fn new(config: StepConfig2d) -> Result<Self, PhysicsError> {
         config.validate()?;
         Ok(Self {
@@ -293,6 +328,9 @@ impl Simulation {
         if let Some(ccd) = &mut self.ccd {
             ccd.begin();
         }
+        if let Some(sensors) = &mut self.sensors {
+            sensors.begin(append_events, profile)?;
+        }
         timings.preflight = elapsed(t);
         let mut report = StepReport {
             tick,
@@ -329,6 +367,9 @@ impl Simulation {
                 if let Some(ccd) = &mut self.ccd {
                     ccd.prepare_publication(append_events)?;
                 }
+                if let Some(sensors) = &mut self.sensors {
+                    sensors.prepare_publication(append_events)?;
+                }
                 Ok(())
             });
         if let Err(error) = result {
@@ -343,7 +384,11 @@ impl Simulation {
             if let Some(details) = &mut world.contact_details {
                 details.discard_staging();
             }
-            self.cache.clear();
+            if self.sensors.as_ref().is_some_and(|s| s.failed) {
+                self.cache.discard_next();
+            } else {
+                self.cache.clear();
+            }
             self.constraints.groups.clear();
             self.constraints.rows.clear();
             return Err(error);
@@ -351,6 +396,9 @@ impl Simulation {
         let t = profile.then(Instant::now);
         world.detection.discard_output();
         world.detection.invalidate_spatial();
+        if self.config.warm_start {
+            self.cache.commit_next();
+        }
         report.storage.rollback_live = self.backup.len() * size_of::<(Pose2d, Velocity2d)>();
         report.storage.rollback_reserved =
             self.backup.capacity() * size_of::<(Pose2d, Velocity2d)>();
@@ -376,6 +424,10 @@ impl Simulation {
         if let Some(ccd) = &mut self.ccd {
             ccd.commit(tick, append_events);
             report.ccd.reserved_bytes = ccd.reserved_bytes();
+        }
+        if let Some(sensors) = &mut self.sensors {
+            report.sensors = sensors.commit(tick, append_events);
+            timings.sensors = sensors.timing;
         }
         Ok((report, timings))
     }
@@ -445,8 +497,20 @@ impl Simulation {
                 self.restitution_combine,
                 self.ccd_config,
                 profile,
+                self.sensors.as_deref_mut().filter(|s| s.needs_pass()),
             )?;
         } else {
+            if let Some(sensors) = &mut self.sensors {
+                sensors.observe_current(
+                    world,
+                    Segment {
+                        start: 0.0,
+                        duration: dt,
+                        tick_length: dt,
+                        final_cut: true,
+                    },
+                )?;
+            }
             for body in world.bodies.values_mut() {
                 integrate_pose(body, dt)?;
             }
@@ -458,6 +522,19 @@ impl Simulation {
             position::sweep(&self.constraints, &mut world.bodies, report)?;
         }
         timings.position = elapsed(t);
+        if let Some(sensors) = &mut self.sensors
+            && (report.correction_points != 0 || sensors.stats.unsupported_rotating_pairs != 0)
+        {
+            sensors.observe_current(
+                world,
+                Segment {
+                    start: dt,
+                    duration: 0.0,
+                    tick_length: dt,
+                    final_cut: true,
+                },
+            )?;
+        }
         if self.config.warm_start {
             let t = profile.then(Instant::now);
             self.cache

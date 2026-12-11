@@ -17,6 +17,7 @@ struct Key {
     features: [ContactFeature; 2],
 }
 
+#[derive(Clone)]
 struct Entry {
     key: Key,
     stamps: [Stamp; 2],
@@ -33,6 +34,13 @@ pub(super) struct Cache {
 }
 
 impl Cache {
+    pub(super) fn copy_persistent(&self) -> Result<Self, PhysicsError> {
+        Ok(Self {
+            previous: crate::physics::snapshot::copy_slice(&self.previous)?,
+            next: Vec::new(),
+        })
+    }
+
     pub fn reserve_next(&mut self, rows: usize) -> Result<(), PhysicsError> {
         self.next.clear();
         reserve(&mut self.next, rows, MAX_ROWS, "contact cache entries")
@@ -182,18 +190,25 @@ impl Cache {
             }
         }
         report.cache_invalidated = self.previous.len() - retained;
-        std::mem::swap(&mut self.previous, &mut self.next);
-        self.next.clear();
         Ok(())
     }
 
     pub(super) fn remove_affected(&mut self, affected: &[LocalId]) {
-        self.previous.retain(|entry| {
+        self.next.retain(|entry| {
             entry
                 .stamps
                 .iter()
                 .all(|stamp| affected.binary_search(&stamp.owner).is_err())
         });
+    }
+
+    pub(super) fn commit_next(&mut self) {
+        std::mem::swap(&mut self.previous, &mut self.next);
+        self.next.clear();
+    }
+
+    pub(super) fn discard_next(&mut self) {
+        self.next.clear();
     }
 }
 

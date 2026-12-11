@@ -15,19 +15,131 @@ fn box_axes(a: Box2, b: Box2) -> impl Iterator<Item = (Vec2, f64)> {
 }
 
 pub(in crate::physics) fn shapes_overlap(a: Shape, b: Shape) -> bool {
+    overlap(a, b, false)
+}
+
+fn overlap(a: Shape, b: Shape, strict: bool) -> bool {
+    let within = |value, limit| {
+        if strict {
+            value < limit
+        } else {
+            value <= limit
+        }
+    };
     match (a, b) {
         (Shape::Circle(a), Shape::Circle(b)) => {
-            (b.center() - a.center()).length() <= a.radius() + b.radius()
+            within((b.center() - a.center()).length(), a.radius() + b.radius())
         }
         (Shape::Circle(circle), Shape::Box(rect)) | (Shape::Box(rect), Shape::Circle(circle)) => {
             let center = rect.local_point(circle.center());
-            (center - rect.clamp_local(center)).length() <= circle.radius()
+            within(
+                (center - rect.clamp_local(center)).length(),
+                circle.radius(),
+            )
         }
         (Shape::Box(a), Shape::Box(b)) => {
             let offset = a.center() - b.center();
-            box_axes(a, b).all(|(axis, radius)| offset.dot(axis).abs() <= radius)
+            box_axes(a, b).all(|(axis, radius)| within(offset.dot(axis).abs(), radius))
         }
     }
+}
+
+pub(in crate::physics) struct TranslationOverlap {
+    pub interval: Option<[f64; 2]>,
+    pub start_inside: bool,
+    pub end_inside: bool,
+}
+
+/// For fixed orientations a convex pair intersects on at most one interval.
+/// Reversing the cast locates its other boundary. Test the open interval so
+/// isolated tangencies and sliding along an edge do not start a lifecycle.
+pub(in crate::physics) fn translation_overlap(
+    a: Shape,
+    b: Shape,
+    translation: Vec2,
+) -> Result<TranslationOverlap, PhysicsError> {
+    let spatial_error = 16.0
+        * f64::EPSILON
+        * (1.0 + a.center().max_abs() + b.center().max_abs() + translation.max_abs());
+    let shift = -b.center();
+    let a = a.translated(shift);
+    let b = b.translated(shift);
+    let final_a = a.translated(translation);
+    let inside = |a: Shape| overlap(a.padded(-spatial_error), b.padded(-spatial_error), true);
+    let start_inside = inside(a);
+    let end_inside = inside(final_a);
+    let mut result = TranslationOverlap {
+        interval: None,
+        start_inside,
+        end_inside,
+    };
+    if translation == Vec2::ZERO {
+        result.interval = start_inside.then_some([0.0, 1.0]);
+        return Ok(result);
+    }
+    // A fixed supporting axis can keep the shapes on their boundaries over
+    // a time interval. Reject it before the directional physical casts, which
+    // intentionally omit grazing roots and can return asymmetric results.
+    let sliding_boundary = |offset: Vec2, axis: Vec2, reach: f64| {
+        translation.dot(axis).abs() <= spatial_error
+            && offset.dot(axis).abs() >= reach - spatial_error
+    };
+    let offset = a.center() - b.center();
+    let grazing = match (a, b) {
+        (Shape::Box(a), Shape::Box(b)) => {
+            box_axes(a, b).any(|(axis, r)| sliding_boundary(offset, axis, r))
+        }
+        (Shape::Box(rect), Shape::Circle(circle)) | (Shape::Circle(circle), Shape::Box(rect)) => {
+            (0..2).any(|i| {
+                sliding_boundary(
+                    offset,
+                    rect.axis(i),
+                    rect.half().component(i) + circle.radius(),
+                )
+            })
+        }
+        (Shape::Circle(_), Shape::Circle(_)) => false,
+    };
+    if grazing {
+        return Ok(result);
+    }
+    let forward = if shapes_overlap(a, b) {
+        Some(0.0)
+    } else {
+        translation_entry(a, b, translation).map(|(time, _)| time)
+    };
+    let Some(enter) = forward else {
+        if end_inside {
+            return Err(PhysicsError::SimulationNumerical("sensor entry unresolved"));
+        }
+        return Ok(result);
+    };
+    let reverse = if shapes_overlap(final_a, b) {
+        Some(0.0)
+    } else {
+        translation_entry(final_a, b, -translation).map(|(time, _)| time)
+    };
+    let Some(reverse_enter) = reverse else {
+        return Err(PhysicsError::SimulationNumerical("sensor exit unresolved"));
+    };
+    let exit = 1.0 - reverse_enter;
+    if enter >= exit {
+        if start_inside || end_inside {
+            return Err(PhysicsError::SimulationNumerical(
+                "sensor interval unresolved",
+            ));
+        }
+        return Ok(result);
+    }
+    let midpoint = a.translated(translation * enter.midpoint(exit));
+    if inside(midpoint) {
+        result.interval = Some([enter, exit]);
+    } else if start_inside || end_inside {
+        return Err(PhysicsError::SimulationNumerical(
+            "sensor interval unresolved",
+        ));
+    }
+    Ok(result)
 }
 
 #[derive(Clone, Copy)]

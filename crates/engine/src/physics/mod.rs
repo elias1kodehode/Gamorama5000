@@ -53,6 +53,7 @@ mod collision;
 pub mod events;
 mod geometry;
 mod simulation;
+mod snapshot;
 mod storage;
 mod types;
 #[cfg(feature = "profiling")]
@@ -66,7 +67,14 @@ pub use geometry::{Face as ContactFace, Feature as ContactFeature};
 #[cfg(feature = "profiling")]
 pub use simulation::StepTimings;
 pub use simulation::ccd;
+pub use simulation::sensors::{
+    ContinuousSensorConfig2d, ContinuousSensorStats2d, SensorObservation2d,
+    SensorObservationBatch2d, SensorOrigin2d, SensorTransition2d,
+};
 pub use simulation::{StepConfig2d, StepReport, StepStorage};
+pub use snapshot::{
+    PhysicsBranch2d, PhysicsHandleMap2d, PhysicsSnapshotInfo2d, PhysicsWorldSnapshot2d,
+};
 pub use types::*;
 
 use storage::{Dense, LocalId};
@@ -259,9 +267,8 @@ impl PhysicsWorld2d {
     /// Create an empty world with a validated fixed simulation interval.
     pub fn with_step_config(config: StepConfig2d) -> Result<Self, PhysicsError> {
         let simulation = simulation::Simulation::new(config)?;
-        static NEXT_WORLD: AtomicU64 = AtomicU64::new(0);
         Ok(Self {
-            token: issue_token(&NEXT_WORLD)?,
+            token: next_world_token()?,
             bodies: Dense::new(),
             colliders: Dense::new(),
             detection: collision::Detection::default(),
@@ -400,6 +407,9 @@ impl PhysicsWorld2d {
             let collider_row = self.colliders.index(local)?;
             debug_assert_eq!(self.colliders.get(collider_row).body, id.local);
             self.colliders.remove(collider_row);
+            if let Some(sensors) = &mut self.simulation.sensors {
+                sensors.remove(local);
+            }
             self.detection.invalidate_spatial();
         }
         if let Some(ccd) = &mut self.simulation.ccd {
@@ -418,6 +428,9 @@ impl PhysicsWorld2d {
         owner.collider = None;
         owner.inertia = owner.mass.map_or(0.0, |mass| mass.bare_inertia);
         self.colliders.remove(row);
+        if let Some(sensors) = &mut self.simulation.sensors {
+            sensors.remove(id.local);
+        }
         self.detection.invalidate_spatial();
         Ok(())
     }
@@ -582,6 +595,11 @@ impl PhysicsWorld2d {
             ..original
         };
         self.bodies.get_mut(owner_row).inertia = inertia;
+        if !desc.sensor
+            && let Some(sensors) = &mut self.simulation.sensors
+        {
+            sensors.remove(id.local);
+        }
         self.detection.invalidate_spatial();
         Ok(())
     }
@@ -603,6 +621,11 @@ impl PhysicsWorld2d {
         self.check_token(id.token)?;
         self.colliders.index(id.local)
     }
+}
+
+fn next_world_token() -> Result<NonZeroU64, PhysicsError> {
+    static NEXT_WORLD: AtomicU64 = AtomicU64::new(0);
+    issue_token(&NEXT_WORLD)
 }
 
 fn issue_token(counter: &AtomicU64) -> Result<NonZeroU64, PhysicsError> {

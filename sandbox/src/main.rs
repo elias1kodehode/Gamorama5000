@@ -27,6 +27,8 @@ mod physics_materials_demo;
 mod physics_queries_demo;
 mod physics_scene_demo;
 #[cfg(feature = "text")]
+mod physics_sensors_snapshots_demo;
+#[cfg(feature = "text")]
 mod presentation_lab;
 mod scene_demo;
 mod sprites;
@@ -68,6 +70,7 @@ fn main() -> ExitCode {
             | "--physics-queries"
             | "--physics-ccd"
             | "--physics-rotational-ccd"
+            | "--physics-sensors-snapshots"
             | "--assets"
             | "--audio"
             | "--audio-spatial"
@@ -90,6 +93,9 @@ fn main() -> ExitCode {
             );
             println!("--physics-ccd compares discrete and continuous simulation (text feature).");
             println!("--physics-rotational-ccd opens nine angular CCD comparisons (text feature).");
+            println!(
+                "--physics-sensors-snapshots opens the sensor and world-branch labs (text feature)."
+            );
             println!(
                 "--presentation-lab [--redraw-hz 30|60|120|240] opens the integrated laboratory (text feature)."
             );
@@ -151,6 +157,15 @@ fn main() -> ExitCode {
         #[cfg(not(feature = "text"))]
         Some("--physics-ccd" | "--physics-rotational-ccd") => {
             eprintln!("The CCD demonstration requires the text feature.");
+            return ExitCode::FAILURE;
+        }
+        #[cfg(feature = "text")]
+        Some("--physics-sensors-snapshots") => {
+            return exit_with(physics_sensors_snapshots_demo::run(config));
+        }
+        #[cfg(not(feature = "text"))]
+        Some("--physics-sensors-snapshots") => {
+            eprintln!("The sensor and snapshot labs require the text feature.");
             return ExitCode::FAILURE;
         }
         #[cfg(feature = "text")]

@@ -13,6 +13,7 @@ mod casts;
 use casts::Cast;
 pub(in crate::physics) use casts::shapes_overlap;
 pub(in crate::physics) use casts::translation_entry;
+pub(in crate::physics) use casts::translation_overlap;
 
 pub const MAX_QUERY_COORDINATE: f64 = 1_000_000.0;
 pub const MAX_QUERY_RESULTS: usize = 65_536;

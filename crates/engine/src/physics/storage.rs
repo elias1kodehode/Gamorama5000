@@ -29,9 +29,22 @@ struct Slot {
     state: SlotState,
 }
 
+#[derive(Clone)]
 struct Entry<T> {
     id: LocalId,
     value: T,
+}
+
+impl<T: Clone> Dense<T> {
+    pub(super) fn copy_live(&self) -> Result<Self, PhysicsError> {
+        use super::snapshot::copy_slice;
+        Ok(Self {
+            entries: copy_slice(&self.entries)?,
+            slots: copy_slice(&self.slots)?,
+            free: self.free,
+            vacancies: self.vacancies,
+        })
+    }
 }
 
 pub(super) struct Dense<T> {

@@ -627,8 +627,30 @@ The shared contact solver consumes the actual impact pose and point velocities,
 then the remaining segment uses the updated trajectories. The interval search
 can report bounded failure, which rejects the tick transactionally. Combining
 small-angle AABBs with a disk envelope keeps the existing static-index reuse
-and covers complete revolutions. Continuous sensors and public angular casts
-remain proposals. [Design and public contract](PHYSICS_ROTATIONAL_CCD.md)
+and covers complete revolutions. The later sensor decision extends
+observation to fixed-orientation sweeps. Public angular casts remain a
+proposal. [Design and public contract](PHYSICS_ROTATIONAL_CCD.md)
+
+## Continuous sensor observation
+
+Observe accepted pose-integration segments under an opt-in sensor collider
+flag. Use forward and reverse relative convex casts for the two ends of an
+overlap interval and publish a separate ordered stream on tick commit.
+This preserves the solver's physical time cuts and ordinary contact
+publication. Exhausted sensor work rejects the tick without committing
+observer or warm-start staging. Rotation requires all intervals, so
+rotating rectangle segments expose coverage loss and endpoint state.
+[Sensor and snapshot contract](PHYSICS_SENSORS_SNAPSHOTS.md)
+
+## Isolated physics world images
+
+Copy authoritative dense storage, warm-start history and published
+observation state. Rebuild collision indices and scratch on first use.
+Fork and restore allocate fresh world tokens and return a map for source
+handles alive at capture. Fresh tokens prevent names issued after a
+capture from aliasing bodies allocated after restoration. A world image
+ends at the physics boundary. ECS bindings and the runtime scheduler
+retain independent ownership. [Snapshot state inventory](PHYSICS_SENSORS_SNAPSHOTS.md)
 
 ## Future proposals
 

@@ -4,6 +4,7 @@ use std::mem::size_of;
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
+use super::sensors::{Segment, Sensors};
 use super::{MAX_BODIES, StepConfig2d, elapsed, integrate_pose, reserve};
 use crate::physics::events::{ContactPointMotion2d, EffectiveContactMaterial2d, MAX_BATCHES};
 use crate::physics::storage::LocalId;
@@ -13,7 +14,7 @@ use crate::physics::{
 
 mod angular;
 mod solve;
-mod sweep;
+pub(super) mod sweep;
 use solve::ImpactSolver;
 use sweep::Sweeps;
 
@@ -118,6 +119,7 @@ pub struct CcdImpactBatch2d<'world> {
     pub impacts: &'world [CcdImpact2d],
 }
 
+#[derive(Clone)]
 struct Span {
     tick: u64,
     impacts: Range<usize>,
@@ -134,6 +136,30 @@ pub(in crate::physics) struct Ccd {
 }
 
 impl Ccd {
+    pub(super) fn copy_persistent(
+        &self,
+        token: std::num::NonZeroU64,
+    ) -> Result<Self, PhysicsError> {
+        use crate::physics::snapshot::{copy_slice, retoken_bodies, retoken_pair};
+        let mut result = Self {
+            enabled: copy_slice(&self.enabled)?,
+            delivered: copy_slice(&self.delivered)?,
+            batches: copy_slice(&self.batches)?,
+            ..Self::default()
+        };
+        for record in &mut result.delivered {
+            retoken_pair(&mut record.manifold.pair, token);
+            retoken_bodies(&mut record.bodies, token);
+        }
+        Ok(result)
+    }
+
+    pub(super) fn persistent_bytes(&self) -> usize {
+        self.enabled.len() * size_of::<LocalId>()
+            + self.delivered.len() * size_of::<CcdImpact2d>()
+            + self.batches.len() * size_of::<Span>()
+    }
+
     pub(in crate::physics) fn remove_body(&mut self, id: LocalId) {
         if let Ok(index) = self.enabled.binary_search(&id) {
             self.enabled.remove(index);
@@ -201,6 +227,7 @@ impl Ccd {
         rule: RestitutionCombine2d,
         config: CcdConfig2d,
         profile: bool,
+        mut sensors: Option<&mut Sensors>,
     ) -> Result<(CcdStats, CcdTimings), PhysicsError> {
         let mut stats = CcdStats::default();
         let mut timings = CcdTimings::default();
@@ -210,6 +237,19 @@ impl Ccd {
         let moving = self.sweeps.has_motion(world);
         timings.preparation = elapsed(t);
         if !moving {
+            if let Some(sensors) = sensors {
+                self.sweeps.prepare(world, &[], &[], dt)?;
+                sensors.observe(
+                    world,
+                    &self.sweeps,
+                    Segment {
+                        start: 0.0,
+                        duration: dt,
+                        tick_length: dt,
+                        final_cut: true,
+                    },
+                )?;
+            }
             let t = profile.then(Instant::now);
             advance_poses(world, dt)?;
             timings.advancement = elapsed(t);
@@ -235,15 +275,30 @@ impl Ccd {
             )?;
             timings.time_of_impact += elapsed(t);
             stats.sweeps += 1;
+            if next.is_some() && stats.advances >= usize::from(config.max_advances) {
+                return Err(PhysicsError::SimulationLimit("CCD impact advances"));
+            }
+            let duration = next.unwrap_or(left);
+            if duration > 0.0
+                && let Some(sensors) = sensors.as_deref_mut()
+            {
+                sensors.observe(
+                    world,
+                    &self.sweeps,
+                    Segment {
+                        start: dt - left,
+                        duration,
+                        tick_length: dt,
+                        final_cut: duration == left,
+                    },
+                )?;
+            }
             let Some(advance) = next else {
                 let t = profile.then(Instant::now);
                 advance_poses(world, left)?;
                 timings.advancement += elapsed(t);
                 break;
             };
-            if stats.advances >= usize::from(config.max_advances) {
-                return Err(PhysicsError::SimulationLimit("CCD impact advances"));
-            }
             let t = profile.then(Instant::now);
             if advance > 0.0 {
                 advance_poses(world, advance)?;

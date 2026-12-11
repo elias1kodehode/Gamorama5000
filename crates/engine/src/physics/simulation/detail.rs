@@ -191,6 +191,7 @@ impl Observed {
     }
 }
 
+#[derive(Clone)]
 struct Span {
     tick: u64,
     contacts: Range<usize>,
@@ -211,6 +212,40 @@ pub(in crate::physics) struct DetailHistory {
 }
 
 impl DetailHistory {
+    pub(in crate::physics) fn copy_persistent(
+        &self,
+        token: std::num::NonZeroU64,
+    ) -> Result<Self, PhysicsError> {
+        use crate::physics::snapshot::{copy_slice, retoken_bodies, retoken_pair};
+        let mut result = Self {
+            active: copy_slice(&self.active)?,
+            contacts: copy_slice(&self.contacts)?,
+            ends: copy_slice(&self.ends)?,
+            spans: copy_slice(&self.spans)?,
+            ..Self::default()
+        };
+        for record in &mut result.active {
+            retoken_pair(&mut record.pair, token);
+            retoken_bodies(&mut record.bodies, token);
+        }
+        for record in &mut result.contacts {
+            retoken_pair(&mut record.manifold.pair, token);
+            retoken_bodies(&mut record.bodies, token);
+        }
+        for record in &mut result.ends {
+            retoken_pair(&mut record.pair, token);
+            retoken_bodies(&mut record.bodies, token);
+        }
+        Ok(result)
+    }
+
+    pub(in crate::physics) fn persistent_bytes(&self) -> usize {
+        self.active.len() * size_of::<Observed>()
+            + self.contacts.len() * size_of::<DetailedContact2d>()
+            + self.ends.len() * size_of::<ContactEnd2d>()
+            + self.spans.len() * size_of::<Span>()
+    }
+
     pub(super) fn stage(
         &mut self,
         world: &PhysicsWorld2d,
