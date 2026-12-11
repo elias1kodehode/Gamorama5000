@@ -11,7 +11,7 @@ struct Axis {
 
 // Own radii are exact half-extents in the cached orthonormal frame. Compute only
 // the other box's projection to avoid introducing a second self-dot rounding.
-fn projected_radius(rect: Box2, direction: Vec2) -> f64 {
+pub(in crate::physics) fn projected_radius(rect: Box2, direction: Vec2) -> f64 {
     let local = rect.local_direction(direction);
     local.x.abs() * rect.half().x + local.y.abs() * rect.half().y
 }

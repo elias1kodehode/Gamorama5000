@@ -2,11 +2,15 @@
 
 use std::cmp::Ordering;
 use std::mem::size_of;
+use std::num::NonZeroU64;
 use std::time::{Duration, Instant};
 
-use super::super::geometry::{Shape, Vec2};
-use super::super::{BodyId, BodyKind, ColliderId, PhysicsError, PhysicsWorld2d};
-use super::{CollisionStats, CollisionTimings, MAX_COLLIDERS, proxy};
+use super::super::geometry::{self, Shape, Vec2};
+use super::super::{BodyId, BodyKind, ColliderId, PhysicsError, PhysicsWorld2d, Pose2d, Shape2d};
+use super::{CollisionStats, CollisionTimings, Detection, MAX_COLLIDERS, proxy};
+
+mod casts;
+use casts::{Cast, shapes_overlap};
 
 pub const MAX_QUERY_COORDINATE: f64 = 1_000_000.0;
 pub const MAX_QUERY_RESULTS: usize = 65_536;
@@ -20,6 +24,9 @@ pub enum RayMode {
     Closest,
     All,
 }
+
+/// Select all matches or the first result in deterministic query order.
+pub use RayMode as QueryMode2d;
 
 /// Inclusive queries in meters, with Y up. Region extents and segment length
 /// must be positive. Segment direction is normalized internally.
@@ -59,6 +66,154 @@ impl Default for QueryFilter {
             body_kind: None,
         }
     }
+}
+
+/// Body-kind switches for a geometry query. All are included by default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QueryBodyKinds2d {
+    pub static_bodies: bool,
+    pub kinematic: bool,
+    pub dynamic: bool,
+}
+
+impl Default for QueryBodyKinds2d {
+    fn default() -> Self {
+        Self {
+            static_bodies: true,
+            kinematic: true,
+            dynamic: true,
+        }
+    }
+}
+
+impl QueryBodyKinds2d {
+    fn includes(self, kind: BodyKind) -> bool {
+        match kind {
+            BodyKind::Static => self.static_bodies,
+            BodyKind::Kinematic => self.kinematic,
+            BodyKind::Dynamic => self.dynamic,
+        }
+    }
+}
+
+/// Shared geometry query filter. Membership selects a collider's category.
+/// Supply accepted-category bits to also test its mask, as for a virtual collider.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GeometryFilter2d {
+    pub include_sensors: bool,
+    pub categories: u16,
+    pub accepted_categories: Option<u16>,
+    pub kinds: QueryBodyKinds2d,
+    pub exclude_body: Option<BodyId>,
+    pub exclude_collider: Option<ColliderId>,
+}
+
+impl Default for GeometryFilter2d {
+    fn default() -> Self {
+        QueryFilter::default().into()
+    }
+}
+
+impl From<QueryFilter> for GeometryFilter2d {
+    fn from(filter: QueryFilter) -> Self {
+        let includes = |kind| filter.body_kind.is_none_or(|only| only == kind);
+        Self {
+            include_sensors: filter.include_sensors,
+            categories: filter.categories,
+            accepted_categories: None,
+            kinds: QueryBodyKinds2d {
+                static_bodies: includes(BodyKind::Static),
+                kinematic: includes(BodyKind::Kinematic),
+                dynamic: includes(BodyKind::Dynamic),
+            },
+            exclude_body: filter.exclude_body,
+            exclude_collider: filter.exclude_collider,
+        }
+    }
+}
+
+/// Closed shape and sweep queries against the current world in meters, Y up.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum GeometryQuery2d {
+    Point {
+        position: [f64; 2],
+        mode: QueryMode2d,
+    },
+    Overlap {
+        pose: Pose2d,
+        shape: Shape2d,
+    },
+    Segment {
+        from: [f64; 2],
+        to: [f64; 2],
+        mode: QueryMode2d,
+    },
+    /// Translate a centered shape without changing its orientation.
+    Cast {
+        pose: Pose2d,
+        shape: Shape2d,
+        translation: [f64; 2],
+        mode: QueryMode2d,
+    },
+}
+
+impl GeometryQuery2d {
+    /// Create a finite segment using a direction of any nonzero magnitude.
+    pub fn ray(
+        origin: [f64; 2],
+        direction: [f64; 2],
+        max_distance: f64,
+        mode: QueryMode2d,
+    ) -> Result<Self, PhysicsError> {
+        if !max_distance.is_finite() || max_distance <= 0.0 {
+            return Err(PhysicsError::InvalidNumber("ray distance"));
+        }
+        let from = query_point(origin)?;
+        let direction = Vec2::from(direction)
+            .unit()
+            .ok_or(PhysicsError::InvalidNumber("ray direction"))?;
+        let to = (from + direction * max_distance).into();
+        Ray::between(from, query_point(to)?)?;
+        Ok(Self::Segment {
+            from: origin,
+            to,
+            mode,
+        })
+    }
+}
+
+/// First intersection along one query path.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct QueryImpact2d {
+    /// Ray intersection or cast shape center at impact, in world meters.
+    pub position: [f64; 2],
+    pub distance: f64,
+    pub fraction: f64,
+    /// World unit normal from the target toward the query. Ambiguous normals are absent.
+    pub normal: Option<[f64; 2]>,
+    /// Surface point on a ray or circle-based cast at an outside impact.
+    pub witness: Option<[f64; 2]>,
+    /// Initial containment, overlap or touching, reported as distance zero.
+    pub initial_overlap: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct GeometryHit2d {
+    pub collider: ColliderId,
+    pub body: BodyId,
+    pub sensor: bool,
+    pub impact: Option<QueryImpact2d>,
+}
+
+/// Results sorted by collider ID for point and overlap queries, or by
+/// distance and then collider ID for rays and casts.
+#[derive(Debug)]
+pub struct GeometryQueryResult2d<'world> {
+    pub hits: &'world [GeometryHit2d],
+    pub stats: QueryStats,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -167,12 +322,118 @@ impl PhysicsWorld2d {
         self.spatial_results.clear();
         let start = profile.then(Instant::now);
         let test = Test::new(kind)?;
+        let filter = filter.into();
+        self.validate_query_filter(filter)?;
+        let (mut stats, mut times) = self.sync_query(profile)?;
+        Search {
+            test,
+            filter,
+            limits,
+            profile,
+        }
+        .collect(
+            &self.detection,
+            self.token,
+            &mut self.spatial_results,
+            (&mut stats, &mut times),
+            order,
+            |id, body, sensor, impact| QueryHit {
+                collider: id,
+                body,
+                sensor,
+                ray: impact.map(|ray| RayIntersection {
+                    position: ray.position,
+                    distance: ray.distance,
+                    normal: ray.normal,
+                }),
+            },
+        )?;
+        times.total = super::elapsed(start);
+        Ok((
+            QueryResult {
+                hits: &self.spatial_results,
+                stats,
+            },
+            times,
+        ))
+    }
+
+    /// Test authoritative current geometry, refreshing derived bounds if needed.
+    pub fn query_geometry(
+        &mut self,
+        query: GeometryQuery2d,
+        filter: GeometryFilter2d,
+    ) -> Result<GeometryQueryResult2d<'_>, PhysicsError> {
+        self.query_geometry_inner(query, filter, false)
+            .map(|(result, _)| result)
+    }
+
+    #[cfg(feature = "profiling")]
+    pub fn query_geometry_profiled(
+        &mut self,
+        query: GeometryQuery2d,
+        filter: GeometryFilter2d,
+    ) -> Result<(GeometryQueryResult2d<'_>, QueryTimings), PhysicsError> {
+        self.query_geometry_inner(query, filter, true)
+    }
+
+    fn query_geometry_inner(
+        &mut self,
+        query: GeometryQuery2d,
+        filter: GeometryFilter2d,
+        profile: bool,
+    ) -> Result<(GeometryQueryResult2d<'_>, QueryTimings), PhysicsError> {
+        self.geometry_results.clear();
+        let start = profile.then(Instant::now);
+        let test = Test::geometry(query)?;
+        self.validate_query_filter(filter)?;
+        let (mut stats, mut times) = self.sync_query(profile)?;
+        Search {
+            test,
+            filter,
+            limits: QueryLimits::default(),
+            profile,
+        }
+        .collect(
+            &self.detection,
+            self.token,
+            &mut self.geometry_results,
+            (&mut stats, &mut times),
+            |a, b| {
+                match (a.impact, b.impact) {
+                    (Some(a), Some(b)) => a.distance.total_cmp(&b.distance),
+                    _ => Ordering::Equal,
+                }
+                .then_with(|| a.collider.cmp(&b.collider))
+            },
+            |collider, body, sensor, impact| GeometryHit2d {
+                collider,
+                body,
+                sensor,
+                impact,
+            },
+        )?;
+        times.total = super::elapsed(start);
+        Ok((
+            GeometryQueryResult2d {
+                hits: &self.geometry_results,
+                stats,
+            },
+            times,
+        ))
+    }
+
+    fn validate_query_filter(&self, filter: GeometryFilter2d) -> Result<(), PhysicsError> {
         if let Some(id) = filter.exclude_body {
-            self.body(id)?;
+            self.body_index(id)?;
         }
         if let Some(id) = filter.exclude_collider {
-            self.collider(id)?;
+            self.collider_index(id)?;
         }
+        Ok(())
+    }
+
+    fn sync_query(&mut self, profile: bool) -> Result<(QueryStats, QueryTimings), PhysicsError> {
         let mut stats = QueryStats::default();
         let mut times = QueryTimings::default();
         if !self.detection.spatial_current {
@@ -187,8 +448,36 @@ impl PhysicsWorld2d {
             stats.geometry_updates = sync.geometry_updates;
             times.synchronization = super::elapsed(t);
         }
+        Ok((stats, times))
+    }
+}
+
+struct Search {
+    test: Test,
+    filter: GeometryFilter2d,
+    limits: QueryLimits,
+    profile: bool,
+}
+
+impl Search {
+    fn collect<H>(
+        &self,
+        detection: &Detection,
+        token: NonZeroU64,
+        results: &mut Vec<H>,
+        observations: (&mut QueryStats, &mut QueryTimings),
+        order: impl Fn(&H, &H) -> Ordering,
+        make: impl Fn(ColliderId, BodyId, bool, Option<QueryImpact2d>) -> H,
+    ) -> Result<(), PhysicsError> {
+        let Self {
+            test,
+            filter,
+            limits,
+            profile,
+        } = self;
+        let (stats, times) = observations;
         let t = profile.then(Instant::now);
-        let result = self.detection.tree.search(
+        let result = detection.tree.search(
             limits.visits,
             |min, max| test.intersects_bounds(min, max),
             |id| {
@@ -196,13 +485,10 @@ impl PhysicsWorld2d {
                 if stats.leaf_examinations > limits.leaves {
                     return Err(PhysicsError::QueryLimit("leaf examinations"));
                 }
-                let proxy = proxy(&self.detection.slots, id)?;
-                let collider = ColliderId {
-                    token: self.token,
-                    local: id,
-                };
+                let proxy = proxy(&detection.slots, id)?;
+                let collider = ColliderId { token, local: id };
                 let body = BodyId {
-                    token: self.token,
+                    token,
                     local: proxy.body,
                 };
                 let policy = proxy.policy;
@@ -210,65 +496,53 @@ impl PhysicsWorld2d {
                     || filter.categories & policy.filter.category == 0
                     || filter.exclude_body == Some(body)
                     || filter.exclude_collider == Some(collider)
-                    || filter.body_kind.is_some_and(|kind| kind != policy.kind)
+                    || !filter.kinds.includes(policy.kind)
+                    || filter
+                        .accepted_categories
+                        .is_some_and(|bits| bits & policy.filter.mask == 0)
                     || !test.intersects_bounds(proxy.bounds.min(), proxy.bounds.max())
                 {
                     return Ok(());
                 }
                 stats.narrow_tests += 1;
-                let Some(ray) = test.hit(proxy.shape) else {
+                let Some(impact) = test.hit(proxy.shape) else {
                     return Ok(());
                 };
-                let hit = QueryHit {
-                    collider,
-                    body,
-                    sensor: policy.sensor,
-                    ray,
-                };
+                let hit = make(collider, body, policy.sensor, impact);
                 if test.closest()
-                    && let Some(best) = self.spatial_results.first_mut()
+                    && let Some(best) = results.first_mut()
                 {
                     if order(&hit, best).is_lt() {
                         *best = hit;
                     }
                     return Ok(());
                 }
-                let needed = self.spatial_results.len() + 1;
+                let needed = results.len() + 1;
                 if needed > limits.results {
                     return Err(PhysicsError::QueryLimit("returned results"));
                 }
-                if needed > self.spatial_results.capacity() {
-                    let capacity = needed
-                        .max(self.spatial_results.capacity() * 2)
-                        .min(limits.results);
-                    self.spatial_results
-                        .try_reserve_exact(capacity - self.spatial_results.len())?;
+                if needed > results.capacity() {
+                    let capacity = needed.max(results.capacity() * 2).min(limits.results);
+                    results.try_reserve_exact(capacity - results.len())?;
                 }
-                self.spatial_results.push(hit);
+                results.push(hit);
                 Ok(())
             },
         );
         stats.node_visits = match result {
             Ok(visits) => visits,
             Err(error) => {
-                self.spatial_results.clear();
+                results.clear();
                 return Err(error);
             }
         };
         times.traversal_and_geometry = super::elapsed(t);
         let t = profile.then(Instant::now);
-        self.spatial_results.sort_unstable_by(order);
+        results.sort_unstable_by(order);
         times.ordering = super::elapsed(t);
-        stats.result_capacity = self.spatial_results.capacity();
-        stats.reserved_result_bytes = stats.result_capacity * size_of::<QueryHit>();
-        times.total = super::elapsed(start);
-        Ok((
-            QueryResult {
-                hits: &self.spatial_results,
-                stats,
-            },
-            times,
-        ))
+        stats.result_capacity = results.capacity();
+        stats.reserved_result_bytes = stats.result_capacity * size_of::<H>();
+        Ok(())
     }
 }
 
@@ -282,76 +556,130 @@ fn order(a: &QueryHit, b: &QueryHit) -> Ordering {
 
 #[derive(Clone, Copy)]
 enum Test {
-    Point(Vec2),
-    Region { min: Vec2, max: Vec2 },
-    Ray { ray: Ray, mode: RayMode },
+    Point {
+        position: Vec2,
+        mode: QueryMode2d,
+    },
+    Region {
+        min: Vec2,
+        max: Vec2,
+    },
+    Ray {
+        ray: Ray,
+        mode: RayMode,
+    },
+    Overlap {
+        shape: Shape,
+        bounds: geometry::Aabb,
+    },
+    Cast {
+        cast: Cast,
+        mode: QueryMode2d,
+    },
+}
+
+fn query_point(p: [f64; 2]) -> Result<Vec2, PhysicsError> {
+    if p.into_iter()
+        .all(|x| (-MAX_QUERY_COORDINATE..=MAX_QUERY_COORDINATE).contains(&x))
+    {
+        Ok(p.into())
+    } else {
+        Err(PhysicsError::InvalidNumber("spatial query coordinate"))
+    }
 }
 
 impl Test {
     fn new(query: SpatialQuery) -> Result<Self, PhysicsError> {
-        fn point(p: [f64; 2]) -> Result<Vec2, PhysicsError> {
-            if p.into_iter()
-                .all(|x| (-MAX_QUERY_COORDINATE..=MAX_QUERY_COORDINATE).contains(&x))
-            {
-                Ok(p.into())
-            } else {
-                Err(PhysicsError::InvalidNumber("spatial query coordinate"))
-            }
-        }
         Ok(match query {
-            SpatialQuery::Point(p) => Self::Point(point(p)?),
+            SpatialQuery::Point(p) => Self::Point {
+                position: query_point(p)?,
+                mode: QueryMode2d::All,
+            },
             SpatialQuery::Region { min, max } => {
-                let (min, max) = (point(min)?, point(max)?);
+                let (min, max) = (query_point(min)?, query_point(max)?);
                 if min.x >= max.x || min.y >= max.y {
                     return Err(PhysicsError::InvalidNumber("spatial query region extents"));
                 }
                 Self::Region { min, max }
             }
-            SpatialQuery::Segment { from, to, mode } => {
-                let from = point(from)?;
-                let delta = point(to)? - from;
-                let direction = delta
-                    .unit()
-                    .ok_or(PhysicsError::InvalidNumber("spatial query segment length"))?;
-                Self::Ray {
-                    ray: Ray {
-                        from,
-                        direction,
-                        length: delta.length(),
-                    },
-                    mode,
-                }
-            }
+            SpatialQuery::Segment { from, to, mode } => Self::Ray {
+                ray: Ray::between(query_point(from)?, query_point(to)?)?,
+                mode,
+            },
         })
     }
 
-    fn closest(self) -> bool {
+    fn geometry(query: GeometryQuery2d) -> Result<Self, PhysicsError> {
+        Ok(match query {
+            GeometryQuery2d::Point { position, mode } => Self::Point {
+                position: query_point(position)?,
+                mode,
+            },
+            GeometryQuery2d::Overlap { pose, shape } => {
+                pose.validate()?;
+                shape.validate()?;
+                let shape = geometry::shape(pose, shape)?;
+                Self::Overlap {
+                    shape,
+                    bounds: shape.aabb(),
+                }
+            }
+            GeometryQuery2d::Segment { from, to, mode } => {
+                Self::new(SpatialQuery::Segment { from, to, mode })?
+            }
+            GeometryQuery2d::Cast {
+                pose,
+                shape,
+                translation,
+                mode,
+            } => Self::Cast {
+                cast: Cast::new(pose, shape, translation)?,
+                mode,
+            },
+        })
+    }
+
+    fn closest(&self) -> bool {
         matches!(
             self,
             Self::Ray {
-                mode: RayMode::Closest,
+                mode: QueryMode2d::Closest,
+                ..
+            } | Self::Point {
+                mode: QueryMode2d::Closest,
+                ..
+            } | Self::Cast {
+                mode: QueryMode2d::Closest,
                 ..
             }
         )
     }
 
-    fn intersects_bounds(self, min: Vec2, max: Vec2) -> bool {
-        match self {
-            Self::Point(p) => in_bounds(p, min, max),
+    fn intersects_bounds(&self, min: Vec2, max: Vec2) -> bool {
+        match *self {
+            Self::Point { position, .. } => in_bounds(position, min, max),
             Self::Region { min: a, max: b } => {
                 a.x <= max.x && min.x <= b.x && a.y <= max.y && min.y <= b.y
             }
             Self::Ray { ray, .. } => slab(ray, min, max).is_some(),
+            Self::Overlap { bounds, .. } => bounds_overlap(bounds.min(), bounds.max(), min, max),
+            Self::Cast { cast, .. } => cast.intersects_bounds(min, max),
         }
     }
 
-    fn hit(self, shape: Shape) -> Option<Option<RayIntersection>> {
-        match self {
-            Self::Point(p) => contains(shape, p).then_some(None),
+    fn hit(&self, shape: Shape) -> Option<Option<QueryImpact2d>> {
+        match *self {
+            Self::Point { position, .. } => contains(shape, position).then_some(None),
             Self::Region { min, max } => overlaps(shape, min, max).then_some(None),
             Self::Ray { ray, .. } => ray.hit(shape).map(Some),
+            Self::Overlap { shape: query, .. } => shapes_overlap(query, shape).then_some(None),
+            Self::Cast { cast, .. } => cast.hit(shape).map(Some),
         }
     }
+}
+
+fn bounds_overlap(a_min: Vec2, a_max: Vec2, b_min: Vec2, b_max: Vec2) -> bool {
+    a_min.x <= b_max.x && b_min.x <= a_max.x && a_min.y <= b_max.y && b_min.y <= a_max.y
 }
 
 fn in_bounds(p: Vec2, min: Vec2, max: Vec2) -> bool {
@@ -397,35 +725,25 @@ struct Ray {
 }
 
 impl Ray {
-    fn hit(self, shape: Shape) -> Option<RayIntersection> {
-        let (distance, normal) = if contains(shape, self.from) {
+    fn between(from: Vec2, to: Vec2) -> Result<Self, PhysicsError> {
+        let delta = to - from;
+        let direction = delta
+            .unit()
+            .ok_or(PhysicsError::InvalidNumber("spatial query segment length"))?;
+        Ok(Self {
+            from,
+            direction,
+            length: delta.length(),
+        })
+    }
+
+    fn hit(self, shape: Shape) -> Option<QueryImpact2d> {
+        let initial_overlap = contains(shape, self.from);
+        let (distance, normal) = if initial_overlap {
             (0.0, None)
         } else {
             match shape {
-                Shape::Circle(circle) => {
-                    let to_center = circle.center() - self.from;
-                    let projected = to_center.dot(self.direction);
-                    let side = to_center.cross(self.direction).abs();
-                    let radius = circle.radius();
-                    if side > radius {
-                        return None;
-                    }
-                    let half_chord = ((radius - side) * (radius + side)).sqrt();
-                    // Use the product of the two roots near the front surface to
-                    // avoid cancellation in a very short entry distance.
-                    let exit = projected + half_chord;
-                    if exit <= 0.0 {
-                        return None;
-                    }
-                    let offset = to_center.length();
-                    let distance = if projected >= 2.0 * half_chord {
-                        projected - half_chord
-                    } else {
-                        ((offset - radius) * (offset + radius)) / exit
-                    };
-                    let normal = (self.from + self.direction * distance - circle.center()).unit();
-                    (distance, normal)
-                }
+                Shape::Circle(circle) => self.circle_entry(circle.center(), circle.radius())?,
                 Shape::Box(rect) => {
                     let local = Ray {
                         from: rect.local_point(self.from),
@@ -440,11 +758,39 @@ impl Ray {
         if !(0.0..=self.length).contains(&distance) {
             return None;
         }
-        Some(RayIntersection {
-            position: (self.from + self.direction * distance).into(),
+        let position = (self.from + self.direction * distance).into();
+        Some(QueryImpact2d {
+            position,
             distance,
+            fraction: distance / self.length,
             normal: normal.map(Into::into),
+            witness: (!initial_overlap).then_some(position),
+            initial_overlap,
         })
+    }
+
+    // Requires an origin outside this circle.
+    fn circle_entry(self, center: Vec2, radius: f64) -> Option<(f64, Option<Vec2>)> {
+        let to_center = center - self.from;
+        let projected = to_center.dot(self.direction);
+        let side = to_center.cross(self.direction).abs();
+        if side > radius {
+            return None;
+        }
+        let half_chord = ((radius - side) * (radius + side)).sqrt();
+        // Use the product of the roots near the front surface to avoid cancellation.
+        let exit = projected + half_chord;
+        if exit <= 0.0 {
+            return None;
+        }
+        let offset = to_center.length();
+        let distance = if projected >= 2.0 * half_chord {
+            projected - half_chord
+        } else {
+            ((offset - radius) * (offset + radius)) / exit
+        };
+        let normal = (self.direction * distance - to_center).unit();
+        Some((distance, normal))
     }
 }
 

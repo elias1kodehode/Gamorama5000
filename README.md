@@ -421,6 +421,16 @@ Compare four restitution rules side by side and apply center, off-center
 and angular impulses to equal-sized boxes of different masses.
 [Controls and public API](docs/PHYSICS_MATERIALS_AND_IMPULSES.md)
 
+### Physics queries and contact detail sandbox
+
+```powershell
+cargo run --offline --locked --release -p gamorama5000-sandbox --features text -- --physics-queries
+```
+
+Inspect point and shape overlaps, cast hits and per-point solver
+observations against live editable geometry.
+[Controls and public API](docs/PHYSICS_QUERIES_AND_CONTACTS.md)
+
 ### File-backed texture demo
 
 ```powershell

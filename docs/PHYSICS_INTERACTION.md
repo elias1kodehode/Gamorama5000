@@ -24,6 +24,11 @@ A begin describes pre-integration geometry. Querying immediately after that tick
 
 ## Querying current geometry
 
+The typed query API adds oriented overlaps, translational casts and
+opt-in per-tick contact details. The interfaces and measurements below
+document the original transition and query modes.
+[Typed queries and detailed contacts](PHYSICS_QUERIES_AND_CONTACTS.md)
+
 Call `query(SpatialQuery, QueryFilter)` on the standalone world or integrated runtime. The [query doctest](../crates/engine/src/physics/collision/query.rs) casts a finite segment at a static wall. The runtime query observes authoritative physical geometry. Commit deferred ECS commands with `flush`, or reconcile explicit low-level ECS edits before querying when their physical destruction should be visible.
 
 - **Point and region.** Coordinates use meters and Y up. Regions are axis-aligned with strictly positive width and height. Point containment and rectangle intersections include touching and reject fat or tight AABB false positives. Results sort by full collider identity. A region uses circle-to-rectangle distance and the four separating axes for boxes.

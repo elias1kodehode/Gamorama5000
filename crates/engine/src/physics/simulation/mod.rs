@@ -9,6 +9,7 @@ use super::{
 
 mod cache;
 mod constraints;
+pub(super) mod detail;
 mod position;
 use cache::Cache;
 use constraints::{Budget, Constraints};
@@ -292,7 +293,14 @@ impl Simulation {
             ..StepReport::default()
         };
         let result = self
-            .run(world, &mut report, &mut timings, profile, budget)
+            .run(
+                world,
+                &mut report,
+                &mut timings,
+                profile,
+                budget,
+                append_events,
+            )
             .and_then(|()| {
                 if let Some(history) = &mut world.contact_history {
                     let t = profile_events.then(Instant::now);
@@ -319,6 +327,9 @@ impl Simulation {
             world.detection = super::collision::Detection::default();
             if let Some(history) = &mut world.contact_history {
                 history.discard_staging();
+            }
+            if let Some(details) = &mut world.contact_details {
+                details.discard_staging();
             }
             self.cache.clear();
             self.constraints.groups.clear();
@@ -347,6 +358,9 @@ impl Simulation {
             history.commit(tick, append_events);
             timings.event_publication = elapsed(t);
         }
+        if let Some(details) = &mut world.contact_details {
+            details.commit(tick, append_events);
+        }
         Ok((report, timings))
     }
 
@@ -357,6 +371,7 @@ impl Simulation {
         timings: &mut StepTimings,
         profile: bool,
         budget: Budget,
+        append_events: bool,
     ) -> Result<(), PhysicsError> {
         let dt = report.interval_seconds;
         let t = profile.then(Instant::now);
@@ -377,6 +392,11 @@ impl Simulation {
         }
         timings.prepare = elapsed(t);
 
+        if let Some(mut details) = world.contact_details.take() {
+            let result = details.stage(world, self.restitution_combine, append_events);
+            world.contact_details = Some(details);
+            result?;
+        }
         if self.config.warm_start {
             let t = profile.then(Instant::now);
             self.cache.match_previous(
@@ -396,6 +416,9 @@ impl Simulation {
             self.constraints.sweep(&mut world.bodies)?;
         }
         timings.velocity = elapsed(t);
+        if let Some(details) = &mut world.contact_details {
+            details.finish_solve(&self.constraints);
+        }
         let t = profile.then(Instant::now);
         for body in world.bodies.values_mut() {
             integrate_pose(body, dt)?;

@@ -6,6 +6,8 @@ use crate::physics::{
     StepConfig2d, Velocity2d,
 };
 
+mod geometry;
+
 fn add(
     world: &mut PhysicsWorld2d,
     p: [f64; 2],

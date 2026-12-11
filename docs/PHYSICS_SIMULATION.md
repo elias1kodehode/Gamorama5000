@@ -113,6 +113,10 @@ refreshes to current poses and is the way to query final contacts.
 
 ## Public workflow and recovery
 
+Opt-in detailed batches publish the pre-integration contact geometry,
+pre-warm point motion and final velocity-solver impulses after each
+successful tick. [Detailed contact timing](PHYSICS_QUERIES_AND_CONTACTS.md#detailed-contacts)
+
 - Create the default world with `new` or pass a validated
   `StepConfig2d` to `with_step_config`. Read it with `step_config` and
   change gravity between ticks with `set_gravity`.

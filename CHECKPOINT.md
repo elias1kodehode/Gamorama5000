@@ -1,41 +1,15 @@
-# Physics material policies and impulse API checkpoint
+﻿# Physics queries and detailed contacts checkpoint
 
-- Branch `feature/physics-materials-and-impulses`. Baseline
-  `56d23cb8732c2d17864967dc9050e0e9329aa175`.
-- Phase A complete. Locked baseline source is reproducible from Git and the
-  pre-edit workspace test run passed (542 tests including doctests, 15
-  ignored). Evidence is under `evidence/physics-materials-impulses/`.
-- Contact preparation uses maximum restitution and geometric-mean friction.
-  Support classification is part of warm starting. The engine has no sleeping
-  state or wake path.
-- Selected a typed world-level restitution setting and retained geometric-mean
-  friction. Keep public descriptor layouts and the version 1 scene codec.
-  Use existing motion revision and tick input semantics for impulses.
-- Phases B and C implemented. The new setting invalidates only warm-start
-  history on changes. The immediate impulse APIs share velocity validation
-  and motion revisions and are available through the runtime tick inputs.
-- Seven initial analytical tests passed, including the 16-case peg matrix.
-  Added separate warm-support and runtime cases for the next verification run.
-- Native Windows release capture passed on RTX 5070/Vulkan using the
-  interactive desktop. Eight screenshots and a native numerical smoke
-  report are under `evidence/physics-materials-impulses/native/`. An earlier
-  sandboxed attempt could render but did not receive keyboard input.
-- Full workspace debug/release builds, tests, check and strict Clippy
-  passed. The final source passed format, all-feature tests, strict
-  Clippy with and without optional features, nine release physics
-  regressions and the text-feature native smoke.
-- Both benchmarks completed with dedicated Cargo outputs. All 3,000
-  default-policy tick digests matched the pre-edit revision. Two
-  600-tick impulse comparisons and repeated alternative-policy replays
-  also matched. Dense mean step was 1,076.59 µs baseline and 1,088.18
-  µs candidate. Mean contact preparation was 42.19 versus 41.99 µs.
-  A 512-impulse center batch averaged 10.46 versus 2.59 µs.
-- The comparative runner now checks that the candidate accepts a new
-  rule before collecting data. This caught an initial shared-target
-  executable mix-up before the final measurement.
-- Implementation and validation complete. The review ZIP and checksum
-  record are under `evidence/physics-materials-impulses/`. The archived
-  verification records cover code, analysis, replay, timing and native
-  captures. [Verification results](docs/PHYSICS_MATERIALS_VERIFICATION.md)
-- Immediate next action is owner review using the documented smoke
-  controls. The branch has no new commits.
+- Clean baseline `5e8b08e3bb8d5b5a86bb1473ed5d8cbc6638b835` on `feature/physics-materials-and-impulses`. This revision contains the previous material and impulse assignment. Archived the previous checkpoint and review before updating them.
+- Pre-edit locked all-feature workspace tests passed. Baseline executable, 600-tick digests and three 256-tick performance trials per fixture are captured. See `evidence/physics-queries-contacts/` and `target/physics-queries-contacts/baseline.exe`.
+- The broad phase is a dynamic AABB tree with lazy query-time refresh. Existing `SpatialQuery` supports points, regions and segments, including deterministic order and reserved result limits. Colliders are centered circles and boxes. Collider filters use membership and accepted masks. The existing event history publishes discrete solver-input begin/end transitions.
+- Selected additive typed queries with shared spatial traversal and filters. Use closed primitive tests and analytic translation over fixed target poses. Selected separate opt-in detailed batches with staged pre-solve observations and finalized solver impulses. No solver integration change or CCD.
+- Phases B–D implemented. Typed point, oriented overlap, segment and fixed-orientation cast queries reuse indexed current geometry. Seven additional analytical query tests and the existing query suite passed. All four circle/box cast pairings are supported.
+- Phase E implemented. Opt-in detailed contacts capture post-force, pre-warm velocities and final per-row velocity impulses. Four focused tests passed, including two-point contacts, sensor transitions, configuration invalidation and failed-step rollback.
+- Phase F complete. The runtime with typed casts and detailed tracking matched authoritative state and legacy transitions over 630 ticks. The baseline and candidate binaries matched all 6,000 per-tick digests across default, material-policy and impulse cases. The final focused query suite passed 14 tests.
+- Phase G complete. The Windows text-feature release sandbox passed all seven modes, actual pointer aiming, filtering, shape movement and rotation, initial overlap, separation and clean close. Eleven screenshots are under `evidence/physics-queries-contacts/native/`.
+- Phase H complete. Final workspace tests passed with 565 all-feature, 459 workspace no-default and 328 engine-only no-default tests and doctests. Strict Clippy, debug and release builds and nine release physics regressions passed. Dense mean default step measured 1,080.83 µs baseline and 1,080.56 µs candidate. Detailed tracking added 26.61 µs (5.6%) in the 512-contact fixture. Query samples and reserved capacity are documented in the verification report.
+- The review ZIP and its checksum record are under `evidence/physics-queries-contacts/`. The immediate next action is owner review with the documented smoke controls. Working changes are uncommitted.
+
+[Public API and smoke checklist](docs/PHYSICS_QUERIES_AND_CONTACTS.md) ·
+[Verification report](docs/PHYSICS_QUERIES_VERIFICATION.md)

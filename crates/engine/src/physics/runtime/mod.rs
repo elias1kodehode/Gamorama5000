@@ -172,6 +172,8 @@ pub struct UpdateReport {
     pub published_poses: usize,
     /// Newly delivered batches, including empty batches for tracked ticks.
     pub event_batches: u8,
+    /// Newly delivered detailed batches, including empty observed ticks.
+    pub detailed_contact_batches: u8,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -222,6 +224,15 @@ impl TickInputs<'_> {
     /// Apply an immediate angular impulse in N·m·s, positive counterclockwise.
     pub fn apply_angular_impulse(&mut self, id: BodyId, impulse: f64) -> Result<(), PhysicsError> {
         self.0.apply_angular_impulse(id, impulse)
+    }
+
+    /// Query the geometry that is current at this tick-input boundary.
+    pub fn query_geometry(
+        &mut self,
+        query: super::query::GeometryQuery2d,
+        filter: super::query::GeometryFilter2d,
+    ) -> Result<super::query::GeometryQueryResult2d<'_>, PhysicsError> {
+        self.0.query_geometry(query, filter)
     }
 }
 
@@ -327,6 +338,17 @@ impl PhysicsRuntime2d {
         self.physics.set_contact_tracking(enabled);
     }
 
+    pub fn set_detailed_contact_tracking(&mut self, enabled: bool) {
+        self.physics.set_detailed_contact_tracking(enabled);
+    }
+
+    /// Read the latest delivered observations. Use the update report to detect new batches.
+    pub fn detailed_contact_batches(
+        &self,
+    ) -> impl Iterator<Item = super::events::DetailedContactBatch2d<'_>> {
+        self.physics.detailed_contact_batches()
+    }
+
     /// Last update with a successful tracked tick, in chronological order.
     /// Check the latest report's `event_batches` before applying consequences.
     pub fn contact_batches(&self) -> impl Iterator<Item = super::events::ContactBatch<'_>> {
@@ -340,6 +362,30 @@ impl PhysicsRuntime2d {
         filter: super::query::QueryFilter,
     ) -> Result<super::query::QueryResult<'_>, PhysicsError> {
         self.physics.query(query, filter)
+    }
+
+    /// Query current authoritative shapes after any explicit ECS reconciliation.
+    pub fn query_geometry(
+        &mut self,
+        query: super::query::GeometryQuery2d,
+        filter: super::query::GeometryFilter2d,
+    ) -> Result<super::query::GeometryQueryResult2d<'_>, PhysicsError> {
+        self.physics.query_geometry(query, filter)
+    }
+
+    #[cfg(feature = "profiling")]
+    pub fn query_geometry_profiled(
+        &mut self,
+        query: super::query::GeometryQuery2d,
+        filter: super::query::GeometryFilter2d,
+    ) -> Result<
+        (
+            super::query::GeometryQueryResult2d<'_>,
+            super::query::QueryTimings,
+        ),
+        PhysicsError,
+    > {
+        self.physics.query_geometry_profiled(query, filter)
     }
 
     #[cfg(feature = "profiling")]
@@ -679,6 +725,11 @@ impl PhysicsRuntime2d {
                 reconciled_bindings,
                 published_poses: self.bindings.len(),
                 event_batches: if self.physics.contact_history.is_some() {
+                    schedule.completed
+                } else {
+                    0
+                },
+                detailed_contact_batches: if self.physics.contact_details.is_some() {
                     schedule.completed
                 } else {
                     0

@@ -97,6 +97,13 @@ impl Box2 {
     pub fn local_point(self, world: Vec2) -> Vec2 {
         self.local_direction(world - self.center)
     }
+
+    pub fn clamp_local(self, point: Vec2) -> Vec2 {
+        Vec2::new(
+            point.x.clamp(-self.half.x, self.half.x),
+            point.y.clamp(-self.half.y, self.half.y),
+        )
+    }
 }
 
 impl Circle {

@@ -21,6 +21,8 @@ mod physics_demo;
 mod physics_lab;
 #[cfg(feature = "text")]
 mod physics_materials_demo;
+#[cfg(feature = "text")]
+mod physics_queries_demo;
 mod physics_scene_demo;
 #[cfg(feature = "text")]
 mod presentation_lab;
@@ -61,6 +63,7 @@ fn main() -> ExitCode {
             | "--physics-interaction"
             | "--physics-lab"
             | "--physics-materials"
+            | "--physics-queries"
             | "--assets"
             | "--audio"
             | "--audio-spatial"
@@ -77,6 +80,9 @@ fn main() -> ExitCode {
             println!("--physics-lab opens the interactive 2D physics laboratory.");
             println!(
                 "--physics-materials compares restitution policies and impulses (text feature)."
+            );
+            println!(
+                "--physics-queries inspects spatial queries and detailed contacts (text feature)."
             );
             println!(
                 "--presentation-lab [--redraw-hz 30|60|120|240] opens the integrated laboratory (text feature)."
@@ -130,6 +136,13 @@ fn main() -> ExitCode {
         Some("--ecs") => return ecs_demo::run(config),
         Some("--physics") => return physics_demo::run(config),
         Some("--physics-lab") => return physics_lab::run(config, arguments),
+        #[cfg(feature = "text")]
+        Some("--physics-queries") => return exit_with(physics_queries_demo::run(config)),
+        #[cfg(not(feature = "text"))]
+        Some("--physics-queries") => {
+            eprintln!("The physics query demonstration requires the text feature.");
+            return ExitCode::FAILURE;
+        }
         #[cfg(feature = "text")]
         Some("--physics-materials") => return exit_with(physics_materials_demo::run(config)),
         #[cfg(not(feature = "text"))]

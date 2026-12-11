@@ -213,6 +213,12 @@ impl Default for CollisionFilter2d {
     }
 }
 
+impl CollisionFilter2d {
+    pub(super) fn allows_pair(self, other: Self) -> bool {
+        self.category & other.mask != 0 && other.category & self.mask != 0
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ColliderDesc2d {
     pub shape: Shape2d,

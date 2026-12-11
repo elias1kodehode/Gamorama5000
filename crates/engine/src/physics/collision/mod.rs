@@ -598,8 +598,7 @@ fn proxy(slots: &[Option<Proxy>], id: LocalId) -> Result<&Proxy, PhysicsError> {
 fn eligible(a: &Proxy, b: &Proxy) -> bool {
     a.id != b.id
         && a.body != b.body
-        && a.policy.filter.category & b.policy.filter.mask != 0
-        && b.policy.filter.category & a.policy.filter.mask != 0
+        && a.policy.filter.allows_pair(b.policy.filter)
         && (a.policy.kind == BodyKind::Dynamic
             || b.policy.kind == BodyKind::Dynamic
             || ((a.policy.sensor || b.policy.sensor)

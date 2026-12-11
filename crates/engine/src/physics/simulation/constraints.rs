@@ -4,8 +4,8 @@ use super::{StepConfig2d, reserve};
 use crate::physics::geometry::{self, Manifold, Vec2};
 use crate::physics::storage::{Dense, LocalId};
 use crate::physics::{
-    Body, ContactFeature, ContactKind, PhysicsError, PhysicsWorld2d, Pose2d, RestitutionCombine2d,
-    Shape2d,
+    Body, ContactFeature, ContactKind, Material2d, PhysicsError, PhysicsWorld2d, Pose2d,
+    RestitutionCombine2d, Shape2d,
 };
 
 pub(super) const MAX_ROWS: usize = 65_536;
@@ -177,9 +177,8 @@ impl Constraints {
             let bodies = indices.map(|i| world.bodies.get(i));
             let inverse = bodies.map(Inverse::from_body);
             let normal = Vec2::from(m.normal);
-            let friction = (a.desc.material.friction * b.desc.material.friction).sqrt();
-            let restitution = restitution_combine
-                .combine(a.desc.material.restitution, b.desc.material.restitution);
+            let (friction, restitution) =
+                contact_coefficients(a.desc.material, b.desc.material, restitution_combine);
             let stamps = std::array::from_fn(|i| {
                 let c = [a, b][i];
                 let body = bodies[i];
@@ -308,9 +307,20 @@ pub(super) fn effective_inverse_mass(
     }
 }
 
-fn relative([a, b]: [&Body; 2], arms: [Vec2; 2]) -> Vec2 {
+pub(super) fn relative([a, b]: [&Body; 2], arms: [Vec2; 2]) -> Vec2 {
     Vec2::from(b.velocity.linear) + arms[1].perp() * b.velocity.angular
         - (Vec2::from(a.velocity.linear) + arms[0].perp() * a.velocity.angular)
+}
+
+pub(super) fn contact_coefficients(
+    a: Material2d,
+    b: Material2d,
+    rule: RestitutionCombine2d,
+) -> (f64, f64) {
+    (
+        (a.friction * b.friction).sqrt(),
+        rule.combine(a.restitution, b.restitution),
+    )
 }
 
 pub(super) fn closing_speed(bodies: [&Body; 2], arms: [Vec2; 2], normal: Vec2) -> f64 {

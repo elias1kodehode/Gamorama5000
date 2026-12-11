@@ -199,6 +199,7 @@ struct Body {
     force: Force2d,
     collider: Option<LocalId>,
     motion_revision: u32,
+    teleport_revision: u32,
     mass_revision: u32,
 }
 
@@ -243,7 +244,9 @@ pub struct PhysicsWorld2d {
     detection: collision::Detection,
     simulation: simulation::Simulation,
     contact_history: Option<events::ContactHistory>,
+    contact_details: Option<simulation::detail::DetailHistory>,
     spatial_results: Vec<query::QueryHit>,
+    geometry_results: Vec<query::GeometryHit2d>,
 }
 
 impl PhysicsWorld2d {
@@ -263,7 +266,9 @@ impl PhysicsWorld2d {
             detection: collision::Detection::default(),
             simulation,
             contact_history: None,
+            contact_details: None,
             spatial_results: Vec::new(),
+            geometry_results: Vec::new(),
         })
     }
 
@@ -310,6 +315,7 @@ impl PhysicsWorld2d {
             force: Force2d::default(),
             collider: None,
             motion_revision: 0,
+            teleport_revision: 0,
             mass_revision: 0,
         })?;
         Ok(BodyId {
@@ -418,6 +424,7 @@ impl PhysicsWorld2d {
         pose.validate()?;
         let body = self.bodies.get_mut(row);
         body.motion_revision = next_revision(body.motion_revision, true)?;
+        body.teleport_revision = body.motion_revision;
         body.pose = pose;
         if body.collider.is_some() {
             self.detection.invalidate_spatial();

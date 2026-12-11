@@ -10,6 +10,8 @@ mod interpolation;
 #[cfg(feature = "profiling")]
 mod interpolation_performance;
 
+mod queries_and_contacts;
+
 fn ms(value: u64) -> Duration {
     Duration::from_millis(value)
 }

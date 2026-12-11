@@ -586,6 +586,26 @@ semantics as a gameplay velocity edit and keeps scene, ECS and solver
 ownership boundaries intact.
 [Public behavior and examples](PHYSICS_MATERIALS_AND_IMPULSES.md)
 
+## Current-geometry queries and detailed contact delivery
+
+Keep the established point, region and segment API compatible. The
+additive typed API shares the production AABB tree, lazy synchronization,
+filtering and stable collider order. Overlap tests use checked primitive
+geometry and the solver's projection and rectangle-frame helpers.
+Fixed-orientation casts use analytic entry intervals for circles, rounded
+rectangles and boxes. A separate index would duplicate geometry refresh
+and create a second freshness contract. An exhaustive scan would give
+up existing sparse-scene pruning. Temporary colliders would add lifetime
+effects to queries and interact with existing simulation policy.
+
+Publish detailed contacts as an independent opt-in history. Capture
+pre-solve motion before warm starting and copy final velocity impulses
+after the solve. Publish only after the tick succeeds. The existing
+compact transition batches and solver rows keep their formats. Shape
+and explicit teleport revisions identify geometry invalidation without
+treating force, velocity or material edits as new impacts.
+[Query and detail contracts](PHYSICS_QUERIES_AND_CONTACTS.md)
+
 ## Future proposals
 
 Procedural audio extensions and explicit backend replacement remain

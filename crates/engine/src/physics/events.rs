@@ -3,11 +3,16 @@
 use std::cmp::Ordering;
 use std::mem::size_of;
 
+pub use super::simulation::detail::{
+    ContactEnd2d, ContactEndReason2d, ContactPhase2d, ContactPointMotion2d, DetailedContact2d,
+    DetailedContactBatch2d, DetailedContactStorage2d, EffectiveContactMaterial2d,
+    MAX_DETAILED_RECORDS, SolvedContactImpulse2d,
+};
 use super::{BodyId, ColliderPair, ContactKind, ContactManifold2d, PhysicsError, PhysicsWorld2d};
 
 pub const MAX_ACTIVE_PAIRS: usize = 262_144;
 pub const MAX_DELIVERED_EVENTS: usize = 524_288;
-const MAX_BATCHES: usize = 32;
+pub(super) const MAX_BATCHES: usize = 32;
 
 #[cfg(test)]
 mod tests;
@@ -253,7 +258,7 @@ impl PhysicsWorld2d {
     }
 }
 
-fn reserve<T>(
+pub(super) fn reserve<T>(
     buffer: &mut Vec<T>,
     required: usize,
     limit: usize,

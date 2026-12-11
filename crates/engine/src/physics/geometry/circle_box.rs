@@ -5,10 +5,7 @@ use super::shapes::{Box2, Circle, Error};
 pub fn contact(circle: Circle, rect: Box2) -> Result<Option<Manifold>, Error> {
     let center = rect.local_point(circle.center());
     let half = rect.half();
-    let closest = Vec2::new(
-        center.x.clamp(-half.x, half.x),
-        center.y.clamp(-half.y, half.y),
-    );
+    let closest = rect.clamp_local(center);
     let towards_box = closest - center;
 
     let (local_normal, box_point, feature, separation) = if let Some(normal) = towards_box.unit() {
