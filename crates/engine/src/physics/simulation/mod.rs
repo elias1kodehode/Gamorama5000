@@ -3,7 +3,9 @@ use std::mem::size_of;
 use std::time::{Duration, Instant};
 
 use super::collision::{CollisionStats, CollisionTimings};
-use super::{Body, BodyKind, PhysicsError, PhysicsWorld2d, Pose2d, Velocity2d};
+use super::{
+    Body, BodyKind, PhysicsError, PhysicsWorld2d, Pose2d, RestitutionCombine2d, Velocity2d,
+};
 
 mod cache;
 mod constraints;
@@ -148,6 +150,7 @@ pub struct StepTimings {
 #[derive(Default)]
 pub(super) struct Simulation {
     config: StepConfig2d,
+    restitution_combine: RestitutionCombine2d,
     tick: u64,
     backup: Vec<(Pose2d, Velocity2d)>,
     constraints: Constraints,
@@ -160,6 +163,21 @@ impl PhysicsWorld2d {
     }
     pub fn step_config(&self) -> StepConfig2d {
         self.simulation.config
+    }
+
+    /// Read the restitution combination rule for this world.
+    pub fn restitution_combine(&self) -> RestitutionCombine2d {
+        self.simulation.restitution_combine
+    }
+
+    /// Select the restitution combination rule for subsequent steps.
+    /// Changing it clears warm-start impulses and their support history.
+    /// Setting the current rule preserves history.
+    pub fn set_restitution_combine(&mut self, rule: RestitutionCombine2d) {
+        if self.simulation.restitution_combine != rule {
+            self.simulation.restitution_combine = rule;
+            self.simulation.cache.clear();
+        }
     }
 
     /// Update gravity for subsequent fixed steps.
@@ -349,7 +367,9 @@ impl Simulation {
         (report.detected, timings.detection) = world.detect_for_step(profile)?;
 
         let t = profile.then(Instant::now);
-        let work = self.constraints.prepare(world, self.config, budget)?;
+        let work =
+            self.constraints
+                .prepare(world, self.config, self.restitution_combine, budget)?;
         report.prepared_points = self.constraints.rows.len();
         report.velocity_work = work.velocity;
         if self.config.warm_start {

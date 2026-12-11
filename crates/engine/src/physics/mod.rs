@@ -7,10 +7,11 @@
 //! ```
 //! use gamorama5000_engine::physics::{
 //!     BodyDesc2d, BodyMode2d, ColliderDesc2d, Force2d, MassProperties2d,
-//!     PhysicsError, PhysicsWorld2d, Pose2d, Shape2d, Velocity2d,
+//!     PhysicsError, PhysicsWorld2d, Pose2d, RestitutionCombine2d, Shape2d, Velocity2d,
 //! };
 //!
 //! let mut world = PhysicsWorld2d::new()?;
+//! world.set_restitution_combine(RestitutionCombine2d::Minimum);
 //! let ball = world.create_body(BodyDesc2d {
 //!     pose: Pose2d { position: [0.0, 3.0], angle: 0.0 },
 //!     mode: BodyMode2d::Dynamic {
@@ -27,6 +28,10 @@
 //!     floor, ColliderDesc2d::new(Shape2d::Box { half_extents: [5.0, 0.5] }),
 //! )?;
 //! assert_eq!(world.body(ball)?.inertia, 0.25);
+//! world.apply_impulse(ball, [2.0, 0.0])?;
+//! world.apply_impulse_at_point(ball, [0.0, 1.0], [0.25, 3.0])?;
+//! world.apply_angular_impulse(ball, 0.25)?;
+//! assert_eq!(world.body(ball)?.velocity, Velocity2d { linear: [1.0, 0.5], angular: 2.0 });
 //! world.set_force(ball, Force2d { linear: [2.0, 0.0], torque: 0.0 })?;
 //! world.teleport(ball, Pose2d { position: [1.0, 3.0], angle: 0.0 })?;
 //! assert_eq!(world.body(ball)?.pose.position, [1.0, 3.0]);
@@ -198,6 +203,13 @@ struct Body {
 }
 
 impl Body {
+    fn replace_velocity(&mut self, velocity: Velocity2d) -> Result<(), PhysicsError> {
+        velocity.validate()?;
+        self.motion_revision = next_revision(self.motion_revision, self.velocity != velocity)?;
+        self.velocity = velocity;
+        Ok(())
+    }
+
     fn snapshot(self, token: NonZeroU64) -> BodyState2d {
         BodyState2d {
             kind: self.kind,
@@ -421,9 +433,83 @@ impl PhysicsWorld2d {
         if body.kind == BodyKind::Static {
             return Err(PhysicsError::BodyKindMismatch);
         }
-        value.validate()?;
-        body.motion_revision = next_revision(body.motion_revision, body.velocity != value)?;
-        body.velocity = value;
+        body.replace_velocity(value)
+    }
+
+    /// Apply a world-space linear impulse in N·s through the center of mass.
+    ///
+    /// Changes only linear velocity, by impulse divided by mass. Like other
+    /// impulses, it is immediate and leaves pose and persistent force intact.
+    ///
+    /// All impulse operations require a live dynamic body in this world.
+    /// An immovable body returns [`PhysicsError::BodyKindMismatch`]. An
+    /// invalid input or resulting velocity returns [`PhysicsError::InvalidNumber`].
+    /// Rejected operations leave the body untouched. A change to velocity
+    /// invalidates warm-start history at that endpoint. Zero impulses are no-ops.
+    pub fn apply_impulse(&mut self, id: BodyId, impulse: [f64; 2]) -> Result<(), PhysicsError> {
+        self.apply_linear_impulse(id, impulse, None)
+    }
+
+    /// Apply a world-space linear impulse in N·s at a world-space point in meters.
+    ///
+    /// Changes linear velocity and adds `(point - center) × impulse / inertia`
+    /// to angular velocity. Positive angular velocity is counterclockwise.
+    /// The point can lie outside the collider, within ±100,000 m per axis.
+    pub fn apply_impulse_at_point(
+        &mut self,
+        id: BodyId,
+        impulse: [f64; 2],
+        point: [f64; 2],
+    ) -> Result<(), PhysicsError> {
+        self.apply_linear_impulse(id, impulse, Some(point))
+    }
+
+    /// Apply angular impulse in N·m·s (positive counterclockwise).
+    ///
+    /// Changes only angular velocity, by angular impulse divided by the
+    /// current centered inertia.
+    pub fn apply_angular_impulse(&mut self, id: BodyId, impulse: f64) -> Result<(), PhysicsError> {
+        let row = self.body_index(id)?;
+        let body = self.bodies.get_mut(row);
+        if body.kind != BodyKind::Dynamic {
+            return Err(PhysicsError::BodyKindMismatch);
+        }
+        if !impulse.is_finite() {
+            return Err(PhysicsError::InvalidNumber("angular impulse"));
+        }
+        let mut velocity = body.velocity;
+        velocity.angular += impulse * body.inertia.recip();
+        if velocity != body.velocity {
+            body.replace_velocity(velocity)?;
+        }
+        Ok(())
+    }
+
+    fn apply_linear_impulse(
+        &mut self,
+        id: BodyId,
+        impulse: [f64; 2],
+        point: Option<[f64; 2]>,
+    ) -> Result<(), PhysicsError> {
+        use geometry::Vec2;
+
+        let row = self.body_index(id)?;
+        let body = self.bodies.get_mut(row);
+        let mass = body.mass.ok_or(PhysicsError::BodyKindMismatch)?;
+        let impulse = Vec2::from(impulse);
+        if !impulse.finite() {
+            return Err(PhysicsError::InvalidNumber("linear impulse"));
+        }
+        let mut velocity = body.velocity;
+        velocity.linear = (Vec2::from(velocity.linear) + impulse * mass.mass.recip()).into();
+        if let Some(point) = point {
+            types::bounded(point, types::MAX_CENTER, "impulse point")?;
+            let arm = Vec2::from(point) - Vec2::from(body.pose.position);
+            velocity.angular += arm.cross(impulse) * body.inertia.recip();
+        }
+        if velocity != body.velocity {
+            body.replace_velocity(velocity)?;
+        }
         Ok(())
     }
 

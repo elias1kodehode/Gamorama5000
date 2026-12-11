@@ -19,6 +19,8 @@ mod interpolation_demo;
 mod offscreen_demo;
 mod physics_demo;
 mod physics_lab;
+#[cfg(feature = "text")]
+mod physics_materials_demo;
 mod physics_scene_demo;
 #[cfg(feature = "text")]
 mod presentation_lab;
@@ -58,6 +60,7 @@ fn main() -> ExitCode {
             | "--physics-scene"
             | "--physics-interaction"
             | "--physics-lab"
+            | "--physics-materials"
             | "--assets"
             | "--audio"
             | "--audio-spatial"
@@ -72,6 +75,9 @@ fn main() -> ExitCode {
                 "--interpolation-demo compares latest and fixed-step interpolated physics poses (text feature)."
             );
             println!("--physics-lab opens the interactive 2D physics laboratory.");
+            println!(
+                "--physics-materials compares restitution policies and impulses (text feature)."
+            );
             println!(
                 "--presentation-lab [--redraw-hz 30|60|120|240] opens the integrated laboratory (text feature)."
             );
@@ -124,6 +130,13 @@ fn main() -> ExitCode {
         Some("--ecs") => return ecs_demo::run(config),
         Some("--physics") => return physics_demo::run(config),
         Some("--physics-lab") => return physics_lab::run(config, arguments),
+        #[cfg(feature = "text")]
+        Some("--physics-materials") => return exit_with(physics_materials_demo::run(config)),
+        #[cfg(not(feature = "text"))]
+        Some("--physics-materials") => {
+            eprintln!("The physics materials demonstration requires the text feature.");
+            return ExitCode::FAILURE;
+        }
         Some("--physics-scene" | "--physics-interaction") => {
             return physics_scene_demo::run(
                 config,

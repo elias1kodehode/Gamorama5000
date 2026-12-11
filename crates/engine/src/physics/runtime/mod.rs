@@ -13,7 +13,8 @@ use crate::ecs::{
 
 use super::{
     BodyDesc2d, BodyId, BodyState2d, ColliderDesc2d, ColliderId, Force2d, MassProperties2d,
-    PhysicsError, PhysicsWorld2d, Pose2d, StepConfig2d, StepReport, Velocity2d,
+    PhysicsError, PhysicsWorld2d, Pose2d, RestitutionCombine2d, StepConfig2d, StepReport,
+    Velocity2d,
 };
 
 mod history;
@@ -205,6 +206,23 @@ impl TickInputs<'_> {
     pub fn set_force(&mut self, id: BodyId, force: Force2d) -> Result<(), PhysicsError> {
         self.0.set_force(id, force)
     }
+    /// Apply an immediate center-of-mass impulse in world-space N·s.
+    pub fn apply_impulse(&mut self, id: BodyId, impulse: [f64; 2]) -> Result<(), PhysicsError> {
+        self.0.apply_impulse(id, impulse)
+    }
+    /// Apply an immediate impulse in world-space N·s at a point in world meters.
+    pub fn apply_impulse_at_point(
+        &mut self,
+        id: BodyId,
+        impulse: [f64; 2],
+        point: [f64; 2],
+    ) -> Result<(), PhysicsError> {
+        self.0.apply_impulse_at_point(id, impulse, point)
+    }
+    /// Apply an immediate angular impulse in N·m·s, positive counterclockwise.
+    pub fn apply_angular_impulse(&mut self, id: BodyId, impulse: f64) -> Result<(), PhysicsError> {
+        self.0.apply_angular_impulse(id, impulse)
+    }
 }
 
 /// Owns the ECS, the physical world and the sole entity/body binding registry.
@@ -290,6 +308,11 @@ impl PhysicsRuntime2d {
 
     pub fn set_gravity(&mut self, gravity: [f64; 2]) -> Result<(), PhysicsError> {
         self.physics.set_gravity(gravity)
+    }
+
+    /// Select the world's restitution rule for subsequent ticks.
+    pub fn set_restitution_combine(&mut self, rule: RestitutionCombine2d) {
+        self.physics.set_restitution_combine(rule);
     }
 
     pub fn set_solver_iterations(

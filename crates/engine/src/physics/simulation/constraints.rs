@@ -4,7 +4,8 @@ use super::{StepConfig2d, reserve};
 use crate::physics::geometry::{self, Manifold, Vec2};
 use crate::physics::storage::{Dense, LocalId};
 use crate::physics::{
-    Body, ContactFeature, ContactKind, PhysicsError, PhysicsWorld2d, Pose2d, Shape2d,
+    Body, ContactFeature, ContactKind, PhysicsError, PhysicsWorld2d, Pose2d, RestitutionCombine2d,
+    Shape2d,
 };
 
 pub(super) const MAX_ROWS: usize = 65_536;
@@ -137,6 +138,7 @@ impl Constraints {
         &mut self,
         world: &PhysicsWorld2d,
         config: StepConfig2d,
+        restitution_combine: RestitutionCombine2d,
         budget: Budget,
     ) -> Result<Work, PhysicsError> {
         self.groups.clear();
@@ -176,7 +178,8 @@ impl Constraints {
             let inverse = bodies.map(Inverse::from_body);
             let normal = Vec2::from(m.normal);
             let friction = (a.desc.material.friction * b.desc.material.friction).sqrt();
-            let restitution = a.desc.material.restitution.max(b.desc.material.restitution);
+            let restitution = restitution_combine
+                .combine(a.desc.material.restitution, b.desc.material.restitution);
             let stamps = std::array::from_fn(|i| {
                 let c = [a, b][i];
                 let body = bodies[i];

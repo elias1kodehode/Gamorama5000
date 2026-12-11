@@ -560,6 +560,32 @@ independent of the world panel. Destination changes reuse compatible
 fixed-size attachments and leave historical snapshots intact.
 [Native viewport contract](NATIVE_VIEWPORT_PRESENTATION.md#application-defined-world-panel)
 
+## Physics restitution settings and gameplay impulses
+
+Store the restitution rule with the world's fixed-step simulation state
+and expose it through a typed getter and setter. The world already owns
+the solver and its warm-start cache. The solver reads one rule for all
+contacts in a tick. Maximum preserves the established result. A rule
+change clears warm-start entries, including retained support evidence.
+The existing `StepConfig2d`, collider descriptors and version 1 scene data
+retain their layouts and meanings.
+
+Per-material rules would require policy metadata on each collider and a
+priority rule when colliders disagree. Pair overrides would require
+stable material identities and a pair table. The current engine stores
+validated coefficient values directly on colliders. The world setting
+fits that model and meets the demonstrated use case. Friction stays
+geometric-mean, which preserves the zero-friction property and previously
+tuned surfaces. The same world scope could accommodate a separately
+approved friction rule if a use case emerges.
+
+Expose immediate impulses on the world and its existing restricted tick
+inputs. Publish changed velocities through the normal validation and
+motion-revision path. This gives contact caches the same invalidation
+semantics as a gameplay velocity edit and keeps scene, ECS and solver
+ownership boundaries intact.
+[Public behavior and examples](PHYSICS_MATERIALS_AND_IMPULSES.md)
+
 ## Future proposals
 
 Procedural audio extensions and explicit backend replacement remain

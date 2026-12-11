@@ -86,9 +86,11 @@ asymmetric lever arm for flat contacts, which is an explicit property
 of that approximation.
 
 Before any impulses, set `target = −e vn0` if `vn0 < −1 m/s`,
-otherwise zero. Combine restitution with the maximum and friction
-with the geometric mean. Choose the larger restitution so a bouncy
-body can rebound from an ordinary static floor. The geometric mean
+otherwise zero. These solver comparisons use maximum restitution and
+geometric-mean friction. Production worlds default to the same rules
+and allow selecting another restitution rule.
+[Production material policies](PHYSICS_MATERIALS_AND_IMPULSES.md)
+The geometric mean
 makes a frictionless material remove tangential coupling. The
 threshold suppresses small resting gravity steps, including at 30 Hz.
 Impacts exceeding it can occur on a persistent point. Any cached

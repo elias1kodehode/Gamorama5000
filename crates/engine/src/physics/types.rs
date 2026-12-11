@@ -155,6 +155,32 @@ pub struct Material2d {
     pub restitution: f64,
 }
 
+/// World-wide rule for mixing two validated restitution coefficients in `0..=1`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RestitutionCombine2d {
+    /// Use the larger coefficient.
+    #[default]
+    Maximum,
+    /// Use the smaller coefficient.
+    Minimum,
+    /// Use the arithmetic mean.
+    Average,
+    /// Use the product.
+    Multiply,
+}
+
+impl RestitutionCombine2d {
+    pub(super) fn combine(self, a: f64, b: f64) -> f64 {
+        match self {
+            Self::Maximum => a.max(b),
+            Self::Minimum => a.min(b),
+            Self::Average => (a + b) * 0.5,
+            Self::Multiply => a * b,
+        }
+    }
+}
+
 impl Default for Material2d {
     fn default() -> Self {
         Self {
@@ -220,7 +246,7 @@ pub struct ColliderState2d {
     pub desc: ColliderDesc2d,
 }
 
-fn bounded<const N: usize>(
+pub(super) fn bounded<const N: usize>(
     values: [f64; N],
     abs: f64,
     field: &'static str,

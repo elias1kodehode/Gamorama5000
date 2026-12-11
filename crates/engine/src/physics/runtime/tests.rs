@@ -361,6 +361,38 @@ fn publishes_last_success_on_late_failure_then_recovers_without_replaying() {
 }
 
 #[test]
+fn immediate_and_tick_boundary_impulses_use_the_same_body_state() {
+    let mut runtime = runtime([0.0; 2]);
+    let (entity, id) = runtime
+        .spawn_bound(desc([0.0; 2], dynamic()), None)
+        .unwrap();
+    let before = runtime.presentation(entity).unwrap();
+    runtime.set_restitution_combine(RestitutionCombine2d::Average);
+    assert_eq!(
+        runtime.physics().restitution_combine(),
+        RestitutionCombine2d::Average
+    );
+    runtime.inputs().apply_impulse(id, [1.0, 0.0]).unwrap();
+    assert_eq!(runtime.presentation(entity), Some(before));
+    let report = runtime
+        .update(ms(50), false, |inputs| {
+            if inputs.completed_ticks() == 0 {
+                inputs.apply_impulse_at_point(id, [2.0, 0.0], [0.0, -0.5])?;
+                inputs.apply_angular_impulse(id, 1.0)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert!(report.failure.is_none());
+    assert_eq!(report.schedule.completed, 3);
+    let body = runtime.physics().body(id).unwrap();
+    assert_eq!(body.velocity.linear, [3.0, 0.0]);
+    assert_eq!(body.velocity.angular, 2.0);
+    assert!((body.pose.position[0] - 0.15).abs() < 1e-12);
+    assert!((body.pose.angle - 0.1).abs() < 1e-12);
+}
+
+#[test]
 fn integrated_fixture_replays_and_publishes_static_dynamic_and_kinematic_poses() {
     fn replay() -> Vec<(PresentationPose2d, Velocity2d)> {
         let mut r = runtime([0.0, -9.81]);

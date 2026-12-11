@@ -41,9 +41,11 @@ but have zero inverse mass/inertia. Retain only a single signed turn
 when angles leave ±2π. Unsupported velocities, positions and
 nonrepresentable results produce errors.
 
-Physical impulses share the midpoint of the separate surface
-witnesses and preserve their body-local anchors. Restitution is the
-maximum material value with a strict closing threshold of 1 m/s.
+Solver impulses share the midpoint of the separate surface witnesses and
+preserve their body-local anchors. The world combines the two restitution
+coefficients once per manifold. Maximum is the default, and all rules use
+a strict closing threshold of 1 m/s.
+[Restitution policy and gameplay impulses](PHYSICS_MATERIALS_AND_IMPULSES.md)
 With warm starting enabled, a closing corner in a two-point manifold
 can lose its positive restitution target when the other row supplies
 retained support. That other row must currently have zero target and

@@ -49,8 +49,13 @@ fn config() -> StepConfig2d {
 fn prepared(world: &mut PhysicsWorld2d) -> Constraints {
     world.detect_for_step(false).unwrap();
     let mut rows = Constraints::default();
-    rows.prepare(world, world.step_config(), Budget::default())
-        .unwrap();
+    rows.prepare(
+        world,
+        world.step_config(),
+        world.restitution_combine(),
+        Budget::default(),
+    )
+    .unwrap();
     rows
 }
 
@@ -172,6 +177,38 @@ fn support_restitution_threshold_and_endpoint_orientation() {
             }
         }
     }
+}
+
+#[test]
+fn changing_restitution_rules_clears_support_and_the_new_rule_can_rebuild_it() {
+    use crate::physics::RestitutionCombine2d::*;
+
+    let (mut world, _, hit) = corner(1.25, 1.0, false, BodyMode2d::Static);
+    world.set_restitution_combine(Maximum);
+    let mut rows = prepared(&mut world);
+    assert_eq!(classify(&world, &mut rows, config().gravity).cache_hits, 1);
+    assert_eq!(rows.rows[hit].target, 0.0);
+
+    let support = &world.simulation.cache.previous[0];
+    let support = Entry {
+        key: support.key,
+        stamps: support.stamps,
+        anchors: support.anchors,
+        normal: support.normal,
+        impulse: support.impulse,
+        zero_restitution_target: support.zero_restitution_target,
+    };
+    world.set_restitution_combine(Multiply);
+    let mut rows = prepared(&mut world);
+    let expected = 1.25 * (0.65 * 0.65);
+    assert_eq!(classify(&world, &mut rows, config().gravity).cache_hits, 0);
+    assert_eq!(rows.rows[hit].target, expected);
+
+    world.simulation.cache.previous.push(support);
+    let mut rows = prepared(&mut world);
+    assert_eq!(rows.rows[hit].target, expected);
+    assert_eq!(classify(&world, &mut rows, config().gravity).cache_hits, 1);
+    assert_eq!(rows.rows[hit].target, 0.0);
 }
 
 #[test]

@@ -23,7 +23,9 @@ that remain until explicitly overwritten. Each successful simulation
 step applies the same stored force and torque. Teleport replaces pose
 as a discontinuity, preserves velocity and force, and advances a checked
 motion revision even when the pose matches. A changed external velocity
-advances that revision for dynamic and kinematic bodies.
+advances that revision for dynamic and kinematic bodies. The public
+impulse methods use the same path and change dynamic-body velocity
+immediately. [Impulse API](PHYSICS_MATERIALS_AND_IMPULSES.md#instantaneous-impulses)
 
 One centered collider can attach to a body. Attachment rejects an
 occupied body. Body, collider and center-of-mass origins coincide.
@@ -81,7 +83,7 @@ fixed stepping and response. [Production collision detection](PHYSICS_COLLISION.
 3. Use `body`, `collider` or `bodies` to read snapshots. Access by handle
    takes constant-time slot resolution. The iterator visits dense rows
    and its order may change when a body is destroyed.
-4. Use `teleport`, `set_velocity`, `set_force`, `set_mass` and
+4. Use `teleport`, `set_velocity`, `set_force`, `apply_impulse`, `set_mass` and
    `edit_collider` to change world state. For a material- or filter-only
    edit, obtain the current collider descriptor and replace the
    desired fields. One checked call publishes all descriptor changes.

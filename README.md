@@ -411,6 +411,16 @@ Use H to cycle collider, velocity and bounds overlays. The console
 reports tool settings, selected bodies, sensor counts and CPU timings.
 [Full controls, stress presets, and native evidence](docs/PHYSICS_LAB.md)
 
+### Physics materials and impulses sandbox
+
+```powershell
+cargo run --offline --locked --release -p gamorama5000-sandbox --features text -- --physics-materials
+```
+
+Compare four restitution rules side by side and apply center, off-center
+and angular impulses to equal-sized boxes of different masses.
+[Controls and public API](docs/PHYSICS_MATERIALS_AND_IMPULSES.md)
+
 ### File-backed texture demo
 
 ```powershell
