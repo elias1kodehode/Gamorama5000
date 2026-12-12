@@ -1,11 +1,13 @@
 use std::mem::size_of;
 
+use super::execution::ActiveExecution;
+use super::islands::{ParallelSolverStats2d, ParallelSolverTimings2d};
 use super::{StepConfig2d, reserve};
 use crate::physics::geometry::{self, Manifold, Vec2};
 use crate::physics::storage::{Dense, LocalId};
 use crate::physics::{
     Body, ColliderPair, ContactFeature, ContactKind, ContactManifold2d, Material2d, PhysicsError,
-    PhysicsWorld2d, Pose2d, RestitutionCombine2d, Shape2d,
+    PhysicsWorld2d, Pose2d, RestitutionCombine2d, Shape2d, Velocity2d,
 };
 
 pub(super) const MAX_ROWS: usize = 65_536;
@@ -117,6 +119,7 @@ pub(super) struct Group {
     pub len: usize,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct Row {
     pub features: [ContactFeature; 2],
     pub anchors: [Vec2; 2],
@@ -249,37 +252,29 @@ impl Constraints {
     pub fn sweep(&mut self, bodies: &mut Dense<Body>) -> Result<(), PhysicsError> {
         for group in &self.groups {
             let [a, b] = endpoints(bodies, group.indices)?;
-            let n = group.normal;
-            let t = n.perp();
-            for row in &mut self.rows[group.first..group.first + group.len] {
-                let vn = relative([a, b], row.arms).dot(n);
-                let accumulated = row.impulse.normal + (row.target - vn) * row.effective[0];
-                if !accumulated.is_finite() {
-                    return Err(PhysicsError::SimulationNumerical("normal impulse"));
-                }
-                let normal = accumulated.max(0.0);
-                apply(
-                    [a, b],
-                    group.inverse,
-                    row.arms,
-                    n * (normal - row.impulse.normal),
-                );
+            group.velocity_kernel().solve(
+                [&mut a.velocity, &mut b.velocity],
+                &mut self.rows[group.first..group.first + group.len],
+            )?;
+        }
+        Ok(())
+    }
 
-                let vt = relative([a, b], row.arms).dot(t);
-                let accumulated = row.impulse.tangent - vt * row.effective[1];
-                let bound = group.friction * normal;
-                if !accumulated.is_finite() || !bound.is_finite() {
-                    return Err(PhysicsError::SimulationNumerical("tangent impulse"));
-                }
-                let tangent = accumulated.clamp(-bound, bound);
-                apply(
-                    [a, b],
-                    group.inverse,
-                    row.arms,
-                    t * (tangent - row.impulse.tangent),
-                );
-                row.impulse = Impulse { normal, tangent };
-            }
+    pub(super) fn solve_velocity(
+        &mut self,
+        world: &mut PhysicsWorld2d,
+        iterations: usize,
+        execution: Option<&mut ActiveExecution<'_>>,
+        profile: bool,
+        diagnostics: (&mut ParallelSolverStats2d, &mut ParallelSolverTimings2d),
+    ) -> Result<(), PhysicsError> {
+        if let Some((pool, enabled)) = execution.and_then(ActiveExecution::solver)
+            && pool.solve(world, self, iterations, profile, enabled, diagnostics)?
+        {
+            return Ok(());
+        }
+        for _ in 0..iterations {
+            self.sweep(&mut world.bodies)?;
         }
         Ok(())
     }
@@ -297,12 +292,69 @@ impl Constraints {
 }
 
 impl Group {
+    pub(super) fn velocity_kernel(&self) -> VelocityKernel {
+        VelocityKernel {
+            normal: self.normal,
+            inverse: self.inverse,
+            friction: self.friction,
+        }
+    }
+
     pub(super) fn manifold(&self, poses: [Pose2d; 2]) -> Result<Option<Manifold>, PhysicsError> {
         let [sa, sb] = [
             geometry::shape(poses[0], self.shapes[0])?,
             geometry::shape(poses[1], self.shapes[1])?,
         ];
         Ok(geometry::contact(self.ids[0], sa, self.ids[1], sb)?)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct VelocityKernel {
+    normal: Vec2,
+    inverse: [Inverse; 2],
+    friction: f64,
+}
+
+impl VelocityKernel {
+    #[inline]
+    pub(super) fn solve(
+        self,
+        [a, b]: [&mut Velocity2d; 2],
+        rows: &mut [Row],
+    ) -> Result<(), PhysicsError> {
+        let n = self.normal;
+        let t = n.perp();
+        for row in rows {
+            let vn = relative_velocity([*a, *b], row.arms).dot(n);
+            let accumulated = row.impulse.normal + (row.target - vn) * row.effective[0];
+            if !accumulated.is_finite() {
+                return Err(PhysicsError::SimulationNumerical("normal impulse"));
+            }
+            let normal = accumulated.max(0.0);
+            apply_velocity(
+                [a, b],
+                self.inverse,
+                row.arms,
+                n * (normal - row.impulse.normal),
+            );
+
+            let vt = relative_velocity([*a, *b], row.arms).dot(t);
+            let accumulated = row.impulse.tangent - vt * row.effective[1];
+            let bound = self.friction * normal;
+            if !accumulated.is_finite() || !bound.is_finite() {
+                return Err(PhysicsError::SimulationNumerical("tangent impulse"));
+            }
+            let tangent = accumulated.clamp(-bound, bound);
+            apply_velocity(
+                [a, b],
+                self.inverse,
+                row.arms,
+                t * (tangent - row.impulse.tangent),
+            );
+            row.impulse = Impulse { normal, tangent };
+        }
+        Ok(())
     }
 }
 
@@ -322,8 +374,12 @@ pub(super) fn effective_inverse_mass(
 }
 
 pub(super) fn relative([a, b]: [&Body; 2], arms: [Vec2; 2]) -> Vec2 {
-    Vec2::from(b.velocity.linear) + arms[1].perp() * b.velocity.angular
-        - (Vec2::from(a.velocity.linear) + arms[0].perp() * a.velocity.angular)
+    relative_velocity([a.velocity, b.velocity], arms)
+}
+
+fn relative_velocity([a, b]: [Velocity2d; 2], arms: [Vec2; 2]) -> Vec2 {
+    Vec2::from(b.linear) + arms[1].perp() * b.angular
+        - (Vec2::from(a.linear) + arms[0].perp() * a.angular)
 }
 
 pub(super) fn contact_coefficients(
@@ -352,13 +408,22 @@ pub(super) fn endpoints(
         ))
 }
 
-pub(super) fn apply(bodies: [&mut Body; 2], inverse: [Inverse; 2], arms: [Vec2; 2], impulse: Vec2) {
-    for (i, body) in bodies.into_iter().enumerate() {
+pub(super) fn apply([a, b]: [&mut Body; 2], inverse: [Inverse; 2], arms: [Vec2; 2], impulse: Vec2) {
+    apply_velocity([&mut a.velocity, &mut b.velocity], inverse, arms, impulse);
+}
+
+fn apply_velocity(
+    velocities: [&mut Velocity2d; 2],
+    inverse: [Inverse; 2],
+    arms: [Vec2; 2],
+    impulse: Vec2,
+) {
+    for (i, velocity) in velocities.into_iter().enumerate() {
         let mass = inverse[i];
         if mass.mass > 0.0 {
             let signed = if i == 0 { -impulse } else { impulse };
-            body.velocity.linear = (Vec2::from(body.velocity.linear) + signed * mass.mass).into();
-            body.velocity.angular += mass.inertia * arms[i].cross(signed);
+            velocity.linear = (Vec2::from(velocity.linear) + signed * mass.mass).into();
+            velocity.angular += mass.inertia * arms[i].cross(signed);
         }
     }
 }

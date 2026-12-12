@@ -79,6 +79,7 @@ fn main() -> ExitCode {
             | "--physics-performance"
             | "--physics-ccd-scalability"
             | "--physics-parallel"
+            | "--physics-parallel-solver"
             | "--assets"
             | "--audio"
             | "--audio-spatial"
@@ -116,6 +117,7 @@ fn main() -> ExitCode {
             println!(
                 "--physics-parallel opens the geometry and prediction labs (text and profiling features)."
             );
+            println!("--physics-parallel-solver opens the constraint island laboratory.");
             println!(
                 "--presentation-lab [--redraw-hz 30|60|120|240] opens the integrated laboratory (text feature)."
             );
@@ -207,8 +209,17 @@ fn main() -> ExitCode {
         Some("--physics-parallel") => {
             return physics_performance_demo::parallel::launch_lab(config, arguments);
         }
+        #[cfg(all(feature = "text", feature = "profiling"))]
+        Some("--physics-parallel-solver") => {
+            return physics_performance_demo::solver::launch(config, arguments);
+        }
         #[cfg(not(all(feature = "text", feature = "profiling")))]
-        Some("--physics-performance" | "--physics-ccd-scalability" | "--physics-parallel") => {
+        Some(
+            "--physics-performance"
+            | "--physics-ccd-scalability"
+            | "--physics-parallel"
+            | "--physics-parallel-solver",
+        ) => {
             eprintln!("Physics performance labs require the text and profiling features.");
             return ExitCode::FAILURE;
         }

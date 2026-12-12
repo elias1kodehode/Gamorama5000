@@ -34,6 +34,29 @@ pub(super) struct Cache {
 }
 
 impl Cache {
+    #[cfg(test)]
+    pub(super) fn compare_replay(&self, other: &Self) {
+        assert_eq!(self.previous.len(), other.previous.len());
+        for (a, b) in self.previous.iter().zip(&other.previous) {
+            assert!(a.key == b.key && a.stamps == b.stamps);
+            let bits = |entry: &Entry| {
+                [
+                    entry.anchors[0].x,
+                    entry.anchors[0].y,
+                    entry.anchors[1].x,
+                    entry.anchors[1].y,
+                    entry.normal.x,
+                    entry.normal.y,
+                    entry.impulse.normal,
+                    entry.impulse.tangent,
+                ]
+                .map(f64::to_bits)
+            };
+            assert_eq!(bits(a), bits(b));
+            assert_eq!(a.zero_restitution_target, b.zero_restitution_target);
+        }
+    }
+
     pub(super) fn copy_persistent(&self) -> Result<Self, PhysicsError> {
         Ok(Self {
             previous: crate::physics::snapshot::copy_slice(&self.previous)?,

@@ -12,6 +12,11 @@ use std::time::{Duration, Instant};
 
 use super::angular::{self, AngularPair, Prediction, Window};
 use super::{CcdStats, PhysicsError, elapsed};
+use crate::physics::PhysicsWorld2d;
+use crate::physics::simulation::constraints::Constraints;
+use crate::physics::simulation::islands::{
+    IslandBatch, IslandWorkspace, ParallelSolverStats2d, ParallelSolverTimings2d,
+};
 
 const STACK_BYTES: usize = 1024 * 1024;
 const MAX_WORKERS: usize = 24;
@@ -71,6 +76,7 @@ pub struct GeometryExecutor2d {
     workers: Vec<Worker>,
     pub(super) tasks: Vec<AngularPair>,
     pub(super) output: Vec<Evaluation>,
+    pub(in crate::physics::simulation) islands: IslandWorkspace,
     #[cfg(test)]
     pub(super) disturb: bool,
     #[cfg(test)]
@@ -92,6 +98,7 @@ impl GeometryExecutor2d {
             workers: Vec::new(),
             tasks: Vec::new(),
             output: Vec::new(),
+            islands: IslandWorkspace::default(),
             #[cfg(test)]
             disturb: false,
             #[cfg(test)]
@@ -181,7 +188,7 @@ impl GeometryExecutor2d {
                 .send
                 .as_ref()
                 .unwrap()
-                .send(std::mem::take(&mut worker.chunk))
+                .send(Task::Geometry(std::mem::take(&mut worker.chunk)))
                 .is_err()
             {
                 break;
@@ -193,7 +200,7 @@ impl GeometryExecutor2d {
         let mut failed = sent != active;
         for worker in &mut workers[..sent] {
             match worker.receive.recv() {
-                Ok(mut chunk) => {
+                Ok(Task::Geometry(mut chunk)) => {
                     failed |= chunk.failed;
                     stats.peak_worker_samples = stats.peak_worker_samples.max(chunk.samples);
                     timings.worker_sum += chunk.elapsed;
@@ -203,7 +210,7 @@ impl GeometryExecutor2d {
                     self.output.append(&mut chunk.output);
                     worker.chunk = chunk;
                 }
-                Err(_) => failed = true,
+                _ => failed = true,
             }
         }
         timings.wait += elapsed(begin);
@@ -213,6 +220,100 @@ impl GeometryExecutor2d {
             return Err(PhysicsError::GeometryWorkerFailed);
         }
         Ok(())
+    }
+
+    pub(in crate::physics::simulation) fn solver_reserved_bytes(&self) -> usize {
+        self.islands.reserved_bytes()
+            + self
+                .workers
+                .iter()
+                .map(|worker| worker.island.reserved_bytes())
+                .sum::<usize>()
+    }
+
+    #[cfg(test)]
+    pub(in crate::physics::simulation) fn close_worker(&mut self, index: usize) {
+        self.workers[index].send.take();
+    }
+
+    pub(in crate::physics::simulation) fn solve(
+        &mut self,
+        world: &mut PhysicsWorld2d,
+        constraints: &mut Constraints,
+        iterations: usize,
+        profile: bool,
+        enabled: bool,
+        (stats, timings): (&mut ParallelSolverStats2d, &mut ParallelSolverTimings2d),
+    ) -> Result<bool, PhysicsError> {
+        let count = self.islands.plan(
+            world,
+            constraints,
+            iterations,
+            if enabled { self.workers.len() } else { 0 },
+            profile,
+            (stats, timings),
+        )?;
+        if count == 0 {
+            return Ok(false);
+        }
+        let workers = &mut self.workers[..count];
+        let started = profile.then(Instant::now);
+        self.islands.gather(
+            world,
+            constraints,
+            workers.iter_mut().map(|worker| &mut worker.island),
+            iterations,
+        )?;
+        timings.gather += elapsed(started);
+
+        let started = profile.then(Instant::now);
+        let mut sent = 0;
+        for worker in workers.iter_mut() {
+            let work = Task::Solve(std::mem::take(&mut worker.island), profile);
+            if !worker
+                .send
+                .as_ref()
+                .is_some_and(|send| send.send(work).is_ok())
+            {
+                break;
+            }
+            sent += 1;
+        }
+        timings.dispatch += elapsed(started);
+        let started = profile.then(Instant::now);
+        let mut failed = sent != count;
+        let mut error = None;
+        for worker in &mut workers[..sent] {
+            match worker.receive.recv() {
+                Ok(Task::Solve(mut batch, _)) => {
+                    failed |= batch.panicked;
+                    if let Some(candidate) = batch.error.take()
+                        && error
+                            .as_ref()
+                            .is_none_or(|&(i, row, _)| (candidate.0, candidate.1) < (i, row))
+                    {
+                        error = Some(candidate);
+                    }
+                    timings.worker_sum += batch.time;
+                    timings.worker_peak = timings.worker_peak.max(batch.time);
+                    worker.island = batch;
+                }
+                _ => failed = true,
+            }
+        }
+        timings.wait += elapsed(started);
+        if failed {
+            return Err(PhysicsError::SolverWorkerFailed);
+        }
+        if let Some((_, _, error)) = error {
+            return Err(error);
+        }
+        let started = profile.then(Instant::now);
+        for worker in workers {
+            worker.island.scatter(&mut world.bodies, constraints);
+        }
+        timings.scatter += elapsed(started);
+        Ok(true)
     }
 }
 
@@ -227,24 +328,33 @@ impl Drop for GeometryExecutor2d {
     }
 }
 
+enum Task {
+    Geometry(Chunk),
+    Solve(IslandBatch, bool),
+}
+
 struct Worker {
-    send: Option<SyncSender<Chunk>>,
-    receive: Receiver<Chunk>,
+    send: Option<SyncSender<Task>>,
+    receive: Receiver<Task>,
     chunk: Chunk,
+    island: IslandBatch,
     thread: JoinHandle<()>,
 }
 
 impl Worker {
     fn start(index: usize) -> io::Result<Self> {
-        let (send, commands) = mpsc::sync_channel::<Chunk>(1);
+        let (send, commands) = mpsc::sync_channel::<Task>(1);
         let (results, receive) = mpsc::sync_channel(1);
         let thread = thread::Builder::new()
             .stack_size(STACK_BYTES)
-            .name(format!("physics-angular-{index}"))
+            .name(format!("physics-worker-{index}"))
             .spawn(move || {
-                while let Ok(mut chunk) = commands.recv() {
-                    chunk.evaluate();
-                    if results.send(chunk).is_err() {
+                while let Ok(mut task) = commands.recv() {
+                    match &mut task {
+                        Task::Geometry(chunk) => chunk.evaluate(),
+                        Task::Solve(batch, profile) => batch.solve(*profile),
+                    }
+                    if results.send(task).is_err() {
                         return;
                     }
                 }
@@ -253,6 +363,7 @@ impl Worker {
             send: Some(send),
             receive,
             chunk: Chunk::default(),
+            island: IslandBatch::default(),
             thread,
         })
     }

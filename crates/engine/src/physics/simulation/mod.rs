@@ -11,11 +11,17 @@ mod cache;
 pub mod ccd;
 mod constraints;
 pub(super) mod detail;
+pub(super) mod execution;
+mod islands;
 mod position;
 pub(super) mod sensors;
 use cache::Cache;
 use ccd::{Ccd, CcdConfig2d, CcdStats, CcdTimings, GeometryExecutor2d};
 use constraints::{Budget, Constraints};
+use execution::{ActiveExecution, PhysicsExecutor2d};
+pub use islands::{
+    ParallelSolverStats2d, ParallelSolverTimings2d, SolverIslandBody2d, SolverIslandContact2d,
+};
 use sensors::{ContinuousSensorStats2d, Segment, Sensors};
 
 pub(super) const MAX_BODIES: usize = 100_000;
@@ -131,6 +137,7 @@ pub struct StepReport {
     pub storage: StepStorage,
     pub scratch_grew: bool,
     pub ccd: CcdStats,
+    pub solver: ParallelSolverStats2d,
     pub sensors: ContinuousSensorStats2d,
 }
 
@@ -151,8 +158,10 @@ pub struct StepTimings {
     pub publication: Duration,
     pub event_preparation: Duration,
     pub event_publication: Duration,
+    pub detailed_contacts: Duration,
     pub total: Duration,
     pub ccd: CcdTimings,
+    pub solver: ParallelSolverTimings2d,
     pub sensors: Duration,
 }
 
@@ -234,8 +243,29 @@ impl PhysicsWorld2d {
         &mut self,
         geometry: &mut GeometryExecutor2d,
     ) -> Result<StepReport, PhysicsError> {
-        self.step_internal(false, Budget::default(), false, false, Some(geometry))
-            .map(|(report, _)| report)
+        self.step_internal(
+            false,
+            Budget::default(),
+            false,
+            false,
+            Some(ActiveExecution::geometry_only(geometry)),
+        )
+        .map(|(report, _)| report)
+    }
+
+    /// Advance a tick using the caller's shared finite worker set and phase selection.
+    pub fn step_with_executor(
+        &mut self,
+        executor: &mut PhysicsExecutor2d,
+    ) -> Result<StepReport, PhysicsError> {
+        self.step_internal(
+            false,
+            Budget::default(),
+            false,
+            false,
+            Some(executor.active()),
+        )
+        .map(|(report, _)| report)
     }
 
     /// Advance one fixed interval and record the CPU timings of its stages.
@@ -249,16 +279,36 @@ impl PhysicsWorld2d {
         &mut self,
         geometry: &mut GeometryExecutor2d,
     ) -> Result<(StepReport, StepTimings), PhysicsError> {
-        self.step_internal(true, Budget::default(), false, true, Some(geometry))
+        self.step_internal(
+            true,
+            Budget::default(),
+            false,
+            true,
+            Some(ActiveExecution::geometry_only(geometry)),
+        )
+    }
+
+    #[cfg(feature = "profiling")]
+    pub fn step_with_executor_profiled(
+        &mut self,
+        executor: &mut PhysicsExecutor2d,
+    ) -> Result<(StepReport, StepTimings), PhysicsError> {
+        self.step_internal(
+            true,
+            Budget::default(),
+            false,
+            true,
+            Some(executor.active()),
+        )
     }
 
     pub(super) fn step_for_update(
         &mut self,
         append: bool,
         profile_events: bool,
-        geometry: Option<&mut GeometryExecutor2d>,
+        execution: Option<ActiveExecution<'_>>,
     ) -> Result<(StepReport, StepTimings), PhysicsError> {
-        self.step_internal(false, Budget::default(), append, profile_events, geometry)
+        self.step_internal(false, Budget::default(), append, profile_events, execution)
     }
 
     fn step_internal(
@@ -267,16 +317,26 @@ impl PhysicsWorld2d {
         budget: Budget,
         append_events: bool,
         profile_events: bool,
-        geometry: Option<&mut GeometryExecutor2d>,
+        mut execution: Option<ActiveExecution<'_>>,
     ) -> Result<(StepReport, StepTimings), PhysicsError> {
         let start = profile.then(Instant::now);
+        if let Some(execution) = &mut execution {
+            execution.pool.islands.records.clear();
+            execution.pool.islands.contacts.clear();
+        }
         let mut simulation = std::mem::take(&mut self.simulation);
         let result = simulation.advance(
             self,
             (profile, append_events, profile_events),
             budget,
-            geometry,
+            execution.as_mut().map(ActiveExecution::reborrow),
         );
+        if result.is_err()
+            && let Some(execution) = &mut execution
+        {
+            execution.pool.islands.records.clear();
+            execution.pool.islands.contacts.clear();
+        }
         self.simulation = simulation;
         result.map(|(report, mut timings)| {
             timings.total = elapsed(start);
@@ -329,7 +389,7 @@ impl Simulation {
         world: &mut PhysicsWorld2d,
         (profile, append_events, profile_events): (bool, bool, bool),
         budget: Budget,
-        geometry: Option<&mut GeometryExecutor2d>,
+        execution: Option<ActiveExecution<'_>>,
     ) -> Result<(StepReport, StepTimings), PhysicsError> {
         let mut timings = StepTimings::default();
         let t = profile.then(Instant::now);
@@ -371,7 +431,7 @@ impl Simulation {
                 &mut timings,
                 (profile, append_events),
                 budget,
-                geometry,
+                execution,
             )
             .and_then(|()| {
                 if let Some(history) = &mut world.contact_history {
@@ -444,7 +504,9 @@ impl Simulation {
             timings.event_publication = elapsed(t);
         }
         if let Some(details) = &mut world.contact_details {
+            let t = profile.then(Instant::now);
             details.commit(tick, append_events);
+            timings.detailed_contacts += elapsed(t);
         }
         if let Some(ccd) = &mut self.ccd {
             ccd.commit(tick, append_events);
@@ -464,7 +526,7 @@ impl Simulation {
         timings: &mut StepTimings,
         (profile, append_events): (bool, bool),
         budget: Budget,
-        geometry: Option<&mut GeometryExecutor2d>,
+        mut execution: Option<ActiveExecution<'_>>,
     ) -> Result<(), PhysicsError> {
         let dt = report.interval_seconds;
         let t = profile.then(Instant::now);
@@ -486,9 +548,11 @@ impl Simulation {
         timings.prepare = elapsed(t);
 
         if let Some(mut details) = world.contact_details.take() {
+            let t = profile.then(Instant::now);
             let result = details.stage(world, self.restitution_combine, append_events);
             world.contact_details = Some(details);
             result?;
+            timings.detailed_contacts += elapsed(t);
         }
         if self.config.warm_start {
             let t = profile.then(Instant::now);
@@ -505,12 +569,18 @@ impl Simulation {
             timings.warm_start = elapsed(t);
         }
         let t = profile.then(Instant::now);
-        for _ in 0..self.config.velocity_iterations {
-            self.constraints.sweep(&mut world.bodies)?;
-        }
+        self.constraints.solve_velocity(
+            world,
+            self.config.velocity_iterations,
+            execution.as_mut(),
+            profile,
+            (&mut report.solver, &mut timings.solver),
+        )?;
         timings.velocity = elapsed(t);
         if let Some(details) = &mut world.contact_details {
+            let t = profile.then(Instant::now);
             details.finish_solve(&self.constraints);
+            timings.detailed_contacts += elapsed(t);
         }
         let t = profile.then(Instant::now);
         if let Some(ccd) = &mut self.ccd
@@ -521,7 +591,7 @@ impl Simulation {
                 (self.config, self.restitution_combine, self.ccd_config),
                 profile,
                 self.sensors.as_deref_mut().filter(|s| s.needs_pass()),
-                geometry,
+                execution,
             )?;
         } else {
             if let Some(sensors) = &mut self.sensors {

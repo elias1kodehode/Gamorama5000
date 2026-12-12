@@ -4,6 +4,8 @@ use std::mem::size_of;
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
+use super::execution::ActiveExecution;
+use super::islands::{ParallelSolverStats2d, ParallelSolverTimings2d};
 use super::sensors::{Segment, Sensors};
 use super::{MAX_BODIES, StepConfig2d, elapsed, integrate_pose, reserve};
 use crate::physics::events::{ContactPointMotion2d, EffectiveContactMaterial2d, MAX_BATCHES};
@@ -122,6 +124,7 @@ pub struct CcdStats {
     /// Global cuts completed beyond the legacy budget in a committed tick.
     pub advances_after_global_budget: usize,
     pub parallel: ParallelGeometryStats2d,
+    pub solver: ParallelSolverStats2d,
     pub reserved_bytes: usize,
 }
 
@@ -135,6 +138,11 @@ pub struct CcdTimings {
     pub causal_budget: Duration,
     pub advancement: Duration,
     pub parallel: ParallelGeometryTimings2d,
+    pub solver: ParallelSolverTimings2d,
+    pub touching_network: Duration,
+    pub constraint_preparation: Duration,
+    pub velocity_solve: Duration,
+    pub impact_observations: Duration,
 }
 
 /// One transient physical impact. The manifold normal points from A to B,
@@ -281,7 +289,7 @@ impl Ccd {
         settings: (StepConfig2d, RestitutionCombine2d, CcdConfig2d),
         profile: bool,
         sensors: Option<&mut Sensors>,
-        geometry: Option<&mut GeometryExecutor2d>,
+        execution: Option<ActiveExecution<'_>>,
     ) -> Result<(CcdStats, CcdTimings), PhysicsError> {
         let mut stats = CcdStats::default();
         let mut timings = CcdTimings::default();
@@ -290,7 +298,7 @@ impl Ccd {
             settings,
             profile,
             sensors,
-            geometry,
+            execution,
             (&mut stats, &mut timings),
         );
         if result.is_err() {
@@ -307,7 +315,7 @@ impl Ccd {
         (step, rule, config): (StepConfig2d, RestitutionCombine2d, CcdConfig2d),
         profile: bool,
         mut sensors: Option<&mut Sensors>,
-        mut geometry: Option<&mut GeometryExecutor2d>,
+        mut execution: Option<ActiveExecution<'_>>,
         (stats, timings): (&mut CcdStats, &mut CcdTimings),
     ) -> Result<(), PhysicsError> {
         let dt = step.interval_seconds();
@@ -357,8 +365,9 @@ impl Ccd {
                 (left, config.minimum_travel, grouped),
                 &self.solver.manifolds,
                 stats,
-                geometry
-                    .as_deref_mut()
+                execution
+                    .as_mut()
+                    .and_then(ActiveExecution::geometry)
                     .map(|pool| (pool, profile, &mut timings.parallel)),
             )?;
             timings.time_of_impact += elapsed(t);
@@ -399,7 +408,9 @@ impl Ccd {
             let fraction = ((dt - left) / dt).clamp(0.0, 1.0);
             let t = profile.then(Instant::now);
             self.solver.gather(world, &self.sweeps, stats)?;
-            timings.resolution += elapsed(t);
+            let network = elapsed(t);
+            timings.resolution += network;
+            timings.touching_network += network;
             if grouped {
                 let t = profile.then(Instant::now);
                 self.solver.charge_groups(
@@ -417,8 +428,8 @@ impl Ccd {
                 &self.sweeps,
                 (step, rule),
                 (fraction, island_work),
-                stats,
-                &mut self.staged,
+                (stats, &mut self.staged),
+                (profile, execution.as_mut(), timings),
             )?;
             island_work -= work;
             timings.resolution += elapsed(t);

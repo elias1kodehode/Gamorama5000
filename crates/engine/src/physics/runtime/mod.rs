@@ -764,7 +764,25 @@ impl PhysicsRuntime2d {
         geometry: &mut super::ccd::GeometryExecutor2d,
         before_tick: impl FnMut(&mut TickInputs<'_>) -> Result<(), PhysicsError>,
     ) -> Result<UpdateReport, RuntimeError> {
-        self.update_internal(elapsed, manual, before_tick, false, Some(geometry))
+        self.update_internal(
+            elapsed,
+            manual,
+            before_tick,
+            false,
+            Some(super::simulation::execution::ActiveExecution::geometry_only(geometry)),
+        )
+        .map(|(report, _)| report)
+    }
+
+    /// Run scheduled ticks with explicit angular geometry and velocity solver modes.
+    pub fn update_with_executor(
+        &mut self,
+        elapsed: Duration,
+        manual: bool,
+        executor: &mut super::PhysicsExecutor2d,
+        before_tick: impl FnMut(&mut TickInputs<'_>) -> Result<(), PhysicsError>,
+    ) -> Result<UpdateReport, RuntimeError> {
+        self.update_internal(elapsed, manual, before_tick, false, Some(executor.active()))
             .map(|(report, _)| report)
     }
 
@@ -784,7 +802,7 @@ impl PhysicsRuntime2d {
         manual: bool,
         mut before_tick: impl FnMut(&mut TickInputs<'_>) -> Result<(), PhysicsError>,
         profile: bool,
-        mut geometry: Option<&mut super::ccd::GeometryExecutor2d>,
+        mut execution: Option<super::simulation::execution::ActiveExecution<'_>>,
     ) -> Result<(UpdateReport, UpdateTimings), RuntimeError> {
         let start = profile.then(Instant::now);
         let reconciled_bindings = self.reconcile()?;
@@ -806,7 +824,9 @@ impl PhysicsRuntime2d {
                 let step = self.physics.step_for_update(
                     last_step.is_some(),
                     profile,
-                    geometry.as_deref_mut(),
+                    execution
+                        .as_mut()
+                        .map(super::simulation::execution::ActiveExecution::reborrow),
                 );
                 timings.physics += measured(stage);
                 let (step, step_times) = step.map_err(TickFailure::Step)?;

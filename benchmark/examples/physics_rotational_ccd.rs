@@ -355,23 +355,31 @@ fn main() -> Result<(), Box<dyn Error>> {
             args.get(4).is_some_and(|arg| arg == "causal"),
             None,
         ),
-        Some("parallel") => measure(
+        Some("parallel" | "combined") => measure(
             &args[2],
             args[3].parse()?,
             args.get(4).is_some_and(|arg| arg == "causal"),
-            Some(args[5].parse()?),
+            Some((args[5].parse()?, args.get(6).map(String::as_str))),
         ),
         _ => return Err("usage: physics_rotational_ccd matrix | measure WORKLOAD TICKS".into()),
     }
     Ok(())
 }
 
-fn measure(name: &str, ticks: usize, causal: bool, workers: Option<usize>) {
-    use gamorama5000_engine::physics::ccd::GeometryExecutor2d;
+fn measure(name: &str, ticks: usize, causal: bool, workers: Option<(usize, Option<&str>)>) {
+    use gamorama5000_engine::physics::{PhysicsExecutionConfig2d, PhysicsExecutor2d};
     let mut w = world(60);
-    let mut pool = workers
-        .filter(|&n| n > 0)
-        .map(|n| GeometryExecutor2d::new(n).unwrap());
+    let mut pool = workers.filter(|&(n, _)| n > 0).map(|(n, mode)| {
+        PhysicsExecutor2d::new(
+            n,
+            PhysicsExecutionConfig2d {
+                angular_geometry: mode != Some("solver"),
+                velocity_islands: matches!(mode, Some("solver" | "both")),
+            },
+        )
+        .unwrap()
+    });
+    let solver_stats = workers.is_some_and(|(_, mode)| mode.is_some());
     w.set_detailed_contact_tracking(name == "factory-detail");
     w.set_contact_tracking(name == "factory-detail");
     if name == "advance-limit" || causal {
@@ -473,9 +481,15 @@ fn measure(name: &str, ticks: usize, causal: bool, workers: Option<usize>) {
         }
     }
     if workers.is_some() {
-        println!(
+        print!(
             "tick,wall_ns,toi_ns,dispatch_ns,wait_ns,reduction_ns,worker_sum_ns,worker_peak_ns,samples,worker_samples,applied_samples,tasks,waves,worker_batches,peak_worker_samples,repeated,proofs,exclusions,impacts,candidates,angular_tests,advances,bytes,executor_bytes,stack_bytes,digest,outcome"
         );
+        if solver_stats {
+            print!(
+                ",network_ns,solver_prepare_ns,solver_ns,observe_ns,islands,solver_batches,solver_fallbacks,solver_bytes"
+            );
+        }
+        println!();
     } else {
         println!(
             "tick,wall_ns,prepare_ns,traversal_ns,toi_ns,resolution_ns,advance_ns,candidates,angular_tests,angular_samples,advances,impacts,reserved_bytes,outcome,discrete_sync_ns,tree_visits,leaf_examinations,ordinary_scratch_grew,ccd_workspace_grew,prefix_checks,prefix_exclusions,groups,largest,depth,budget_ns"
@@ -489,7 +503,7 @@ fn measure(name: &str, ticks: usize, causal: bool, workers: Option<usize>) {
         }
         let clock = std::time::Instant::now();
         let result = if let Some(pool) = &mut pool {
-            w.step_with_geometry_profiled(pool)
+            w.step_with_executor_profiled(pool)
         } else {
             w.step_profiled()
         };
@@ -513,10 +527,10 @@ fn measure(name: &str, ticks: usize, causal: bool, workers: Option<usize>) {
                 ),
             };
             let bytes = pool.as_ref().map_or((0, 0), |pool| {
-                let memory = pool.storage();
+                let memory = pool.geometry_storage();
                 (memory.reserved_bytes, memory.requested_stack_bytes)
             });
-            println!(
+            print!(
                 "{tick},{ns},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:016x},{status}",
                 t.time_of_impact.as_nanos(),
                 t.parallel.dispatch.as_nanos(),
@@ -543,6 +557,21 @@ fn measure(name: &str, ticks: usize, causal: bool, workers: Option<usize>) {
                 bytes.1,
                 state_hash(&w)
             );
+            if solver_stats {
+                print!(
+                    ",{},{},{},{},{},{},{},{}",
+                    t.touching_network.as_nanos(),
+                    t.constraint_preparation.as_nanos(),
+                    t.velocity_solve.as_nanos(),
+                    t.impact_observations.as_nanos(),
+                    s.solver.islands,
+                    s.solver.batches,
+                    s.solver.fallbacks,
+                    pool.as_ref()
+                        .map_or(0, PhysicsExecutor2d::solver_reserved_bytes)
+                );
+            }
+            println!();
             continue;
         }
         match result {

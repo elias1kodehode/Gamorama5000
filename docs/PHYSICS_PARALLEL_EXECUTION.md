@@ -7,6 +7,10 @@ the same entry points and create no workers. The new geometry and
 prediction executors are explicit and independent. Neither changes the
 serial authoritative contact solver.
 
+The subsequent solver assignment adds a combined executor that can
+explicitly enable velocity islands while retaining the existing
+geometry-only and default entry points. [Parallel contact solving](PHYSICS_PARALLEL_SOLVER.md)
+
 ## Angular geometry
 
 Create `ccd::GeometryExecutor2d` once and reuse it. The portable executor

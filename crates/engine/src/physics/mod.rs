@@ -69,9 +69,13 @@ pub use geometry::{Face as ContactFace, Feature as ContactFeature};
 #[cfg(feature = "profiling")]
 pub use simulation::StepTimings;
 pub use simulation::ccd;
+pub use simulation::execution::{PhysicsExecutionConfig2d, PhysicsExecutor2d};
 pub use simulation::sensors::{
     ContinuousSensorConfig2d, ContinuousSensorStats2d, SensorObservation2d,
     SensorObservationBatch2d, SensorOrigin2d, SensorTransition2d,
+};
+pub use simulation::{
+    ParallelSolverStats2d, ParallelSolverTimings2d, SolverIslandBody2d, SolverIslandContact2d,
 };
 pub use simulation::{StepConfig2d, StepReport, StepStorage};
 pub use snapshot::{
@@ -141,6 +145,7 @@ pub enum PhysicsError {
     SimulationNumerical(&'static str),
     SimulationTickExhausted,
     GeometryWorkerFailed,
+    SolverWorkerFailed,
 }
 
 impl fmt::Display for PhysicsError {
@@ -170,6 +175,7 @@ impl fmt::Display for PhysicsError {
             }
             Self::SimulationTickExhausted => f.write_str("physics step counter exhausted"),
             Self::GeometryWorkerFailed => f.write_str("parallel physics geometry worker failed"),
+            Self::SolverWorkerFailed => f.write_str("parallel physics solver worker failed"),
         }
     }
 }

@@ -1,12 +1,15 @@
 use std::mem::size_of;
+use std::time::Instant;
 
 use super::super::constraints::{Budget, Constraints, MAX_ROWS, contact_coefficients};
 use super::super::detail::point_motion;
+use super::super::execution::ActiveExecution;
 use super::super::{StepConfig2d, validate_velocity};
 use super::budget::ImpactGroups;
 use super::sweep::{Motion, Sweeps, count_leaf, pair, search};
 use super::{
-    CONTACT_SKIN, CcdImpact2d, CcdStats, MAX_BODIES, MAX_IMPACTS, MAX_TESTS, MAX_VISITS, reserve,
+    CONTACT_SKIN, CcdImpact2d, CcdStats, CcdTimings, MAX_BODIES, MAX_IMPACTS, MAX_TESTS,
+    MAX_VISITS, elapsed, reserve,
 };
 use crate::physics::events::{EffectiveContactMaterial2d, SolvedContactImpulse2d};
 use crate::physics::geometry::{self, Shape};
@@ -42,9 +45,10 @@ impl ImpactSolver {
         sweeps: &Sweeps,
         (step, rule): (StepConfig2d, RestitutionCombine2d),
         (fraction, work_left): (f64, usize),
-        stats: &mut CcdStats,
-        records: &mut Vec<CcdImpact2d>,
+        (stats, records): (&mut CcdStats, &mut Vec<CcdImpact2d>),
+        (profile, execution, timings): (bool, Option<&mut ActiveExecution<'_>>, &mut CcdTimings),
     ) -> Result<usize, PhysicsError> {
+        let started = profile.then(Instant::now);
         let budget = Budget {
             rows: MAX_ROWS,
             operations: work_left,
@@ -62,7 +66,9 @@ impl ImpactSolver {
             })?
             .velocity;
         stats.velocity_work += work;
+        timings.constraint_preparation += elapsed(started);
 
+        let started = profile.then(Instant::now);
         let first = records.len();
         reserve(
             records,
@@ -99,10 +105,18 @@ impl ImpactSolver {
             });
         }
 
-        for _ in 0..step.velocity_iterations {
-            self.constraints.sweep(&mut world.bodies)?;
-        }
+        timings.impact_observations += elapsed(started);
+        let started = profile.then(Instant::now);
+        self.constraints.solve_velocity(
+            world,
+            step.velocity_iterations,
+            execution,
+            profile,
+            (&mut stats.solver, &mut timings.solver),
+        )?;
+        timings.velocity_solve += elapsed(started);
 
+        let started = profile.then(Instant::now);
         for &local in &self.queue {
             let motion = sweeps.motion(world, local)?;
             let row = motion.row;
@@ -138,6 +152,7 @@ impl ImpactSolver {
             }
         }
         records.truncate(kept);
+        timings.impact_observations += elapsed(started);
         if kept == first {
             return Err(PhysicsError::SimulationNumerical(
                 "CCD impact without a resolved normal impulse",

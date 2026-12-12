@@ -712,6 +712,19 @@ completed branch or structured cancellation or failure. Internal
 prediction stepping is serial. Neither default stepping nor loading a
 snapshot starts workers. [Execution contract and measurements](PHYSICS_PARALLEL_EXECUTION.md)
 
+## Parallel contact velocity islands
+
+Use a shared finite worker set for opt-in angular CCD and velocity
+island solving, with one synchronous phase at a time. Construct current
+components from the positive-inverse-mass endpoints of prepared
+contact groups. Workers preserve the exact constraint order within
+each component and own private velocity and impulse state. Apply the
+batch only after ordered numerical checking and complete worker
+results. Keep position correction, cache maintenance, publication and
+CCD chronology on the caller. Connected-island reordering is research
+because it changes finite-iteration behavior.
+[Solver semantics, results and research](PHYSICS_PARALLEL_SOLVER.md)
+
 ## Future proposals
 
 Procedural audio extensions and explicit backend replacement remain

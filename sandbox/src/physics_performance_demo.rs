@@ -4,6 +4,8 @@
 pub(crate) mod parallel;
 #[path = "physics_ccd_scalability_demo.rs"]
 pub(crate) mod scalability;
+#[path = "physics_solver_demo.rs"]
+pub(crate) mod solver;
 
 use std::{
     collections::VecDeque,

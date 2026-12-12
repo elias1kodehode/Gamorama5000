@@ -8,8 +8,8 @@ use std::hint::black_box;
 use std::time::Instant;
 
 use gamorama5000_engine::physics::{
-    BodyDesc2d, BodyId, BodyMode2d, ColliderDesc2d, MassProperties2d, PhysicsWorld2d, Pose2d,
-    Shape2d, StepConfig2d, Velocity2d,
+    BodyDesc2d, BodyId, BodyMode2d, ColliderDesc2d, MassProperties2d, PhysicsExecutionConfig2d,
+    PhysicsExecutor2d, PhysicsWorld2d, Pose2d, Shape2d, StepConfig2d, Velocity2d,
 };
 
 fn add(
@@ -179,15 +179,33 @@ fn mix(hash: &mut u64, value: u64) {
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
-    let [name, mode, count, sample] = args.as_slice() else {
-        return Err("usage: physics_materials FIXTURE MODE TICKS timing|replay".into());
+    let [name, mode, count, sample, workers @ ..] = args.as_slice() else {
+        return Err(
+            "usage: physics_materials FIXTURE MODE TICKS timing|replay [SOLVER_WORKERS]".into(),
+        );
     };
+    let mut pool = workers
+        .first()
+        .map(|n| {
+            Ok::<_, Box<dyn Error>>(PhysicsExecutor2d::new(
+                n.parse()?,
+                PhysicsExecutionConfig2d {
+                    angular_geometry: false,
+                    velocity_islands: true,
+                },
+            )?)
+        })
+        .transpose()?;
     let ticks = count.parse::<usize>()?;
     let (mut world, ids) = fixture(name)?;
     inputs::configure(&mut world, mode)?;
     let mut hash = 0xcbf29ce484222325;
     if sample == "timing" {
-        println!("tick,step_ns,input_ns,physical,points,prepare_ns");
+        print!("tick,step_ns,input_ns,physical,points,prepare_ns");
+        if pool.is_some() {
+            print!(",velocity_ns,islands,batches,fallbacks");
+        }
+        println!();
     } else if sample != "replay" {
         return Err("unknown sampling mode".into());
     }
@@ -201,9 +219,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         )?;
         let input = t.elapsed().as_nanos();
         if sample == "timing" {
-            let (r, times) = world.step_profiled()?;
+            let (r, times) = if let Some(pool) = &mut pool {
+                world.step_with_executor_profiled(pool)?
+            } else {
+                world.step_profiled()?
+            };
             black_box(r);
-            println!(
+            print!(
                 "{},{},{input},{},{},{}",
                 r.tick,
                 times.total.as_nanos(),
@@ -211,8 +233,22 @@ fn main() -> Result<(), Box<dyn Error>> {
                 r.prepared_points,
                 times.prepare.as_nanos()
             );
+            if pool.is_some() {
+                print!(
+                    ",{},{},{},{}",
+                    times.velocity.as_nanos(),
+                    r.solver.islands,
+                    r.solver.batches,
+                    r.solver.fallbacks
+                );
+            }
+            println!();
         } else {
-            let r = world.step()?;
+            let r = if let Some(pool) = &mut pool {
+                world.step_with_executor(pool)?
+            } else {
+                world.step()?
+            };
             for count in [
                 r.detected.physical_manifolds,
                 r.prepared_points,

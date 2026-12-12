@@ -4,13 +4,14 @@ use std::error::Error;
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-use gamorama5000_engine::physics::ccd::{CcdAdvancement2d, GeometryExecutor2d};
+use gamorama5000_engine::physics::ccd::CcdAdvancement2d;
 use gamorama5000_engine::physics::query::{GeometryFilter2d, GeometryQuery2d, QueryMode2d};
 use gamorama5000_engine::physics::{
     BodyDesc2d, BodyId, BodyMode2d, BodyPatch2d, ClearancePolicy2d, ColliderDesc2d, ColliderId,
     ColliderPatch2d, MassProperties2d, PhysicsEdit2d, PhysicsError, PhysicsWorld2d, Pose2d,
     Shape2d, StepConfig2d, Velocity2d,
 };
+use gamorama5000_engine::physics::{PhysicsExecutionConfig2d, PhysicsExecutor2d};
 
 fn world(hz: u32) -> Result<PhysicsWorld2d, PhysicsError> {
     PhysicsWorld2d::with_step_config(StepConfig2d {
@@ -258,11 +259,19 @@ fn factory(
     ticks: usize,
     layout: &str,
     policy: Option<&str>,
-    workers: usize,
+    (workers, mode): (usize, Option<&str>),
 ) -> Result<(), Box<dyn Error>> {
     let mut lab = LiveFactory::new(hz, count, ratio, layout)?;
     let mut executor = (workers > 0)
-        .then(|| GeometryExecutor2d::new(workers))
+        .then(|| {
+            PhysicsExecutor2d::new(
+                workers,
+                PhysicsExecutionConfig2d {
+                    angular_geometry: mode != Some("solver"),
+                    velocity_islands: matches!(mode, Some("solver" | "both")),
+                },
+            )
+        })
         .transpose()?;
     if matches!(policy, Some("causal" | "causal32")) {
         let mut config = lab.world.ccd_config();
@@ -272,9 +281,15 @@ fn factory(
         }
         lab.world.set_ccd_config(config)?;
     }
-    println!(
+    print!(
         "tick,step_ns,sensor_ns,toi_ns,resolve_ns,query_sync_ns,edit_ns,recycle_ns,predict_ns,bodies,impacts,candidates,angular_samples,sensor_samples,transitions,gaps,bytes,digest,outcome,batches,groups,largest_group,unions,peak_group_batches,extra_batches,budget_ns,ccd_prepare_ns,ccd_traverse_ns,ccd_advance_ns,tree_visits,toi_tests,prefix_checks,prefix_exclusions"
     );
+    if mode.is_some() {
+        print!(
+            ",solver_points,velocity_work,solver_ns,graph_ns,solver_islands,solver_batches,solver_fallbacks,geometry_tasks,solver_bytes"
+        );
+    }
+    println!();
     let warm = if std::env::var_os("GAMORAMA_CCD_RECORD_WARM").is_some() {
         0
     } else {
@@ -303,7 +318,7 @@ fn factory(
         }
         let t = Instant::now();
         let result = if let Some(pool) = &mut executor {
-            lab.world.step_with_geometry_profiled(pool)
+            lab.world.step_with_executor_profiled(pool)
         } else {
             lab.world.step_profiled()
         };
@@ -313,8 +328,8 @@ fn factory(
         }
         let bodies = lab.world.body_count();
         let hash = digest(&lab.world);
-        match result {
-            Ok((r, t)) => println!(
+        match &result {
+            Ok((r, t)) => print!(
                 "{},{},{},{},{},{},{},{},{prediction},{bodies},{},{},{},{},{},{},{},{hash:016x},ok,{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
                 i - warm,
                 step.as_nanos(),
@@ -348,7 +363,7 @@ fn factory(
             ),
             Err(e) => {
                 let ccd = lab.world.failed_ccd_work().unwrap_or_default();
-                println!(
+                print!(
                     "{},{},,,,,{},{},{prediction},{bodies},{},{},{},,,,{},{hash:016x},{},{},{},{},{},{},,,,,,{},{},{},{}",
                     i - warm,
                     step.as_nanos(),
@@ -371,6 +386,28 @@ fn factory(
                 );
             }
         }
+        if mode.is_some() {
+            let (r, t) = result.unwrap_or_else(|_| {
+                let mut r = gamorama5000_engine::physics::StepReport::default();
+                r.ccd = lab.world.failed_ccd_work().unwrap_or_default();
+                (r, Default::default())
+            });
+            print!(
+                ",{},{},{},{},{},{},{},{},{}",
+                r.prepared_points,
+                r.velocity_work + r.ccd.velocity_work,
+                (t.velocity + t.ccd.velocity_solve).as_nanos(),
+                (t.solver.graph + t.ccd.solver.graph).as_nanos(),
+                r.solver.islands + r.ccd.solver.islands,
+                r.solver.batches + r.ccd.solver.batches,
+                r.solver.fallbacks + r.ccd.solver.fallbacks,
+                r.ccd.parallel.tasks,
+                executor
+                    .as_ref()
+                    .map_or(0, PhysicsExecutor2d::solver_reserved_bytes)
+            );
+        }
+        println!();
     }
     Ok(())
 }
@@ -677,7 +714,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
         Some("scalability") => scalability(args.get(2).is_some_and(|arg| arg == "causal")),
-        Some("factory") => factory(args[2].parse()?, args[3].parse()?, args[4].parse()?, args[5].parse()?, &args[6], args.get(7).map(String::as_str), args.get(8).map(|s| s.parse()).transpose()?.unwrap_or(0)),
+        Some("factory") => factory(args[2].parse()?, args[3].parse()?, args[4].parse()?, args[5].parse()?, &args[6], args.get(7).map(String::as_str), (args.get(8).map(|s| s.parse()).transpose()?.unwrap_or(0), args.get(9).map(String::as_str))),
         Some("clearance" | "snapshot") => indexed(args[2].parse()?, args[3].parse()?, args[1] == "snapshot"),
         Some("prediction") => prediction(args[2].parse()?, args[3].parse()?, args[4].parse()?),
         _ => Err("use factory HZ COUNT CCD_PERCENT TICKS ordinary|dense, clearance COUNT TICKS, snapshot COUNT TICKS or prediction HORIZON BRANCHES TRIALS".into()),

@@ -15,6 +15,8 @@ one world step are separate from that scheduling policy.
 
 [Parallel angular CCD and independent world prediction](PHYSICS_PARALLEL_EXECUTION.md)
 
+[Parallel contact velocity islands](PHYSICS_PARALLEL_SOLVER.md)
+
 Opt-in event observation uses the solver-input manifolds within the same
 rollback boundary. It retains committed history independently of the
 collision index and impulse cache. Spatial queries use the current
