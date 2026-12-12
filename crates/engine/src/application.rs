@@ -4,21 +4,108 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalSize, PhysicalSize};
-use winit::event::{MouseButton as NativeMouseButton, WindowEvent};
+use winit::dpi::{LogicalPosition, LogicalSize, PhysicalSize};
+use winit::event::{
+    Ime, MouseButton as NativeMouseButton, MouseScrollDelta, TouchPhase, WindowEvent,
+};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowAttributes, WindowId};
 
 use crate::drawing::Draw2d;
-use crate::input::{InputState, Key, MouseButton};
+use crate::input::{
+    CaptureChange, InputEvent, InputState, Key, Modifiers, MouseButton, PointerLocation,
+    ScrollPhase, WheelDelta, WheelEvent, WheelPosition,
+};
 use crate::presentation::{PresentationConfig, PresentationDraw2d, PresentationFrame};
 #[cfg(feature = "profiling")]
 use crate::profiling::{ProfileControl, ProfileEvent, RenderSample, UpdateSample};
 use crate::rendering::{RenderFrame, Renderer, drawable_size};
 use crate::timing::{RedrawRate, RedrawTiming, UpdateTiming};
-use crate::viewport::PhysicalPoint;
+use crate::viewport::{LogicalPoint, PhysicalPoint, WindowMetrics};
 use crate::{TextureError, TextureRegistry};
+
+mod lifecycle;
+mod native;
+use lifecycle::CloseState;
+pub use lifecycle::{CloseRequest, WindowChange, WindowState};
+pub use native::ClipboardError;
+use native::{NativeWindow, Signal};
+
+/// Main-thread window and lifecycle operations for an interactive update.
+/// The handle is borrowed for the callback and cannot be stored by the application.
+pub struct WindowControl<'window> {
+    window: &'window Window,
+    close: &'window mut CloseState,
+    text_requested: &'window mut bool,
+    cancel_drag: &'window mut bool,
+    native: Option<&'window NativeWindow>,
+}
+
+impl WindowControl<'_> {
+    /// Latest pending close request, including a request deferred in an earlier update.
+    pub fn close_request(&self) -> Option<CloseRequest> {
+        self.close.pending
+    }
+
+    /// Keep the current request pending while the event loop continues to run.
+    pub fn defer_close(&mut self) {
+        self.close.defer();
+    }
+
+    /// Dismiss the current request. A later request gets a new identifier.
+    pub fn cancel_close(&mut self) {
+        self.close.cancel();
+    }
+
+    /// Return from the runner after this callback, with or without a pending request.
+    pub fn request_exit(&mut self) {
+        self.close.exit();
+    }
+
+    /// Enable committed text and IME events while the window is focused.
+    /// The new setting applies after the current update.
+    pub fn set_text_input_enabled(&mut self, enabled: bool) {
+        *self.text_requested = enabled;
+    }
+
+    /// Cancel the current drag. The next update observes synthetic button
+    /// releases and any capture transition caused by the cancellation.
+    pub fn cancel_pointer_drag(&mut self) {
+        *self.cancel_drag = true;
+    }
+
+    /// Read Unicode clipboard text on the window thread. An empty clipboard
+    /// returns `None`; an explicitly copied empty string returns `Some("")`.
+    pub fn read_clipboard_text(&self) -> Result<Option<String>, ClipboardError> {
+        self.native
+            .ok_or_else(native::unavailable)?
+            .read_clipboard()
+    }
+
+    /// Replace the clipboard contents with Unicode text. Interior NUL and
+    /// payloads over 1 MiB in UTF-16, including the terminator, are rejected.
+    pub fn write_clipboard_text(&self, text: &str) -> Result<(), ClipboardError> {
+        self.native
+            .ok_or_else(native::unavailable)?
+            .write_clipboard(text)
+    }
+
+    /// Place the platform IME candidate area using client-logical coordinates.
+    /// Returns false for nonfinite inputs or negative dimensions.
+    pub fn set_ime_cursor_area(&self, origin: LogicalPoint, extent: [f64; 2]) -> bool {
+        if origin.0.iter().any(|v| !v.is_finite())
+            || extent.iter().any(|v| !v.is_finite() || *v < 0.0)
+        {
+            return false;
+        }
+        let [x, y] = origin.0;
+        let [w, h] = extent;
+        self.window
+            .set_ime_cursor_area(LogicalPosition::new(x, y), LogicalSize::new(w, h));
+        true
+    }
+}
 
 /// The initial configuration of the application's resizable window.
 pub struct WindowConfig {
@@ -140,6 +227,52 @@ pub fn run_presented(
     )
 }
 
+/// Runs one native window with an interactive update and application-managed close requests.
+///
+/// A newly observed close request is accepted at the end of the update unless
+/// the application defers or cancels it. An earlier deferred request remains
+/// pending. Ordinary input is delivered once per update, independently of
+/// application-owned simulation ticks and native presentation.
+pub fn run_presented_interactive(
+    config: WindowConfig,
+    presentation: PresentationConfig,
+    mut update: impl FnMut(Duration, &InputState, &mut PresentationFrame, &mut WindowControl<'_>),
+) -> Result<(), ApplicationError> {
+    run_with_control(
+        config,
+        Some(presentation),
+        None,
+        true,
+        |_| Ok(()),
+        move |_, delta, input, frame, window| update(delta, input, frame.configured(), window),
+    )
+}
+
+/// Initializes texture-backed state and runs the interactive native presentation.
+pub fn run_presented_interactive_with_textures<T>(
+    config: WindowConfig,
+    presentation: PresentationConfig,
+    initialize: impl FnOnce(&mut TextureRegistry<'_>) -> Result<T, TextureError>,
+    mut update: impl FnMut(
+        &mut T,
+        Duration,
+        &InputState,
+        &mut PresentationFrame,
+        &mut WindowControl<'_>,
+    ),
+) -> Result<(), ApplicationError> {
+    run_with_control(
+        config,
+        Some(presentation),
+        None,
+        true,
+        |renderer| initialize(&mut renderer.texture_registry()?),
+        move |state, delta, input, frame, window| {
+            update(state, delta, input, frame.configured(), window)
+        },
+    )
+}
+
 /// Initializes texture-backed application state, then runs configured presentation.
 pub fn run_presented_with_textures<T>(
     config: WindowConfig,
@@ -209,11 +342,38 @@ fn run_with_state<T>(
     presentation: Option<PresentationConfig>,
     redraw: Option<Redraw<T>>,
     initialize: impl FnOnce(&mut Renderer) -> Result<T, TextureError>,
-    update: impl FnMut(&mut T, Duration, &InputState, RenderFrame<'_>),
+    mut update: impl FnMut(&mut T, Duration, &InputState, RenderFrame<'_>),
+) -> Result<(), ApplicationError> {
+    run_with_control(
+        config,
+        presentation,
+        redraw,
+        false,
+        initialize,
+        move |state, delta, input, frame, _| {
+            update(state, delta, input, frame);
+        },
+    )
+}
+
+fn run_with_control<T>(
+    config: WindowConfig,
+    presentation: Option<PresentationConfig>,
+    redraw: Option<Redraw<T>>,
+    managed_close: bool,
+    initialize: impl FnOnce(&mut Renderer) -> Result<T, TextureError>,
+    update: impl FnMut(&mut T, Duration, &InputState, RenderFrame<'_>, &mut WindowControl<'_>),
 ) -> Result<(), ApplicationError> {
     #[cfg(not(feature = "profiling"))]
     {
-        run_application(config, presentation, redraw, initialize, update)
+        run_application(
+            config,
+            presentation,
+            redraw,
+            managed_close,
+            initialize,
+            update,
+        )
     }
 
     #[cfg(feature = "profiling")]
@@ -223,9 +383,10 @@ fn run_with_state<T>(
             config,
             presentation,
             redraw,
+            managed_close,
             initialize,
-            move |state, delta, input, drawing| {
-                update(state, delta, input, drawing);
+            move |state, delta, input, drawing, window| {
+                update(state, delta, input, drawing, window);
                 ProfileControl::Continue
             },
             None,
@@ -245,8 +406,9 @@ pub fn run_profiled(
         config,
         None,
         None,
+        false,
         |_| Ok(()),
-        move |_, delta, input, draw| update(delta, input, draw.legacy()),
+        move |_, delta, input, draw, _| update(delta, input, draw.legacy()),
         Some(Box::new(observe)),
     )
 }
@@ -263,8 +425,9 @@ pub fn run_profiled_with_textures<T>(
         config,
         None,
         None,
+        false,
         |renderer| initialize(&mut renderer.texture_registry()?),
-        move |state, delta, input, draw| update(state, delta, input, draw.legacy()),
+        move |state, delta, input, draw, _| update(state, delta, input, draw.legacy()),
         Some(Box::new(observe)),
     )
 }
@@ -282,8 +445,9 @@ pub fn run_profiled_presented_with_textures<T>(
         config,
         Some(presentation),
         None,
+        false,
         |renderer| initialize(&mut renderer.texture_registry()?),
-        move |state, delta, input, draw| update(state, delta, input, draw.configured()),
+        move |state, delta, input, draw, _| update(state, delta, input, draw.configured()),
         Some(Box::new(observe)),
     )
 }
@@ -304,8 +468,9 @@ pub fn run_profiled_presented_with_redraw<T>(
         config,
         Some(presentation),
         Some(Redraw::new(redraw_rate, draw)),
+        false,
         |renderer| initialize(&mut renderer.texture_registry()?),
-        move |state, delta, input, frame| update(state, delta, input, frame.configured()),
+        move |state, delta, input, frame, _| update(state, delta, input, frame.configured()),
         Some(Box::new(observe)),
     )
 }
@@ -340,8 +505,15 @@ fn run_application<T>(
     config: WindowConfig,
     presentation: Option<PresentationConfig>,
     redraw: Option<Redraw<T>>,
+    managed_close: bool,
     initialize: impl FnOnce(&mut Renderer) -> Result<T, TextureError>,
-    update: impl FnMut(&mut T, Duration, &InputState, RenderFrame<'_>) -> UpdateControl,
+    update: impl FnMut(
+        &mut T,
+        Duration,
+        &InputState,
+        RenderFrame<'_>,
+        &mut WindowControl<'_>,
+    ) -> UpdateControl,
     #[cfg(feature = "profiling")] observe: Option<Box<dyn FnMut(ProfileEvent)>>,
 ) -> Result<(), ApplicationError> {
     let event_loop =
@@ -359,8 +531,12 @@ fn run_application<T>(
         presentation: presentation.map(|config| Box::new(PresentationFrame::new(config))),
         timing: None,
         renderer: None,
+        native: None,
         window: None,
         occluded: false,
+        managed_close,
+        close: CloseState::default(),
+        text_requested: false,
         error: None,
         #[cfg(feature = "profiling")]
         profile: observe.map(|observe| ProfileObserver {
@@ -387,8 +563,12 @@ struct Application<I, F, T> {
     presentation: Option<Box<PresentationFrame>>,
     timing: Option<UpdateTiming>,
     renderer: Option<Renderer>,
+    native: Option<NativeWindow>,
     window: Option<Arc<Window>>,
     occluded: bool,
+    managed_close: bool,
+    close: CloseState,
+    text_requested: bool,
     error: Option<ApplicationError>,
     #[cfg(feature = "profiling")]
     profile: Option<ProfileObserver>,
@@ -430,7 +610,13 @@ impl ProfileObserver {
 impl<I, F, T> ApplicationHandler for Application<I, F, T>
 where
     I: FnOnce(&mut Renderer) -> Result<T, TextureError>,
-    F: FnMut(&mut T, Duration, &InputState, RenderFrame<'_>) -> UpdateControl,
+    F: FnMut(
+        &mut T,
+        Duration,
+        &InputState,
+        RenderFrame<'_>,
+        &mut WindowControl<'_>,
+    ) -> UpdateControl,
 {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() || self.error.is_some() {
@@ -477,6 +663,8 @@ where
         }
 
         self.input.set_focused(window.has_focus());
+        observe_window(&mut self.input, &window, self.occluded, None);
+        self.native = NativeWindow::attach(&window);
         let ready_at = Instant::now();
         #[cfg(feature = "profiling")]
         if let Some(profile) = &mut self.profile {
@@ -511,9 +699,19 @@ where
         if window.id() != window_id {
             return;
         }
+        drain_native(
+            &self.native,
+            &mut self.input,
+            self.presentation.as_deref_mut(),
+        );
 
         match event {
             WindowEvent::CloseRequested => {
+                if self.managed_close {
+                    self.input
+                        .record(InputEvent::CloseRequested(self.close.request()));
+                    return;
+                }
                 #[cfg(feature = "profiling")]
                 if let Some(profile) = &mut self.profile {
                     (profile.observe)(ProfileEvent::Interrupted);
@@ -594,6 +792,12 @@ where
             }
             WindowEvent::Occluded(occluded) => {
                 self.occluded = occluded;
+                observe_window(
+                    &mut self.input,
+                    window,
+                    occluded,
+                    Some(WindowChange::VisibilityChanged),
+                );
                 let size = window.inner_size();
                 let drawable = window_drawable(window, occluded, size);
                 if let Some(frame) = &mut self.presentation {
@@ -614,14 +818,55 @@ where
                     frame.invalidate_pointer();
                 }
                 self.input.set_focused(focused);
+                if let Some(native) = &self.native {
+                    native.set_text_enabled(focused && self.text_requested);
+                }
+                window.set_ime_allowed(focused && self.text_requested);
+                observe_window(&mut self.input, window, self.occluded, None);
             }
             WindowEvent::KeyboardInput {
                 event,
                 is_synthetic: false,
                 ..
-            } if !event.repeat => {
+            } => {
                 if let Some(key) = translate_key(event.physical_key) {
-                    self.input.set_key(key, event.state.is_pressed());
+                    self.input
+                        .key_event(key, event.state.is_pressed(), event.repeat);
+                }
+                if self.native.is_none()
+                    && event.state.is_pressed()
+                    && let Some(text) = event.text.as_deref()
+                {
+                    self.input.key_text(text);
+                }
+            }
+            WindowEvent::ModifiersChanged(modifiers) => {
+                if self.input.is_focused() {
+                    let state = modifiers.state();
+                    self.input.set_modifiers(Modifiers {
+                        shift: state.shift_key(),
+                        control: state.control_key(),
+                        alt: state.alt_key(),
+                        super_key: state.super_key(),
+                    });
+                }
+            }
+            WindowEvent::Ime(Ime::Commit(text)) => self.input.committed_text(&text),
+            WindowEvent::Ime(Ime::Preedit(text, selection)) => self.input.preedit(&text, selection),
+            WindowEvent::Ime(Ime::Enabled) => self.input.record(InputEvent::ImeAvailable(true)),
+            WindowEvent::Ime(Ime::Disabled) => {
+                self.input.cancel_composition();
+                self.input.record(InputEvent::ImeAvailable(false));
+            }
+            WindowEvent::MouseWheel { delta, phase, .. } => {
+                let position = self
+                    .native
+                    .as_ref()
+                    .and_then(|native| native.wheel_position(&delta))
+                    .map(WheelPosition::AtMessage)
+                    .or_else(|| self.input.pointer().map(WheelPosition::LastMotion));
+                if let Some(event) = wheel_event(delta, phase, position, self.input.modifiers()) {
+                    self.input.record(InputEvent::Wheel(event));
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
@@ -638,43 +883,53 @@ where
                     );
                     frame.record_pointer_button(button, pressed);
                 }
+                let native_capture = self
+                    .native
+                    .as_ref()
+                    .map_or(cfg!(windows), NativeWindow::has_capture);
+                if native_capture && self.input.is_focused() && self.input.any_button_down() {
+                    self.input.set_capture(CaptureChange::Acquired);
+                } else if !self.input.any_button_down() {
+                    self.input.set_capture(CaptureChange::Released);
+                }
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let size = window.inner_size();
-                let inside = (0.0..f64::from(size.width)).contains(&position.x)
-                    && (0.0..f64::from(size.height)).contains(&position.y);
-                let scale = if inside || self.presentation.is_some() {
-                    window.scale_factor()
-                } else {
-                    1.0
-                };
-                let logical = inside.then(|| {
-                    let logical = position.to_logical::<f64>(scale);
-                    (logical.x, logical.y)
-                });
-                self.input.set_cursor_position(logical);
+                let scale = window.scale_factor();
+                let point = PhysicalPoint([position.x, position.y]);
+                self.input.motion(
+                    WindowMetrics::new([size.width, size.height], scale)
+                        .ok()
+                        .and_then(|metrics| PointerLocation::from_physical(point, metrics)),
+                );
                 if let Some(frame) = &mut self.presentation {
                     frame.observe(
                         [size.width, size.height],
                         scale,
                         window_drawable(window, self.occluded, size),
                     );
-                    frame.observe_pointer(
-                        PhysicalPoint([position.x, position.y]),
-                        self.input.is_focused(),
-                    );
+                    frame.observe_pointer(point, self.input.is_focused());
                 }
             }
             event @ (WindowEvent::CursorEntered { .. } | WindowEvent::CursorLeft { .. }) => {
                 if matches!(event, WindowEvent::CursorLeft { .. }) {
-                    self.input.set_cursor_position(None);
+                    self.input.invalidate_pointer();
+                    self.input.record(InputEvent::PointerLeft);
+                } else {
+                    self.input.record(InputEvent::PointerEntered);
                 }
                 if let Some(frame) = &mut self.presentation {
                     frame.invalidate_pointer();
                 }
             }
-            WindowEvent::Moved(_) => {
-                self.input.set_cursor_position(None);
+            WindowEvent::Moved(position) => {
+                self.input.invalidate_pointer();
+                observe_window(
+                    &mut self.input,
+                    window,
+                    self.occluded,
+                    Some(WindowChange::Moved([position.x, position.y])),
+                );
                 if let Some(frame) = &mut self.presentation {
                     frame.invalidate_pointer();
                     let size = window.inner_size();
@@ -686,7 +941,15 @@ where
                 }
             }
             event @ (WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }) => {
-                self.input.set_cursor_position(None);
+                self.input.invalidate_pointer();
+                let change = match event {
+                    WindowEvent::Resized(size) => WindowChange::Resized([size.width, size.height]),
+                    WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                        WindowChange::ScaleFactorChanged(scale_factor)
+                    }
+                    _ => unreachable!(),
+                };
+                observe_window(&mut self.input, window, self.occluded, Some(change));
                 let size = window.inner_size();
                 let scale = window.scale_factor();
                 let drawable = window_drawable(window, self.occluded, size);
@@ -718,6 +981,11 @@ where
                     window.request_redraw();
                 }
             }
+            WindowEvent::Destroyed => {
+                self.input.set_focused(false);
+                observe_window(&mut self.input, window, true, Some(WindowChange::Destroyed));
+                event_loop.exit();
+            }
             _ => {}
         }
     }
@@ -725,6 +993,20 @@ where
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if event_loop.exiting() {
             return;
+        }
+        drain_native(
+            &self.native,
+            &mut self.input,
+            self.presentation.as_deref_mut(),
+        );
+        if let Some(native) = &self.native {
+            native.finish_dispatch();
+            if self.input.has_pointer_capture() && !native.has_capture() {
+                self.input.set_capture(CaptureChange::Lost);
+                if let Some(frame) = &mut self.presentation {
+                    frame.invalidate_pointer();
+                }
+            }
         }
         let (Some(timing), Some(window), Some(renderer), Some(state)) = (
             &mut self.timing,
@@ -745,6 +1027,7 @@ where
             let size = window.inner_size();
             let scale_factor = window.scale_factor();
             let drawable = window_drawable(window, self.occluded, size);
+            observe_window(&mut self.input, window, self.occluded, None);
             let drawing = if let Some(frame) = self.presentation.as_deref_mut() {
                 frame.observe([size.width, size.height], scale_factor, drawable);
                 if self.redraw.is_some() {
@@ -760,13 +1043,39 @@ where
             };
             #[cfg(feature = "profiling")]
             let callback_started = self.profile.as_ref().map(|_| Instant::now());
+            let mut cancel_drag = false;
+            let mut control = WindowControl {
+                window,
+                close: &mut self.close,
+                text_requested: &mut self.text_requested,
+                cancel_drag: &mut cancel_drag,
+                native: self.native.as_ref(),
+            };
             #[cfg(feature = "profiling")]
-            let control = (self.update)(state, delta, &self.input, drawing);
+            let profile_control = (self.update)(state, delta, &self.input, drawing, &mut control);
             #[cfg(not(feature = "profiling"))]
-            (self.update)(state, delta, &self.input, drawing);
+            (self.update)(state, delta, &self.input, drawing, &mut control);
             #[cfg(feature = "profiling")]
             let callback_times = callback_started.map(|started| (started, Instant::now()));
             self.input.finish_update();
+            if cancel_drag {
+                if let Some(native) = &self.native
+                    && native.release_capture().is_err()
+                {
+                    self.input.diagnostics_mut().failed_capture_releases += 1;
+                }
+                self.input.cancel_pointer();
+                if let Some(frame) = &mut self.presentation {
+                    frame.invalidate_pointer();
+                }
+            }
+            if self.input.text_input_enabled() != self.text_requested {
+                self.input.set_text_enabled(self.text_requested);
+                if let Some(native) = &self.native {
+                    native.set_text_enabled(self.text_requested && self.input.is_focused());
+                }
+                window.set_ime_allowed(self.text_requested && self.input.is_focused());
+            }
             if let Some(frame) = &mut self.presentation {
                 frame.finish_update();
                 if let Some(redraw) = &mut self.redraw {
@@ -774,7 +1083,11 @@ where
                 }
             }
             #[cfg(feature = "profiling")]
-            if matches!(control, ProfileControl::Exit) {
+            if matches!(profile_control, ProfileControl::Exit) {
+                event_loop.exit();
+                return;
+            }
+            if self.close.finish_update() {
                 event_loop.exit();
                 return;
             }
@@ -820,6 +1133,116 @@ where
         }
         event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
     }
+
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        if let Some(native) = self.native.take() {
+            let _ = native.release_capture();
+        }
+    }
+}
+
+fn drain_native(
+    native: &Option<NativeWindow>,
+    input: &mut InputState,
+    mut frame: Option<&mut PresentationFrame>,
+) {
+    let Some(native) = native else {
+        return;
+    };
+    while let Some(signal) = native.poll() {
+        match signal {
+            Signal::Text(ch) => input.key_text(ch.encode_utf8(&mut [0; 4])),
+            Signal::Activated(active) => {
+                if let Some(mut state) = input.window_state() {
+                    state.active = Some(active);
+                    input.observe_window(state);
+                    input.record(InputEvent::Window {
+                        change: WindowChange::Activated(active),
+                        state,
+                    });
+                }
+            }
+            Signal::CaptureLost => {
+                input.set_capture(CaptureChange::Lost);
+                if let Some(frame) = frame.as_deref_mut() {
+                    frame.invalidate_pointer();
+                }
+            }
+        }
+    }
+    let loss = native.take_loss();
+    let stats = input.diagnostics_mut();
+    stats.dropped_events = stats.dropped_events.saturating_add(loss.events);
+    stats.dropped_lifecycle = stats.dropped_lifecycle.saturating_add(loss.lifecycle);
+    stats.dropped_text = stats.dropped_text.saturating_add(loss.text);
+    stats.malformed_utf16_units = stats
+        .malformed_utf16_units
+        .saturating_add(loss.invalid_utf16);
+    stats.unavailable_wheel_positions = stats
+        .unavailable_wheel_positions
+        .saturating_add(loss.wheel_positions);
+}
+
+fn observe_window(
+    input: &mut InputState,
+    window: &Window,
+    occluded: bool,
+    change: Option<WindowChange>,
+) {
+    let size = window.inner_size();
+    let minimized = window.is_minimized();
+    let state = WindowState {
+        physical_size: [size.width, size.height],
+        scale_factor: window.scale_factor(),
+        focused: input.is_focused(),
+        active: input.window_state().and_then(|state| state.active),
+        minimized,
+        maximized: window.is_maximized(),
+        occluded,
+        drawable: !occluded && minimized != Some(true) && drawable_size(size).is_some(),
+    };
+    let visibility_changed = input.window_state().is_some_and(|previous| {
+        (previous.minimized, previous.maximized, previous.occluded)
+            != (state.minimized, state.maximized, state.occluded)
+    });
+    input.observe_window(state);
+    if let Some(change) = change {
+        input.record(InputEvent::Window { change, state });
+    }
+    if visibility_changed && change != Some(WindowChange::VisibilityChanged) {
+        input.record(InputEvent::Window {
+            change: WindowChange::VisibilityChanged,
+            state,
+        });
+    }
+}
+
+fn wheel_event(
+    delta: MouseScrollDelta,
+    phase: TouchPhase,
+    position: Option<WheelPosition>,
+    modifiers: Modifiers,
+) -> Option<WheelEvent> {
+    let delta = match delta {
+        MouseScrollDelta::LineDelta(x, y) => WheelDelta::Lines([f64::from(x), f64::from(y)]),
+        MouseScrollDelta::PixelDelta(v) => WheelDelta::Pixels([v.x, v.y]),
+    };
+    let (WheelDelta::Lines(values) | WheelDelta::Pixels(values)) = delta;
+    if values.iter().any(|v| !v.is_finite()) {
+        return None;
+    }
+    let phase = match phase {
+        TouchPhase::Started => ScrollPhase::Started,
+        TouchPhase::Moved => ScrollPhase::Moved,
+        TouchPhase::Ended => ScrollPhase::Ended,
+        TouchPhase::Cancelled => ScrollPhase::Cancelled,
+    };
+    Some(WheelEvent {
+        delta,
+        phase,
+        position,
+        modifiers,
+    })
 }
 
 fn window_drawable(window: &Window, occluded: bool, size: PhysicalSize<u32>) -> bool {

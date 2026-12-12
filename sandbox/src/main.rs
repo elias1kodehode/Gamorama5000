@@ -16,6 +16,8 @@ mod ecs_demo;
 #[cfg(feature = "text")]
 mod interpolation_demo;
 #[cfg(feature = "text")]
+mod native_input_demo;
+#[cfg(feature = "text")]
 mod offscreen_demo;
 #[cfg(feature = "text")]
 mod physics_ccd_demo;
@@ -80,6 +82,7 @@ fn main() -> ExitCode {
             | "--physics-ccd-scalability"
             | "--physics-parallel"
             | "--physics-parallel-solver"
+            | "--native-input"
             | "--assets"
             | "--audio"
             | "--audio-spatial"
@@ -118,6 +121,7 @@ fn main() -> ExitCode {
                 "--physics-parallel opens the geometry and prediction labs (text and profiling features)."
             );
             println!("--physics-parallel-solver opens the constraint island laboratory.");
+            println!("--native-input [--trace] opens the native interaction lab (text feature).");
             println!(
                 "--presentation-lab [--redraw-hz 30|60|120|240] opens the integrated laboratory (text feature)."
             );
@@ -172,6 +176,13 @@ fn main() -> ExitCode {
         Some("--physics-lab") => return physics_lab::run(config, arguments),
         #[cfg(feature = "text")]
         Some("--physics-ccd") => return exit_with(physics_ccd_demo::run(config)),
+        #[cfg(feature = "text")]
+        Some("--native-input") => return native_input_demo::launch(config, arguments),
+        #[cfg(not(feature = "text"))]
+        Some("--native-input") => {
+            eprintln!("The native input lab requires the text feature.");
+            return ExitCode::FAILURE;
+        }
         #[cfg(feature = "text")]
         Some("--physics-rotational-ccd") => {
             return exit_with(physics_ccd_demo::run_angular(config));

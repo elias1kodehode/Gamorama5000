@@ -725,6 +725,28 @@ CCD chronology on the caller. Connected-island reordering is research
 because it changes finite-iteration behavior.
 [Solver semantics, results and research](PHYSICS_PARALLEL_SOLVER.md)
 
+## Ordered input and managed native close
+
+Keep native event processing and application updates on the existing
+winit thread. Persistent input state and the bounded transient event
+batch share a reducer. Delivery follows the application update,
+independently of redraw and fixed simulation ticks. Focus and capture
+transitions recover held state and report synthetic releases.
+Interactive runners expose a borrowed control handle and retain close
+requests across updates. Existing runners retain their immediate
+close policy. Text activation delegates committed and preedit text to
+the platform's input mechanisms. [Input and lifecycle contract](NATIVE_INPUT_LIFECYCLE.md)
+
+### Windows input boundary
+
+Use the approved Windows-specific extension to enrich the winit
+window with one thread-affine subclass. Winit retains the primary
+event loop, physical keys and IME. The bridge supplies wheel
+coordinates, activation, capture transitions, ordinary UTF-16
+commits, and explicit owner-scoped clipboard operations. Bind
+`windows-sys` 0.52.0 directly using the locked version and keep the
+unsafe operations inside the Windows module.
+
 ## Future proposals
 
 Procedural audio extensions and explicit backend replacement remain

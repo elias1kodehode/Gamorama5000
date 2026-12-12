@@ -426,8 +426,21 @@ fn draw_components(lab: &Lab, hud: &mut Hud, d: &mut DrawLayer2d<'_>) {
     let world = &lab.world.world;
     let s = lab.settings;
     let is_ccd = s.scene >= 6;
+    let rotors = (s.scene == 8).then(|| {
+        let count = COUNTS[s.count];
+        let columns = count.isqrt().max(1);
+        let rows = count.div_ceil(columns);
+        let extent = [
+            5.2 * columns.saturating_sub(1) as f64,
+            5.2 * rows.saturating_sub(1) as f64,
+        ];
+        (
+            extent.map(|v| v * 0.5),
+            (700.0 / (extent[0] + 4.5)).min(444.0 / (extent[1] + 4.5)),
+        )
+    });
     let scale = if s.scene == 8 {
-        20.
+        rotors.unwrap().1
     } else if s.scene == 2 {
         24.
     } else if is_ccd {
@@ -436,9 +449,10 @@ fn draw_components(lab: &Lab, hud: &mut Hud, d: &mut DrawLayer2d<'_>) {
         30.
     };
     let project = |[x, y]: [f64; 2]| {
+        let [center_x, center_y] = rotors.map_or([0.0; 2], |(center, _)| center);
         [
-            (404. + scale * x) as f32,
-            (if is_ccd { 355. } else { 570. } - scale * y) as f32,
+            (404. + scale * (x - center_x)) as f32,
+            (if is_ccd { 355. } else { 570. } - scale * (y - center_y)) as f32,
         ]
     };
     let visible = |[x, y]: [f32; 2]| (41. ..767.).contains(&x) && (124. ..591.).contains(&y);

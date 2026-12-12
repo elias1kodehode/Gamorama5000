@@ -23,11 +23,16 @@ pub mod ui;
 pub mod viewport;
 
 pub use application::{
-    ApplicationError, DrawObservation, WindowConfig, run, run_presented, run_presented_with_redraw,
+    ApplicationError, ClipboardError, CloseRequest, DrawObservation, WindowChange, WindowConfig,
+    WindowControl, WindowState, run, run_presented, run_presented_interactive,
+    run_presented_interactive_with_textures, run_presented_with_redraw,
     run_presented_with_textures, run_with_textures,
 };
 pub use drawing::{Color, Draw2d};
-pub use input::{InputState, Key, MouseButton};
+pub use input::{
+    CaptureChange, InputDiagnostics, InputEvent, InputOrigin, InputState, Key, KeyTransition,
+    Modifiers, MouseButton, PointerLocation, ScrollPhase, WheelDelta, WheelEvent, WheelPosition,
+};
 pub use texture::{TextureError, TextureFilter, TextureHandle, TextureRegistry};
 pub use timing::RedrawRate;
 pub use transform::{Camera2d, Transform2d};
