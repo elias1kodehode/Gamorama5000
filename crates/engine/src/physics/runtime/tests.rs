@@ -363,6 +363,59 @@ fn publishes_last_success_on_late_failure_then_recovers_without_replaying() {
 }
 
 #[test]
+fn rejection_policy_pauses_automatic_retries_and_preserves_committed_progress() {
+    let mut r = runtime([0.0; 2]);
+    let body = r.create_body(desc([0.0; 2], dynamic())).unwrap();
+    r.set_rejection_policy(PhysicsRejectionPolicy2d::PauseOnRejection);
+    let report = r
+        .update(ms(50), false, |inputs| {
+            if inputs.completed_ticks() == 0 {
+                return Ok(());
+            }
+            inputs.set_force(
+                body,
+                Force2d {
+                    linear: [1_000_000.0, 0.0],
+                    torque: 0.0,
+                },
+            )
+        })
+        .unwrap();
+    assert!(matches!(report.failure, Some(TickFailure::Step(_))));
+    let progress = report.physics_progress;
+    assert_eq!(
+        (progress.attempted, progress.committed, progress.rejected),
+        (2, 1, 1)
+    );
+    assert_eq!(progress.consecutive_rejections, 1);
+    assert_eq!(progress.committed_ticks, 1);
+    assert_eq!(progress.simulated_seconds, 1.0 / 60.0);
+    assert!(progress.paused_on_rejection && r.is_paused());
+    let blocked = r
+        .update(ms(100), false, |_| panic!("paused tick callback"))
+        .unwrap();
+    assert_eq!(blocked.physics_progress.attempted, 0);
+    assert_eq!(blocked.physics_progress.consecutive_rejections, 1);
+    let manual = r
+        .update(Duration::ZERO, true, |inputs| {
+            inputs.set_force(body, Force2d::default())
+        })
+        .unwrap();
+    assert_eq!(manual.physics_progress.committed_ticks, 2);
+    assert_eq!(manual.physics_progress.consecutive_rejections, 0);
+    assert!(r.is_paused());
+    r.set_paused(false);
+    let input = r
+        .update(ms(17), false, |_| {
+            Err(PhysicsError::InvalidNumber("test input"))
+        })
+        .unwrap();
+    assert!(matches!(input.failure, Some(TickFailure::Input(_))));
+    assert_eq!(input.physics_progress.attempted, 0);
+    assert!(!r.is_paused());
+}
+
+#[test]
 fn immediate_and_tick_boundary_impulses_use_the_same_body_state() {
     let mut runtime = runtime([0.0; 2]);
     let (entity, id) = runtime

@@ -161,7 +161,7 @@ fn invariants(bodies: [BodyState2d; 2]) -> [f64; 4] {
     total
 }
 
-fn matrix() {
+fn matrix(causal: bool) {
     println!(
         "hz,category,case,restitution,a,b,ref_status,expected,observed,rotational,miss,false_positive,outcome,reference_fraction,actual_fraction,fraction_error,normal_error,reference_gap_at_hit,momentum_error,angular_momentum_error,energy_error,candidates,angular_samples,advances,deterministic,rollback"
     );
@@ -180,6 +180,14 @@ fn matrix() {
                 };
                 let (mut w, ids) = build(hz, bodies, e, i, false);
                 let (mut checked, checked_ids) = build(hz, bodies, e, i, true);
+                if causal {
+                    for world in [&mut w, &mut checked] {
+                        let mut config = world.ccd_config();
+                        config.advancement =
+                            gamorama5000_engine::physics::ccd::CcdAdvancement2d::CausalGroups;
+                        world.set_ccd_config(config).unwrap();
+                    }
+                }
                 let old = ids.map(|id| w.body(id).unwrap());
                 let result = w.step();
                 let repeat = queried_step(&mut checked);
@@ -340,20 +348,29 @@ fn digest(w: &PhysicsWorld2d) -> Vec<ImpactState> {
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
-        Some("matrix") => matrix(),
-        Some("measure") => measure(&args[2], args[3].parse()?),
+        Some("matrix") => matrix(args.get(2).is_some_and(|arg| arg == "causal")),
+        Some("measure") => measure(
+            &args[2],
+            args[3].parse()?,
+            args.get(4).is_some_and(|arg| arg == "causal"),
+        ),
         _ => return Err("usage: physics_rotational_ccd matrix | measure WORKLOAD TICKS".into()),
     }
     Ok(())
 }
 
-fn measure(name: &str, ticks: usize) {
+fn measure(name: &str, ticks: usize, causal: bool) {
     let mut w = world(60);
     w.set_detailed_contact_tracking(name == "factory-detail");
     w.set_contact_tracking(name == "factory-detail");
-    if name == "advance-limit" {
+    if name == "advance-limit" || causal {
         let mut limits = w.ccd_config();
-        limits.max_advances = 1;
+        if name == "advance-limit" {
+            limits.max_advances = 1;
+        }
+        if causal {
+            limits.advancement = gamorama5000_engine::physics::ccd::CcdAdvancement2d::CausalGroups;
+        }
         w.set_ccd_config(limits).unwrap();
     }
     let mut reset = Vec::new();
@@ -437,7 +454,7 @@ fn measure(name: &str, ticks: usize) {
         }
     }
     println!(
-        "tick,wall_ns,prepare_ns,traversal_ns,toi_ns,resolution_ns,advance_ns,candidates,angular_tests,angular_samples,advances,impacts,reserved_bytes,outcome,discrete_sync_ns,tree_visits,leaf_examinations,ordinary_scratch_grew,ccd_workspace_grew"
+        "tick,wall_ns,prepare_ns,traversal_ns,toi_ns,resolution_ns,advance_ns,candidates,angular_tests,angular_samples,advances,impacts,reserved_bytes,outcome,discrete_sync_ns,tree_visits,leaf_examinations,ordinary_scratch_grew,ccd_workspace_grew,prefix_checks,prefix_exclusions,groups,largest,depth,budget_ns"
     );
     let mut previous_workspace = 0;
     for i in 0..ticks + 50 {
@@ -462,7 +479,7 @@ fn measure(name: &str, ticks: usize) {
                 let s = report.ccd;
                 let t = timing.ccd;
                 println!(
-                    "{tick},{ns},{},{},{},{},{},{},{},{},{},{},{},ok,{},{},{},{},{}",
+                    "{tick},{ns},{},{},{},{},{},{},{},{},{},{},{},ok,{},{},{},{},{},{},{},{},{},{},{}",
                     t.preparation.as_nanos(),
                     t.traversal.as_nanos(),
                     t.time_of_impact.as_nanos(),
@@ -480,10 +497,16 @@ fn measure(name: &str, ticks: usize) {
                     s.leaf_examinations,
                     u8::from(report.scratch_grew),
                     u8::from(grew),
+                    s.angular_prefix_checks,
+                    s.angular_prefix_exclusions,
+                    s.causal_groups,
+                    s.largest_causal_group,
+                    s.peak_group_advances,
+                    t.causal_budget.as_nanos(),
                 );
             }
             Err(error) => println!(
-                "{tick},{ns},,,,,,,,,,,,{},,,,,",
+                "{tick},{ns},,,,,,,,,,,,{},,,,,,,,,,,",
                 error.to_string().replace(',', " ")
             ),
         }

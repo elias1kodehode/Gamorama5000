@@ -4,6 +4,7 @@ use std::error::Error;
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
+use gamorama5000_engine::physics::ccd::CcdAdvancement2d;
 use gamorama5000_engine::physics::query::{GeometryFilter2d, GeometryQuery2d, QueryMode2d};
 use gamorama5000_engine::physics::{
     BodyDesc2d, BodyId, BodyMode2d, BodyPatch2d, ClearancePolicy2d, ColliderDesc2d, ColliderId,
@@ -78,10 +79,15 @@ struct LiveFactory {
 }
 
 impl LiveFactory {
-    fn new(hz: u32, count: usize, ccd_ratio: usize, dense: bool) -> Result<Self, PhysicsError> {
+    fn new(hz: u32, count: usize, ccd_ratio: usize, layout: &str) -> Result<Self, PhysicsError> {
+        let dense = layout == "dense";
         let mut w = world(hz)?;
         w.set_detailed_contact_tracking(true);
-        let lanes = count.div_ceil(if dense { 16 } else { 8 });
+        let lanes = count.div_ceil(match layout {
+            "dense" => 16,
+            "distributed" => 2,
+            _ => 8,
+        });
         let mut pegs = Vec::with_capacity(lanes);
         for lane in 0..lanes {
             let y = 5.0 * lane as f64;
@@ -250,12 +256,26 @@ fn factory(
     count: usize,
     ratio: usize,
     ticks: usize,
-    dense: bool,
+    layout: &str,
+    policy: Option<&str>,
 ) -> Result<(), Box<dyn Error>> {
-    let mut lab = LiveFactory::new(hz, count, ratio, dense)?;
+    let mut lab = LiveFactory::new(hz, count, ratio, layout)?;
+    if matches!(policy, Some("causal" | "causal32")) {
+        let mut config = lab.world.ccd_config();
+        config.advancement = CcdAdvancement2d::CausalGroups;
+        if policy == Some("causal32") {
+            config.max_advances = 32;
+        }
+        lab.world.set_ccd_config(config)?;
+    }
     println!(
-        "tick,step_ns,sensor_ns,toi_ns,resolve_ns,query_sync_ns,edit_ns,recycle_ns,predict_ns,bodies,impacts,candidates,angular_samples,sensor_samples,transitions,gaps,bytes,digest,outcome"
+        "tick,step_ns,sensor_ns,toi_ns,resolve_ns,query_sync_ns,edit_ns,recycle_ns,predict_ns,bodies,impacts,candidates,angular_samples,sensor_samples,transitions,gaps,bytes,digest,outcome,batches,groups,largest_group,unions,peak_group_batches,extra_batches,budget_ns,ccd_prepare_ns,ccd_traverse_ns,ccd_advance_ns,tree_visits,toi_tests,prefix_checks,prefix_exclusions"
     );
+    let warm = if std::env::var_os("GAMORAMA_CCD_RECORD_WARM").is_some() {
+        0
+    } else {
+        40
+    };
     for i in 0..ticks + 40 {
         lab.tick = i;
         let t = Instant::now();
@@ -280,15 +300,15 @@ fn factory(
         let t = Instant::now();
         let result = lab.world.step_profiled();
         let step = t.elapsed();
-        if i < 40 {
+        if i < warm {
             continue;
         }
         let bodies = lab.world.body_count();
         let hash = digest(&lab.world);
         match result {
             Ok((r, t)) => println!(
-                "{},{},{},{},{},{},{},{},{prediction},{bodies},{},{},{},{},{},{},{},{hash:016x},ok",
-                i - 40,
+                "{},{},{},{},{},{},{},{},{prediction},{bodies},{},{},{},{},{},{},{},{hash:016x},ok,{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                i - warm,
                 step.as_nanos(),
                 t.sensors.as_nanos(),
                 t.ccd.time_of_impact.as_nanos(),
@@ -302,16 +322,46 @@ fn factory(
                 r.sensors.angular_samples,
                 r.sensors.transitions,
                 r.sensors.inconclusive_angular_pairs + r.sensors.unsupported_rotating_pairs,
-                r.ccd.reserved_bytes + r.sensors.reserved_bytes
+                r.ccd.reserved_bytes + r.sensors.reserved_bytes,
+                r.ccd.advances,
+                r.ccd.causal_groups,
+                r.ccd.largest_causal_group,
+                r.ccd.causal_unions,
+                r.ccd.peak_group_advances,
+                r.ccd.advances_after_global_budget,
+                t.ccd.causal_budget.as_nanos(),
+                t.ccd.preparation.as_nanos(),
+                t.ccd.traversal.as_nanos(),
+                t.ccd.advancement.as_nanos(),
+                r.ccd.tree_visits,
+                r.ccd.toi_tests,
+                r.ccd.angular_prefix_checks,
+                r.ccd.angular_prefix_exclusions,
             ),
-            Err(e) => println!(
-                "{},{},,,,,{},{},{prediction},{bodies},,,,,,,,{hash:016x},{}",
-                i - 40,
-                step.as_nanos(),
-                edit.as_nanos(),
-                recycle.as_nanos(),
-                e.to_string().replace(',', " ")
-            ),
+            Err(e) => {
+                let ccd = lab.world.failed_ccd_work().unwrap_or_default();
+                println!(
+                    "{},{},,,,,{},{},{prediction},{bodies},{},{},{},,,,{},{hash:016x},{},{},{},{},{},{},,,,,,{},{},{},{}",
+                    i - warm,
+                    step.as_nanos(),
+                    edit.as_nanos(),
+                    recycle.as_nanos(),
+                    ccd.impacts,
+                    ccd.candidates,
+                    ccd.angular_samples,
+                    ccd.reserved_bytes,
+                    e.to_string().replace(',', " "),
+                    ccd.advances,
+                    ccd.causal_groups,
+                    ccd.largest_causal_group,
+                    ccd.causal_unions,
+                    ccd.peak_group_advances,
+                    ccd.tree_visits,
+                    ccd.toi_tests,
+                    ccd.angular_prefix_checks,
+                    ccd.angular_prefix_exclusions,
+                );
+            }
         }
     }
     Ok(())
@@ -401,7 +451,7 @@ fn indexed(count: usize, ticks: usize, snapshot: bool) -> Result<(), Box<dyn Err
 }
 
 fn prediction(horizon: usize, count: usize, trials: usize) -> Result<(), Box<dyn Error>> {
-    let mut factory = LiveFactory::new(120, 64, 12, false)?;
+    let mut factory = LiveFactory::new(120, 64, 12, "ordinary")?;
     let point = GeometryQuery2d::Point {
         position: [-3.7, -0.78],
         mode: QueryMode2d::Closest,
@@ -472,10 +522,154 @@ fn prediction(horizon: usize, count: usize, trials: usize) -> Result<(), Box<dyn
     Ok(())
 }
 
+fn scalability(causal: bool) -> Result<(), Box<dyn Error>> {
+    println!(
+        "hz,count,ratio,layout,trial,step_ns,outcome,batches,groups,largest,depth,impacts,angular_samples,toi_tests,transitions,gaps,bytes,digest,rollback"
+    );
+    let mut cases = Vec::new();
+    for hz in [30, 60, 120, 240] {
+        for count in [32, 64, 128, 256, 512] {
+            for ratio in [0, 4, 8, 25, 50, 75, 100] {
+                cases.push((hz, count, ratio, "lanes"));
+            }
+        }
+    }
+    for layout in [
+        "shared-wall",
+        "moving-wall",
+        "rotors",
+        "sensors",
+        "network",
+        "dense",
+    ] {
+        for ratio in [0, 4, 8, 25, 50, 75, 100] {
+            cases.push((240, 128, ratio, layout));
+        }
+    }
+    for (hz, count, ratio, layout) in cases {
+        let mut w = world(hz)?;
+        if causal {
+            let mut config = w.ccd_config();
+            config.advancement = CcdAdvancement2d::CausalGroups;
+            w.set_ccd_config(config)?;
+        }
+        let speed = 90.0;
+        let dt = w.step_config().interval_seconds();
+        let spacing = match layout {
+            "dense" => 0.24,
+            "shared-wall" | "moving-wall" => 1.35,
+            _ => 2.5,
+        };
+        if matches!(layout, "shared-wall" | "moving-wall" | "dense") {
+            let mode = if layout == "moving-wall" {
+                kinematic([0.7, 0.0], 0.0)
+            } else {
+                BodyMode2d::Static
+            };
+            let span = spacing * f64::from(count);
+            add(
+                &mut w,
+                pose([0.0, span * 0.5], 0.0),
+                rect(0.05, span * 0.55),
+                mode,
+                false,
+            )?;
+        }
+        for i in 0..count {
+            let y = f64::from(i) * spacing;
+            let arrival = f64::from(i % 48 + 1) * dt / 50.0;
+            match layout {
+                "rotors" => {
+                    add(
+                        &mut w,
+                        pose([0.18, y + 0.34], 0.37),
+                        rect(0.63, 0.04),
+                        kinematic([0.0; 2], 53.0),
+                        false,
+                    )?;
+                }
+                "network" => {
+                    for x in [0.04, 0.24, 0.44] {
+                        add(
+                            &mut w,
+                            pose([x, y], 0.0),
+                            disk(0.1),
+                            dynamic([0.0; 2]),
+                            false,
+                        )?;
+                    }
+                }
+                "lanes" | "sensors" => {
+                    add(
+                        &mut w,
+                        pose([0.0, y], 0.0),
+                        rect(0.05, 0.35),
+                        BodyMode2d::Static,
+                        false,
+                    )?;
+                    if layout == "sensors" {
+                        let (_, gate) = add(
+                            &mut w,
+                            pose([-0.33, y + 0.15], 0.0),
+                            rect(0.065, 0.28),
+                            kinematic([0.0; 2], 18.0),
+                            true,
+                        )?;
+                        w.set_sensor_continuous(gate, true)?;
+                    }
+                }
+                _ => {}
+            }
+            let ball = add(
+                &mut w,
+                pose([-0.15 - speed * arrival, y], 0.0),
+                disk(0.10),
+                dynamic([speed, 0.0]),
+                false,
+            )?
+            .0;
+            w.set_body_ccd(ball, i * 37 % 100 < ratio)?;
+        }
+        let image = w.capture_snapshot()?;
+        for trial in 0..3 {
+            let mut branch = image.fork()?.world;
+            let before = digest(&branch);
+            let timer = Instant::now();
+            let result = branch.step();
+            let ns = timer.elapsed().as_nanos();
+            let (outcome, ccd, sensors) = match result {
+                Ok(report) => ("ok".to_owned(), report.ccd, report.sensors),
+                Err(error) => (
+                    error.to_string().replace(',', " "),
+                    branch.failed_ccd_work().unwrap_or_default(),
+                    Default::default(),
+                ),
+            };
+            let after = digest(&branch);
+            let rollback = outcome == "ok" || (before == after && branch.completed_ticks() == 0);
+            println!(
+                "{hz},{count},{ratio},{layout},{trial},{ns},{outcome},{},{},{},{},{},{},{},{},{},{},{after:016x},{rollback}",
+                ccd.advances,
+                ccd.causal_groups,
+                ccd.largest_causal_group,
+                ccd.peak_group_advances,
+                ccd.impacts,
+                ccd.angular_samples,
+                ccd.toi_tests,
+                sensors.transitions,
+                sensors.inconclusive_angular_pairs,
+                ccd.reserved_bytes + sensors.reserved_bytes
+            );
+        }
+    }
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
-        Some("factory") => factory(args[2].parse()?, args[3].parse()?, args[4].parse()?, args[5].parse()?, args[6] == "dense"),
+        Some("scalability") => scalability(args.get(2).is_some_and(|arg| arg == "causal")),
+        Some("factory") => factory(args[2].parse()?, args[3].parse()?, args[4].parse()?, args[5].parse()?, &args[6], args.get(7).map(String::as_str)),
         Some("clearance" | "snapshot") => indexed(args[2].parse()?, args[3].parse()?, args[1] == "snapshot"),
         Some("prediction") => prediction(args[2].parse()?, args[3].parse()?, args[4].parse()?),
         _ => Err("use factory HZ COUNT CCD_PERCENT TICKS ordinary|dense, clearance COUNT TICKS, snapshot COUNT TICKS or prediction HORIZON BRANCHES TRIALS".into()),

@@ -308,6 +308,9 @@ impl Simulation {
     ) -> Result<(StepReport, StepTimings), PhysicsError> {
         let mut timings = StepTimings::default();
         let t = profile.then(Instant::now);
+        if let Some(ccd) = &mut self.ccd {
+            ccd.begin();
+        }
         let tick = self
             .tick
             .checked_add(1)
@@ -325,9 +328,6 @@ impl Simulation {
         )?;
         self.backup
             .extend(world.bodies.iter().map(|(_, b)| (b.pose, b.velocity)));
-        if let Some(ccd) = &mut self.ccd {
-            ccd.begin();
-        }
         if let Some(sensors) = &mut self.sensors {
             sensors.begin(append_events, profile)?;
         }

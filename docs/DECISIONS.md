@@ -688,6 +688,18 @@ order buffer to speed independent index construction after restore.
 Snapshots continue to copy authoritative state and observation history.
 [Performance measurements and rationale](PHYSICS_PERFORMANCE.md)
 
+## Causal CCD advance budgets
+
+Keep a single authoritative clock and build the impact budget from
+dynamic solver dependencies. Give each current contact component one
+plus its longest incoming depth. Preserve that depth on participants
+so later merges inherit work. Keep the global work ceilings and the
+legacy default, with an opt-in causal policy and a separate hard
+chronological ceiling. Within a sweep use strict moving-face prefix
+proofs to exclude angular candidates that cannot change the winning
+impact or its simultaneous group. Recompute trajectories after the
+accepted cut. [Design and verification](PHYSICS_CCD_SCALABILITY.md)
+
 ## Future proposals
 
 Procedural audio extensions and explicit backend replacement remain

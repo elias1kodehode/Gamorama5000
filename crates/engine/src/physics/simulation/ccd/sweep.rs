@@ -206,6 +206,7 @@ impl Sweeps {
         left: f64,
         minimum: f64,
         solved: &[ContactManifold2d],
+        prune: bool,
         stats: &mut CcdStats,
     ) -> Result<Option<f64>, PhysicsError> {
         self.hits.clear();
@@ -245,7 +246,19 @@ impl Sweeps {
             let a = self.motion(world, pair.a.local)?;
             let b = self.motion(world, pair.b.local)?;
             let was_solved = solved.binary_search_by_key(&pair, |m| m.pair).is_ok();
-            match angular::predict(a, b, angular_end, left, minimum, was_solved, stats)? {
+            // A later candidate must still take part in the simultaneous
+            // test. Only exclude it after proving the entire tie window clear.
+            let prefix = prune
+                .then(|| (earliest + angular::MAX_TIME_ERROR).next_up())
+                .filter(|cutoff| *cutoff < angular_end);
+            match angular::predict(
+                a,
+                b,
+                (angular_end, left, prefix),
+                minimum,
+                was_solved,
+                stats,
+            )? {
                 Prediction::Clear => {}
                 Prediction::Unresolved { from, error } => {
                     if unresolved.as_ref().is_none_or(|(t, _)| from < *t) {

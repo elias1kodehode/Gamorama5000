@@ -1,5 +1,9 @@
 # Continuous collision detection research
 
+The later scalability assignment adds an opt-in causal budget and
+conservative angular prefix proofs to this pipeline. The original global
+budget remains available. [Scalability design and measurements](PHYSICS_CCD_SCALABILITY.md)
+
 ## Baseline pipeline
 
 The runtime reconciles structural commands before a scheduled update

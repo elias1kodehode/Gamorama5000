@@ -161,10 +161,39 @@ impl Error for TickFailure {
     }
 }
 
+/// Application policy after an engine step rejects its logical tick.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PhysicsRejectionPolicy2d {
+    /// Keep the established scheduler behavior across updates.
+    #[default]
+    KeepRunning,
+    /// Pause before another automatic tick is attempted. The application
+    /// can inspect the failure, change inputs or configuration, and resume.
+    PauseOnRejection,
+}
+
+/// Committed physics progress, independently of redraws or elapsed wall time.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct PhysicsProgress2d {
+    /// Engine step calls in this update. Failed input callbacks are excluded.
+    pub attempted: u8,
+    pub committed: u8,
+    pub rejected: u8,
+    pub consecutive_rejections: u64,
+    pub committed_ticks: u64,
+    pub simulated_seconds: f64,
+    /// Committed ticks that continued safely past the legacy budget.
+    pub recovered: u8,
+    pub paused_on_rejection: bool,
+}
+
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct UpdateReport {
     pub schedule: ScheduleReport,
+    pub physics_progress: PhysicsProgress2d,
     /// Diagnostics for this update's last successful physics tick, if any.
     pub last_step: Option<StepReport>,
     pub failure: Option<TickFailure>,
@@ -270,6 +299,8 @@ pub struct PhysicsRuntime2d {
     entities: HashMap<Entity, usize>,
     bodies: HashMap<BodyId, Entity>,
     pose_history: PoseHistory,
+    rejection_policy: PhysicsRejectionPolicy2d,
+    consecutive_rejections: u64,
 }
 
 impl PhysicsRuntime2d {
@@ -343,6 +374,8 @@ impl PhysicsRuntime2d {
             entities: HashMap::new(),
             bodies: HashMap::new(),
             pose_history: PoseHistory::default(),
+            rejection_policy: PhysicsRejectionPolicy2d::default(),
+            consecutive_rejections: 0,
         })
     }
 
@@ -474,6 +507,14 @@ impl PhysicsRuntime2d {
             self.scheduler.set_paused(paused);
             self.reset_pose_history();
         }
+    }
+
+    pub fn rejection_policy(&self) -> PhysicsRejectionPolicy2d {
+        self.rejection_policy
+    }
+
+    pub fn set_rejection_policy(&mut self, policy: PhysicsRejectionPolicy2d) {
+        self.rejection_policy = policy;
     }
     pub fn inputs(&mut self) -> TickInputs<'_> {
         TickInputs(&mut self.physics)
@@ -738,6 +779,7 @@ impl PhysicsRuntime2d {
             ..UpdateTimings::default()
         };
         let mut last_step = None;
+        let mut recovered = 0;
         let phase = profile.then(Instant::now);
         let (schedule, failure) = self
             .scheduler
@@ -750,6 +792,7 @@ impl PhysicsRuntime2d {
                 let step = self.physics.step_for_update(last_step.is_some(), profile);
                 timings.physics += measured(stage);
                 let (step, step_times) = step.map_err(TickFailure::Step)?;
+                recovered += u8::from(step.ccd.advances_after_global_budget > 0);
                 timings.event_preparation += step_times.event_preparation;
                 timings.event_publication += step_times.event_publication;
                 if self.pose_history.rows.is_some() {
@@ -762,6 +805,31 @@ impl PhysicsRuntime2d {
             })
             .map_err(RuntimeError::Schedule)?;
         timings.schedule_and_ticks = measured(phase);
+        let rejected = u8::from(matches!(failure, Some(TickFailure::Step(_))));
+        if schedule.completed != 0 {
+            self.consecutive_rejections = 0;
+        }
+        self.consecutive_rejections = self
+            .consecutive_rejections
+            .saturating_add(u64::from(rejected));
+        let paused_on_rejection = rejected != 0
+            && self.rejection_policy == PhysicsRejectionPolicy2d::PauseOnRejection
+            && !self.scheduler.is_paused();
+        if paused_on_rejection {
+            self.scheduler.set_paused(true);
+        }
+        let committed_ticks = self.physics.completed_ticks();
+        let physics_progress = PhysicsProgress2d {
+            attempted: schedule.completed + rejected,
+            committed: schedule.completed,
+            rejected,
+            consecutive_rejections: self.consecutive_rejections,
+            committed_ticks,
+            simulated_seconds: committed_ticks as f64
+                * self.physics.step_config().interval_seconds(),
+            recovered,
+            paused_on_rejection,
+        };
         if self.pose_history.rows.is_some()
             && (schedule.discarded != 0 || failure.is_some() || schedule.manual)
         {
@@ -787,6 +855,7 @@ impl PhysicsRuntime2d {
         Ok((
             UpdateReport {
                 schedule,
+                physics_progress,
                 last_step,
                 failure,
                 reconciled_bindings,

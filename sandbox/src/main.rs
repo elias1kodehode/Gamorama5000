@@ -77,6 +77,7 @@ fn main() -> ExitCode {
             | "--physics-sensors-snapshots"
             | "--physics-transactions-angular"
             | "--physics-performance"
+            | "--physics-ccd-scalability"
             | "--assets"
             | "--audio"
             | "--audio-spatial"
@@ -107,6 +108,9 @@ fn main() -> ExitCode {
             );
             println!(
                 "--physics-performance opens the factory performance lab (text and profiling features)."
+            );
+            println!(
+                "--physics-ccd-scalability opens the CCD scalability lab (text and profiling features)."
             );
             println!(
                 "--presentation-lab [--redraw-hz 30|60|120|240] opens the integrated laboratory (text feature)."
@@ -191,9 +195,13 @@ fn main() -> ExitCode {
         }
         #[cfg(all(feature = "text", feature = "profiling"))]
         Some("--physics-performance") => return exit_with(physics_performance_demo::run(config)),
+        #[cfg(all(feature = "text", feature = "profiling"))]
+        Some("--physics-ccd-scalability") => {
+            return physics_performance_demo::scalability::launch(config, arguments);
+        }
         #[cfg(not(all(feature = "text", feature = "profiling")))]
-        Some("--physics-performance") => {
-            eprintln!("The performance lab requires the text and profiling features.");
+        Some("--physics-performance" | "--physics-ccd-scalability") => {
+            eprintln!("Physics performance labs require the text and profiling features.");
             return ExitCode::FAILURE;
         }
         #[cfg(feature = "text")]

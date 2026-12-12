@@ -3,6 +3,7 @@ use std::mem::size_of;
 use super::super::constraints::{Budget, Constraints, MAX_ROWS, contact_coefficients};
 use super::super::detail::point_motion;
 use super::super::{StepConfig2d, validate_velocity};
+use super::budget::ImpactGroups;
 use super::sweep::{Motion, Sweeps, count_leaf, pair, search};
 use super::{
     CONTACT_SKIN, CcdImpact2d, CcdStats, MAX_BODIES, MAX_IMPACTS, MAX_TESTS, MAX_VISITS, reserve,
@@ -44,7 +45,6 @@ impl ImpactSolver {
         stats: &mut CcdStats,
         records: &mut Vec<CcdImpact2d>,
     ) -> Result<usize, PhysicsError> {
-        self.gather(world, sweeps, stats)?;
         let budget = Budget {
             rows: MAX_ROWS,
             operations: work_left,
@@ -161,7 +161,7 @@ impl ImpactSolver {
         Ok(work)
     }
 
-    fn gather(
+    pub(super) fn gather(
         &mut self,
         world: &PhysicsWorld2d,
         sweeps: &Sweeps,
@@ -243,6 +243,34 @@ impl ImpactSolver {
         }
         self.manifolds
             .sort_unstable_by_key(|manifold| manifold.pair);
+        Ok(())
+    }
+
+    pub(super) fn charge_groups(
+        &self,
+        world: &PhysicsWorld2d,
+        sweeps: &Sweeps,
+        groups: &mut ImpactGroups,
+        maximum: u8,
+        stats: &mut CcdStats,
+    ) -> Result<(), PhysicsError> {
+        // Only dynamic bodies can communicate a change in velocity.
+        // Static and prescribed kinematic geometry can touch several groups
+        // in the same batch without linking their degrees of freedom.
+        for &local in &self.queue {
+            groups.admit(sweeps.motion(world, local)?.row);
+        }
+        for manifold in &self.manifolds {
+            let a = sweeps.motion(world, manifold.pair.a.local)?;
+            let b = sweeps.motion(world, manifold.pair.b.local)?;
+            if a.kind == BodyKind::Dynamic && b.kind == BodyKind::Dynamic {
+                groups.link(a.row, b.row, stats);
+            }
+        }
+        // Every link is applied before charging the current batch.
+        for &local in &self.queue {
+            groups.charge(sweeps.motion(world, local)?.row, maximum, stats)?;
+        }
         Ok(())
     }
 

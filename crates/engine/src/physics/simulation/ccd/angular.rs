@@ -106,10 +106,14 @@ pub(in crate::physics) fn first_witness(
 /// enclosure without sampling the separation or classifying an interior pose.
 pub(in crate::physics) fn separated_prefix(a: Trajectory, b: Trajectory, end: f64) -> bool {
     let path = PairPath::new(a, b, 1.0);
+    prefix_lower_bound(path, end) > path.roundoff
+}
+
+fn prefix_lower_bound(path: PairPath, end: f64) -> f64 {
     let middle = end * 0.5;
     let half = middle.max(end - middle);
     let (shapes, offset) = path.sample(middle);
-    signed_face_bounds::<true, false>(shapes, offset, path, half).0 > path.roundoff
+    signed_face_bounds::<true, false>(shapes, offset, path, half).0
 }
 
 fn inconclusive(from: f64) -> Prediction {
@@ -122,8 +126,7 @@ fn inconclusive(from: f64) -> Prediction {
 pub(super) fn predict(
     a: Motion,
     b: Motion,
-    end: f64,
-    left: f64,
+    (end, left, prefix): (f64, f64, Option<f64>),
     minimum: f64,
     was_solved: bool,
     stats: &mut CcdStats,
@@ -134,6 +137,13 @@ pub(super) fn predict(
     }
     if !path.speed.is_finite() || !path.roundoff.is_finite() {
         return Err(PhysicsError::SimulationNumerical("CCD angular motion"));
+    }
+    if !was_solved && let Some(prefix) = prefix {
+        stats.angular_prefix_checks += 1;
+        if prefix_lower_bound(path, prefix) > path.roundoff + CONTACT_SKIN {
+            stats.angular_prefix_exclusions += 1;
+            return Ok(Prediction::Clear);
+        }
     }
     stats.toi_tests += 1;
     stats.angular_tests += 1;

@@ -13,8 +13,10 @@ use crate::physics::{
 };
 
 pub(in crate::physics) mod angular;
+mod budget;
 mod solve;
 pub(super) mod sweep;
+use budget::ImpactGroups;
 use solve::ImpactSolver;
 use sweep::Sweeps;
 
@@ -31,6 +33,34 @@ const TIME_TIE: f64 = 1e-12;
 const CONTACT_SKIN: f64 = 4e-8;
 const MIN_CLOSING: f64 = 1e-8;
 
+/// Scope of the impact-advance budget. Both modes solve in chronological
+/// order on the same world clock.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CcdAdvancement2d {
+    /// Charge every impact batch against the world budget.
+    #[default]
+    Global,
+    /// Charge each component of dynamic bodies along its longest chain of
+    /// dependent solves. Every affected body carries the resulting depth
+    /// into later solves. Globally allow at most 256 chronological batches.
+    CausalGroups,
+}
+
+impl CcdAdvancement2d {
+    fn check_next(self, batches: usize, maximum: usize) -> Result<(), PhysicsError> {
+        match self {
+            Self::Global if batches >= maximum => {
+                Err(PhysicsError::SimulationLimit("CCD impact advances"))
+            }
+            Self::CausalGroups if batches >= budget::MAX_BATCHES => {
+                Err(PhysicsError::SimulationLimit("CCD chronological batches"))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
 /// World limits for opt-in CCD. Neither construction nor this setting
 /// opts individual bodies in.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -40,8 +70,10 @@ pub struct CcdConfig2d {
     /// For rotating rectangles this uses an upper bound on boundary travel.
     /// Zero admits all nonzero geometric motion.
     pub minimum_travel: f64,
-    /// Maximum impact batches within a tick. Exhaustion rejects the tick.
+    /// Maximum impact batches per tick within the configured budget scope.
+    /// Exhaustion rejects the tick.
     pub max_advances: u8,
+    pub advancement: CcdAdvancement2d,
 }
 
 impl Default for CcdConfig2d {
@@ -49,6 +81,7 @@ impl Default for CcdConfig2d {
         Self {
             minimum_travel: 0.0,
             max_advances: 16,
+            advancement: CcdAdvancement2d::Global,
         }
     }
 }
@@ -67,11 +100,22 @@ pub struct CcdStats {
     pub angular_tests: usize,
     /// Separation evaluations for angular pairs in this tick.
     pub angular_samples: usize,
+    /// Conservative earlier-hit window checks and successful exclusions.
+    pub angular_prefix_checks: usize,
+    pub angular_prefix_exclusions: usize,
     pub initial_overlaps: usize,
     pub island_checks: usize,
     pub velocity_work: usize,
     pub advances: usize,
     pub impacts: usize,
+    /// Number of dynamic contact group instances across all solved batches.
+    pub causal_groups: usize,
+    pub largest_causal_group: usize,
+    pub causal_unions: usize,
+    /// Greatest causal depth reached in the tick.
+    pub peak_group_advances: usize,
+    /// Global cuts completed beyond the legacy budget in a committed tick.
+    pub advances_after_global_budget: usize,
     pub reserved_bytes: usize,
 }
 
@@ -82,6 +126,7 @@ pub struct CcdTimings {
     pub traversal: Duration,
     pub time_of_impact: Duration,
     pub resolution: Duration,
+    pub causal_budget: Duration,
     pub advancement: Duration,
 }
 
@@ -130,9 +175,11 @@ pub(in crate::physics) struct Ccd {
     pub(in crate::physics) enabled: Vec<LocalId>,
     sweeps: Sweeps,
     solver: ImpactSolver,
+    groups: ImpactGroups,
     staged: Vec<CcdImpact2d>,
     delivered: Vec<CcdImpact2d>,
     batches: Vec<Span>,
+    failed_work: Option<CcdStats>,
 }
 
 impl Ccd {
@@ -186,6 +233,7 @@ impl Ccd {
     }
 
     pub(super) fn begin(&mut self) {
+        self.failed_work = None;
         self.staged.clear();
         self.solver.affected.clear();
         self.solver.manifolds.clear();
@@ -227,10 +275,33 @@ impl Ccd {
         rule: RestitutionCombine2d,
         config: CcdConfig2d,
         profile: bool,
-        mut sensors: Option<&mut Sensors>,
+        sensors: Option<&mut Sensors>,
     ) -> Result<(CcdStats, CcdTimings), PhysicsError> {
         let mut stats = CcdStats::default();
         let mut timings = CcdTimings::default();
+        let result = self.run_advancement(
+            world,
+            (step, rule, config),
+            profile,
+            sensors,
+            (&mut stats, &mut timings),
+        );
+        if result.is_err() {
+            stats.impacts = self.staged.len();
+            stats.reserved_bytes = self.reserved_bytes();
+            self.failed_work = Some(stats);
+        }
+        result.map(|()| (stats, timings))
+    }
+
+    fn run_advancement(
+        &mut self,
+        world: &mut PhysicsWorld2d,
+        (step, rule, config): (StepConfig2d, RestitutionCombine2d, CcdConfig2d),
+        profile: bool,
+        mut sensors: Option<&mut Sensors>,
+        (stats, timings): (&mut CcdStats, &mut CcdTimings),
+    ) -> Result<(), PhysicsError> {
         let dt = step.interval_seconds();
         let t = profile.then(Instant::now);
         self.sweeps.index_movers(world)?;
@@ -253,17 +324,24 @@ impl Ccd {
             let t = profile.then(Instant::now);
             advance_poses(world, dt)?;
             timings.advancement = elapsed(t);
-            return Ok((stats, timings));
+            return Ok(());
         }
         let mut left = dt;
         let mut island_work = MAX_SOLVER_WORK;
+        let grouped = config.advancement == CcdAdvancement2d::CausalGroups;
+        let global_limit = usize::from(config.max_advances);
+        if grouped {
+            let t = profile.then(Instant::now);
+            self.groups.reset(world.body_count())?;
+            timings.causal_budget = elapsed(t);
+        }
         while left > 0.0 {
             let t = profile.then(Instant::now);
             self.sweeps
                 .prepare(world, &self.enabled, &self.solver.affected, left)?;
             timings.preparation += elapsed(t);
             let t = profile.then(Instant::now);
-            self.sweeps.candidates(world, &mut stats)?;
+            self.sweeps.candidates(world, stats)?;
             timings.traversal += elapsed(t);
             let t = profile.then(Instant::now);
             let next = self.sweeps.predict(
@@ -271,12 +349,15 @@ impl Ccd {
                 left,
                 config.minimum_travel,
                 &self.solver.manifolds,
-                &mut stats,
+                grouped,
+                stats,
             )?;
             timings.time_of_impact += elapsed(t);
             stats.sweeps += 1;
-            if next.is_some() && stats.advances >= usize::from(config.max_advances) {
-                return Err(PhysicsError::SimulationLimit("CCD impact advances"));
+            if next.is_some() {
+                config
+                    .advancement
+                    .check_next(stats.advances, global_limit)?;
             }
             let duration = next.unwrap_or(left);
             if duration > 0.0
@@ -308,24 +389,40 @@ impl Ccd {
             stats.advances += 1;
             let fraction = ((dt - left) / dt).clamp(0.0, 1.0);
             let t = profile.then(Instant::now);
+            self.solver.gather(world, &self.sweeps, stats)?;
+            timings.resolution += elapsed(t);
+            if grouped {
+                let t = profile.then(Instant::now);
+                self.solver.charge_groups(
+                    world,
+                    &self.sweeps,
+                    &mut self.groups,
+                    config.max_advances,
+                    stats,
+                )?;
+                timings.causal_budget += elapsed(t);
+            }
+            let t = profile.then(Instant::now);
             let work = self.solver.resolve(
                 world,
                 &self.sweeps,
                 (step, rule),
                 (fraction, island_work),
-                &mut stats,
+                stats,
                 &mut self.staged,
             )?;
             island_work -= work;
             timings.resolution += elapsed(t);
         }
         stats.impacts = self.staged.len();
-        Ok((stats, timings))
+        stats.advances_after_global_budget = stats.advances.saturating_sub(global_limit);
+        Ok(())
     }
 
     pub(super) fn reserved_bytes(&self) -> usize {
         self.sweeps.reserved_bytes()
             + self.solver.reserved_bytes()
+            + self.groups.reserved_bytes()
             + self.enabled.capacity() * size_of::<LocalId>()
             + (self.staged.capacity() + self.delivered.capacity()) * size_of::<CcdImpact2d>()
             + self.batches.capacity() * size_of::<Span>()
@@ -340,6 +437,13 @@ fn advance_poses(world: &mut PhysicsWorld2d, elapsed: f64) -> Result<(), Physics
 }
 
 impl PhysicsWorld2d {
+    /// Work attempted before the most recent failure inside continuous
+    /// advancement. Records staged during that attempt were rolled back.
+    /// A later tick attempt or restoration clears the diagnostic.
+    pub fn failed_ccd_work(&self) -> Option<CcdStats> {
+        self.simulation.ccd.as_ref().and_then(|ccd| ccd.failed_work)
+    }
+
     pub fn ccd_config(&self) -> CcdConfig2d {
         self.simulation.ccd_config
     }
