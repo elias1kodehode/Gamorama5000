@@ -1,5 +1,61 @@
 use std::f64::consts::{PI, TAU};
 
+#[test]
+fn dense_closest_sweep_matches_single_target_searches() {
+    let mut world = world(60);
+    let targets = (0..110)
+        .map(|i| {
+            let at = polar(
+                1.25 + f64::from(i % 5) * 0.09,
+                0.42 + f64::from(i / 2) * 0.017,
+            );
+            let shape = if i % 3 == 0 {
+                rect(0.024, 0.041)
+            } else {
+                disk(0.032)
+            };
+            let (_, id) = add(&mut world, at, shape, BodyMode2d::Static, false);
+            (id, shape, at)
+        })
+        .collect::<Vec<_>>();
+    for (translation, turn) in [
+        ([0.0, 0.0], TAU),
+        ([0.25, 0.13], TAU),
+        ([0.0, 0.0], -2.0 * TAU),
+    ] {
+        let sweep = RotationalSweep2d::new(Pose2d::default(), rect(1.8, 0.03), translation, turn);
+        let mut single = PhysicsWorld2d::new().unwrap();
+        let mut best = None;
+        for &(id, shape, at) in &targets {
+            let (body, _) = add(&mut single, at, shape, BodyMode2d::Static, false);
+            if let AngularSweepOutcome2d::Impact(hit) = single
+                .query_rotational_sweep(sweep, GeometryFilter2d::default())
+                .unwrap()
+                .outcome
+            {
+                let key = (hit.fraction, id);
+                if best.as_ref().is_none_or(|(old, _)| key < *old) {
+                    best = Some((key, hit));
+                }
+            }
+            single.destroy_body(body).unwrap();
+        }
+        let ((fraction, target), expected) = best.unwrap();
+        let outcome = world
+            .query_rotational_sweep(sweep, GeometryFilter2d::default())
+            .unwrap()
+            .outcome;
+        let AngularSweepOutcome2d::Impact(hit) = outcome else {
+            panic!("{outcome:?}")
+        };
+        assert_eq!(hit.collider, target);
+        assert_eq!(hit.fraction.to_bits(), fraction.to_bits());
+        assert_eq!(hit.pose, expected.pose);
+        assert_eq!(hit.normal, expected.normal);
+        assert_eq!(hit.witnesses, expected.witnesses);
+    }
+}
+
 use gamorama5000_engine::physics::query::{
     AngularSweepIssue2d, AngularSweepOutcome2d, GeometryFilter2d, RotationalSweep2d,
 };

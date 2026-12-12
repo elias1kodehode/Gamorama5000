@@ -461,8 +461,13 @@ impl PhysicsWorld2d {
             let t = profile.then(Instant::now);
             let mut detection = std::mem::take(&mut self.detection);
             let mut sync = CollisionStats::default();
-            let result =
-                detection.synchronize(self, &mut sync, &mut CollisionTimings::default(), false);
+            let result = detection.synchronize(
+                self,
+                &mut sync,
+                &mut CollisionTimings::default(),
+                false,
+                false,
+            );
             self.detection = detection;
             result?;
             stats.synchronized = true;

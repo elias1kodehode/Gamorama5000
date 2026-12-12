@@ -3,7 +3,7 @@
 use std::{error::Error, fmt};
 
 use super::collision::query::{shapes_overlap, shapes_penetrate};
-use super::geometry;
+use super::geometry::{self, Shape, Vec2};
 use super::snapshot::copy_slice;
 use super::storage::LocalId;
 use super::{
@@ -100,6 +100,7 @@ impl From<PhysicsError> for PhysicsEditError2d {
 pub struct PhysicsEditReport2d {
     pub changed_bodies: usize,
     pub changed_colliders: usize,
+    /// Target records examined during proposed-state clearance.
     pub clearance_checks: usize,
     /// Reserved payload of temporary operation and draft vectors.
     pub temporary_bytes: usize,
@@ -387,21 +388,22 @@ impl PhysicsWorld2d {
                 + drafts.capacity() * std::mem::size_of::<Draft>(),
             ..Default::default()
         };
-        let mut dirty = false;
         for draft in drafts {
             let old = self.bodies.get_mut(draft.body_row);
             if *old != draft.body || draft.ccd_change {
                 *old = draft.body;
                 report.changed_bodies += 1;
             }
-            if let Some((_, row, collider)) = draft.collider {
+            if let Some((id, row, collider)) = draft.collider {
                 let old = self.colliders.get_mut(row);
                 if *old != collider || draft.sensor_change {
                     *old = collider;
                     report.changed_colliders += 1;
                 }
+                if draft.index_change {
+                    self.detection.invalidate_collider(id);
+                }
             }
-            dirty |= draft.index_change;
         }
         if let Some(ids) = ccd {
             self.simulation
@@ -414,9 +416,6 @@ impl PhysicsWorld2d {
                 .sensors
                 .get_or_insert_with(Default::default)
                 .enabled = ids;
-        }
-        if dirty {
-            self.detection.invalidate_spatial();
         }
         Ok(report)
     }
@@ -435,6 +434,21 @@ impl PhysicsWorld2d {
             return Ok(0);
         };
         let mut checks = 0;
+        let mut visits = 0;
+        // Near the scan limit, keep the previous scan order so both the
+        // limit rejection and its precedence over any blocker are preserved.
+        let indexed = self.detection.indexed_edits().filter(|_| {
+            drafts
+                .len()
+                .saturating_mul(self.colliders.len().saturating_sub(1))
+                <= MAX_CLEARANCE_CHECKS
+        });
+        let draft_for = |owner| {
+            drafts
+                .binary_search_by_key(&owner, |d| d.owner)
+                .ok()
+                .map(|i| &drafts[i])
+        };
         for a in drafts.iter().filter(|d| d.geometric_change) {
             let (id, _, changed) = a.collider.expect("geometric drafts have a collider");
             if !include_sensors && changed.desc.sensor {
@@ -442,35 +456,43 @@ impl PhysicsWorld2d {
             }
             let shape = geometry::shape(a.body.pose, changed.desc.shape)?;
             let bounds = shape.aabb();
-            for (other, original) in self.colliders.iter() {
-                if other == id {
-                    continue;
-                }
+            let mut blocker = None::<(usize, LocalId)>;
+            let mut consider = |row, other, collider: Collider, geometry| {
                 checks += 1;
                 if checks > MAX_CLEARANCE_CHECKS {
-                    return Err(
-                        PhysicsError::SimulationLimit("physics edit clearance checks").into(),
-                    );
+                    return Err(PhysicsError::SimulationLimit(
+                        "physics edit clearance checks",
+                    ));
                 }
-                let (pose, collider) =
-                    if let Ok(index) = drafts.binary_search_by_key(&original.body, |d| d.owner) {
-                        let draft = &drafts[index];
-                        (
-                            draft.body.pose,
-                            draft.collider.expect("collider has an owner").2,
-                        )
-                    } else {
-                        (
-                            self.bodies.get(self.bodies.index(original.body)?).pose,
-                            *original,
-                        )
-                    };
                 if (!include_sensors && collider.desc.sensor)
                     || (respect_filters && !changed.desc.filter.allows_pair(collider.desc.filter))
+                    || blocker.is_some_and(|(earlier, _)| earlier < row)
                 {
-                    continue;
+                    return Ok(false);
                 }
-                let target = geometry::shape(pose, collider.desc.shape)?;
+                let target = match geometry {
+                    TargetGeometry::Cached(shape) => shape,
+                    TargetGeometry::Proposed(pose) => {
+                        // Cheap outward bounds reject distant records during a
+                        // cold scan without rebuilding their oriented axes.
+                        let radius = match collider.desc.shape {
+                            super::Shape2d::Circle { radius } => radius,
+                            super::Shape2d::Box {
+                                half_extents: [x, y],
+                            } => ((x + y) * (1.0 + 8.0 * f64::EPSILON)).next_up(),
+                        };
+                        let p = Vec2::from(pose.position);
+                        let [low, high] = [bounds.min(), bounds.max()];
+                        if p.x < (low.x - radius).next_down()
+                            || p.x > (high.x + radius).next_up()
+                            || p.y < (low.y - radius).next_down()
+                            || p.y > (high.y + radius).next_up()
+                        {
+                            return Ok(false);
+                        }
+                        geometry::shape(pose, collider.desc.shape)?
+                    }
+                };
                 if bounds.overlaps(target.aabb())
                     && if allow_touching {
                         shapes_penetrate(shape, target)
@@ -478,19 +500,88 @@ impl PhysicsWorld2d {
                         shapes_overlap(shape, target)
                     }
                 {
-                    return Err(PhysicsEditError2d::Blocked {
-                        edited: ColliderId {
-                            token: self.token,
-                            local: id,
-                        },
-                        blocker: ColliderId {
-                            token: self.token,
-                            local: other,
-                        },
-                    });
+                    blocker = Some((row, other));
+                    return Ok(true);
                 }
+                Ok(false)
+            };
+            if let Some(dirty) = indexed {
+                let limit = (MAX_CLEARANCE_CHECKS + drafts.len()) * 2 - visits;
+                visits += self
+                    .detection
+                    .search_index(bounds, limit, |other, cached| {
+                        if other != id && !dirty.contains(&other) {
+                            let row = self.colliders.index(other)?;
+                            let collider = *self.colliders.get(row);
+                            if draft_for(collider.body).is_none() {
+                                consider(row, other, collider, TargetGeometry::Cached(cached))?;
+                            }
+                        }
+                        Ok(())
+                    })?;
+                for other in dirty.iter().copied().filter(|other| *other != id) {
+                    let row = self.colliders.index(other)?;
+                    let collider = *self.colliders.get(row);
+                    if draft_for(collider.body).is_none() {
+                        let pose = self.bodies.get(self.bodies.index(collider.body)?).pose;
+                        consider(row, other, collider, TargetGeometry::Proposed(pose))?;
+                    }
+                }
+                for draft in drafts {
+                    if let Some((other, row, collider)) = draft.collider
+                        && other != id
+                    {
+                        consider(
+                            row,
+                            other,
+                            collider,
+                            TargetGeometry::Proposed(draft.body.pose),
+                        )?;
+                    }
+                }
+            } else {
+                // Cold and structurally dirty worlds keep the original dense
+                // order and use authoritative poses throughout.
+                for (row, (other, original)) in self.colliders.iter().enumerate() {
+                    if other == id {
+                        continue;
+                    }
+                    let (pose, collider) = if let Some(draft) = draft_for(original.body) {
+                        (
+                            draft.body.pose,
+                            draft.collider.expect("live draft collider").2,
+                        )
+                    } else {
+                        (
+                            self.bodies.get(self.bodies.index(original.body)?).pose,
+                            *original,
+                        )
+                    };
+                    // The probe tracks the lowest dense row in the indexed
+                    // path. A cold scan can stop at the first blocker.
+                    if consider(row, other, collider, TargetGeometry::Proposed(pose))? {
+                        break;
+                    }
+                }
+            }
+            if let Some((_, blocker)) = blocker {
+                return Err(PhysicsEditError2d::Blocked {
+                    edited: ColliderId {
+                        token: self.token,
+                        local: id,
+                    },
+                    blocker: ColliderId {
+                        token: self.token,
+                        local: blocker,
+                    },
+                });
             }
         }
         Ok(checks)
     }
+}
+
+enum TargetGeometry {
+    Cached(Shape),
+    Proposed(Pose2d),
 }

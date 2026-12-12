@@ -43,9 +43,12 @@ colliders. The edited collider's old geometry is excluded. Options
 control whether surface touching, sensors and reciprocal masks count.
 Changed geometry can fail against an existing overlap. An edit that
 changes only non-geometric fields does not recheck the overlap. A rejection
-reports the edited and blocking collider. Candidate order is deterministic
-for a given dense layout. The scan is bounded to 1,000,000 examinations
-and the edit batch to 16,384 input records.
+reports the edited and blocking collider in deterministic dense order.
+Clearance can read the maintained index and overlay pending edits and
+the final drafts. If the transaction could exhaust the historical scan
+budget, clearance uses the dense scan to preserve rejection precedence.
+The scan is bounded to 1,000,000 examinations and the edit batch to
+16,384 input records.
 
 The engine allocates and validates drafts before commit. It does not
 clone live body storage or consume a snapshot. A rejected transaction

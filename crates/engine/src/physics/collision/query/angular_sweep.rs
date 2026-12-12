@@ -7,7 +7,9 @@ use super::{
     QueryStats, Shape, Shape2d, Vec2, bounds_overlap, geometry, proxy, shapes_overlap,
 };
 use crate::physics::ColliderBounds2d;
-use crate::physics::simulation::ccd::angular::{Prediction, Trajectory, first_witness, shape_at};
+use crate::physics::simulation::ccd::angular::{
+    Prediction, Trajectory, first_witness, separated_prefix, shape_at,
+};
 use crate::physics::simulation::wrap_angle;
 
 const MAX_TURN: f64 = 64.0 * TAU;
@@ -183,6 +185,14 @@ impl PhysicsWorld2d {
                         angle: 0.0,
                         angular: 0.0,
                     };
+                    if sweep.max_angular_samples == DEFAULT_SAMPLES
+                        && let Some((initial, hit)) = best
+                        && (initial || separated_prefix(motion, target, hit.fraction))
+                    {
+                        return Ok(());
+                    }
+                    // Keep the full interval partition and witness fraction
+                    // when the prefix could contain a tie or an earlier hit.
                     match first_witness(
                         motion,
                         target,

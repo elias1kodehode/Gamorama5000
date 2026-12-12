@@ -121,6 +121,19 @@ struct Node {
     kind: Kind,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct BulkLeaf {
+    center: Vec2,
+    id: LocalId,
+    node: u32,
+}
+
+impl BulkLeaf {
+    pub(super) fn node(self) -> u32 {
+        self.node
+    }
+}
+
 impl Node {
     fn leaf(bounds: Bounds, id: LocalId) -> Self {
         Self {
@@ -234,12 +247,20 @@ impl Tree {
         self.reserve_nodes(count * 2 - 1)
     }
 
-    pub(super) fn add_bulk_leaf(&mut self, id: LocalId, tight: Aabb) -> Result<u32, PhysicsError> {
+    pub(super) fn add_bulk_leaf(
+        &mut self,
+        id: LocalId,
+        tight: Aabb,
+    ) -> Result<BulkLeaf, PhysicsError> {
         let fat = Bounds::from(tight).fatten(self.settings)?;
-        Ok(self.allocate(Node::leaf(fat, id)))
+        Ok(BulkLeaf {
+            center: (fat.min + fat.max) * 0.5,
+            id,
+            node: self.allocate(Node::leaf(fat, id)),
+        })
     }
 
-    pub(super) fn finish_bulk(&mut self, order: &mut [u32]) {
+    pub(super) fn finish_bulk(&mut self, order: &mut [BulkLeaf]) {
         self.root = self.spatial_subtree(order);
     }
 
@@ -537,18 +558,14 @@ impl Tree {
 
     // Each call halves a nonempty slice. At the 100k live cap the
     // recursion has no more than 18 frames including the leaf.
-    pub(super) fn spatial_subtree(&mut self, order: &mut [u32]) -> u32 {
+    fn spatial_subtree(&mut self, order: &mut [BulkLeaf]) -> u32 {
         if order.len() == 1 {
-            return order[0];
+            return order[0].node;
         }
-        let center = |leaf| {
-            let bounds = self.node(leaf).bounds;
-            (bounds.min + bounds.max) * 0.5
-        };
-        let mut low = center(order[0]);
+        let mut low = order[0].center;
         let mut high = low;
-        for &leaf in &order[1..] {
-            let c = center(leaf);
+        for leaf in &order[1..] {
+            let c = leaf.center;
             low.x = low.x.min(c.x);
             low.y = low.y.min(c.y);
             high.x = high.x.max(c.x);
@@ -557,15 +574,11 @@ impl Tree {
         let spread = high - low;
         let axis = usize::from(spread.y > spread.x);
         let median = order.len() / 2;
-        order.select_nth_unstable_by(median, |&a, &b| {
-            let id = |leaf| match self.node(leaf).kind {
-                Kind::Leaf(id) => id,
-                _ => unreachable!("build order contains only leaves"),
-            };
-            center(a)
+        order.select_nth_unstable_by(median, |a, b| {
+            a.center
                 .component(axis)
-                .total_cmp(&center(b).component(axis))
-                .then_with(|| id(a).cmp(&id(b)))
+                .total_cmp(&b.center.component(axis))
+                .then_with(|| a.id.cmp(&b.id))
         });
         let (left, right) = order.split_at_mut(median);
         let children = [self.spatial_subtree(left), self.spatial_subtree(right)];

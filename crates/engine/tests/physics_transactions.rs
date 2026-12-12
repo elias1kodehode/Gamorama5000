@@ -1,4 +1,114 @@
 use gamorama5000_engine::physics::query::{GeometryFilter2d, GeometryQuery2d, QueryMode2d};
+
+#[test]
+fn indexed_clearance_matches_cold_scan_with_pending_geometry_and_reused_slots() {
+    fn scenario(warmed: bool) -> Vec<(Option<usize>, [f64; 2])> {
+        let mut world = make([0.0; 2]);
+        let mut random = 0x8ab4_1584u64;
+        let mut sample = || {
+            random = random.wrapping_mul(6364136223846793005).wrapping_add(1);
+            ((random >> 32) % 1000) as f64 / 1000.0
+        };
+
+        let (edited, _) = add(&mut world, [-5.0, 0.0], disk(0.18), true);
+        let (swapped, _) = add(&mut world, [-4.0, 0.0], disk(0.18), true);
+        let (pending, pending_collider) = add(&mut world, [-6.0, 0.0], disk(0.21), false);
+        let mut ids = vec![pending_collider];
+        let (removed, _) = add(&mut world, [-7.0, 0.0], disk(0.4), false);
+        for i in 0..2_048 {
+            let x = (i % 47) as f64 * 0.62 + sample() * 0.2;
+            let y = (i / 47) as f64 * 0.64 + sample() * 0.3;
+            let shape = if i % 3 == 0 {
+                disk(0.2)
+            } else {
+                rect(0.12, 0.28)
+            };
+            let (body, collider) = add(&mut world, [x, y], shape, false);
+            world
+                .teleport(
+                    body,
+                    Pose2d {
+                        position: [x, y],
+                        angle: sample() * 5.0,
+                    },
+                )
+                .unwrap();
+            ids.push(collider);
+        }
+        world.destroy_body(removed).unwrap();
+        let (_, replacement) = add(&mut world, [-8.0, 0.0], disk(0.4), false);
+        ids.push(replacement);
+
+        let mut outcomes = Vec::new();
+        for i in 0..36 {
+            if warmed {
+                world
+                    .query_geometry(
+                        GeometryQuery2d::Point {
+                            position: [0.0, 0.0],
+                            mode: QueryMode2d::Closest,
+                        },
+                        GeometryFilter2d::default(),
+                    )
+                    .unwrap();
+            }
+            let target = match i % 4 {
+                0 => [-5.0, 0.0],
+                1 => [-4.0, 0.0],
+                _ => [sample() * 24.0, sample() * 21.0],
+            };
+            // In alternating queries the blocker moves out of, or into, the
+            // requested location before synchronization can update its leaf.
+            world
+                .teleport(
+                    pending,
+                    Pose2d {
+                        position: if i % 2 == 0 { [-6.0, 0.0] } else { target },
+                        angle: 0.0,
+                    },
+                )
+                .unwrap();
+            let original = world.body(edited).unwrap().pose;
+            let original_other = world.body(swapped).unwrap().pose;
+            let edits = [
+                body_edit(edited, |patch| {
+                    patch.pose = Some(Pose2d {
+                        position: target,
+                        angle: 0.3,
+                    })
+                }),
+                body_edit(swapped, |patch| {
+                    patch.pose = Some(Pose2d {
+                        position: if original.position == target {
+                            [-4.0, -0.9]
+                        } else {
+                            original.position
+                        },
+                        angle: 0.2,
+                    })
+                }),
+            ];
+            let result = world.apply_edits(&edits, CLEARANCE);
+            let blocker = match result {
+                Ok(_) => None,
+                Err(PhysicsEditError2d::Blocked { blocker, .. }) => {
+                    assert_eq!(world.body(edited).unwrap().pose, original);
+                    assert_eq!(world.body(swapped).unwrap().pose, original_other);
+                    Some(ids.iter().position(|&id| id == blocker).unwrap())
+                }
+                Err(e) => panic!("{e:?}"),
+            };
+            outcomes.push((blocker, world.body(edited).unwrap().pose.position));
+        }
+        outcomes
+    }
+
+    let cold = scenario(false);
+    assert!(cold.iter().any(|(blocker, _)| blocker.is_some()));
+    assert!(cold.iter().any(|(blocker, _)| blocker.is_none()));
+    assert_eq!(cold, scenario(true));
+}
+
 use gamorama5000_engine::physics::{
     BodyDesc2d, BodyId, BodyMode2d, BodyPatch2d, ClearancePolicy2d, ColliderDesc2d, ColliderId,
     ColliderPatch2d, Force2d, MassProperties2d, PhysicsEdit2d, PhysicsEditError2d, PhysicsError,

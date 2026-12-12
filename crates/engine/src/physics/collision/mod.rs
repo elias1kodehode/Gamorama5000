@@ -197,6 +197,10 @@ pub(super) struct Detection {
     tree: Tree,
     initialized: bool,
     spatial_current: bool,
+    // Only explicit edits to existing identities use this bounded set.
+    // Structural changes and integration still request a full refresh.
+    tracks_edits: bool,
+    dirty: Vec<LocalId>,
     candidates: Vec<ColliderPair>,
     contacts: Vec<ContactManifold2d>,
 }
@@ -277,6 +281,45 @@ fn elapsed(start: Option<Instant>) -> Duration {
 impl Detection {
     pub(super) fn invalidate_spatial(&mut self) {
         self.spatial_current = false;
+        self.tracks_edits = false;
+        self.dirty.clear();
+    }
+
+    pub(super) fn invalidate_collider(&mut self, id: LocalId) {
+        self.spatial_current = false;
+        if self.tracks_edits && !self.dirty.contains(&id) {
+            if self.dirty.len() == 16 || self.dirty.try_reserve(1).is_err() {
+                self.invalidate_spatial();
+            } else {
+                self.dirty.push(id);
+            }
+        }
+    }
+
+    /// The current tree is complete when overlaid with these explicit edits.
+    pub(super) fn indexed_edits(&self) -> Option<&[LocalId]> {
+        self.tracks_edits.then_some(&self.dirty)
+    }
+
+    pub(super) fn search_index(
+        &self,
+        bounds: Aabb,
+        limit: usize,
+        mut leaf: impl FnMut(LocalId, Shape) -> Result<(), PhysicsError>,
+    ) -> Result<usize, PhysicsError> {
+        let low = bounds.min();
+        let high = bounds.max();
+        self.tree.search(
+            limit,
+            |min, max| low.x <= max.x && min.x <= high.x && low.y <= max.y && min.y <= high.y,
+            |id| {
+                let entry = proxy(&self.slots, id)?;
+                if bounds.overlaps(entry.bounds) {
+                    leaf(id, entry.shape)?;
+                }
+                Ok(())
+            },
+        )
     }
 
     pub(super) fn contacts(&self) -> &[ContactManifold2d] {
@@ -324,7 +367,9 @@ impl Detection {
         let mut timings = CollisionTimings::default();
         let scratch_before = self.scratch_bytes();
         let result = (|| {
-            self.synchronize(world, &mut stats, &mut timings, profile)?;
+            // A collision pass validates the authoritative poses even when
+            // no public spatial edit is pending.
+            self.synchronize(world, &mut stats, &mut timings, profile, true)?;
 
             let t = profile.then(Instant::now);
             let traversal = self.tree.traverse(limits, |a, b| {
@@ -393,69 +438,96 @@ impl Detection {
         stats: &mut CollisionStats,
         timings: &mut CollisionTimings,
         profile: bool,
+        check_all: bool,
     ) -> Result<(), PhysicsError> {
         let t = profile.then(Instant::now);
-        if let Err(error) = self.refresh(world) {
+        let full = check_all || !self.tracks_edits;
+        if let Err(error) = self.refresh(world, full) {
             *self = Self::default();
             return Err(error);
         }
         timings.geometry_refresh = elapsed(t);
         let t = profile.then(Instant::now);
-        if let Err(error) = self.maintain(world, stats) {
+        if let Err(error) = self.maintain(world, stats, full) {
             *self = Self::default();
             return Err(error);
         }
         timings.tree_maintenance = elapsed(t);
         self.spatial_current = true;
+        self.tracks_edits = true;
+        self.dirty.clear();
         Ok(())
     }
 
-    fn refresh(&mut self, world: &PhysicsWorld2d) -> Result<(), PhysicsError> {
+    fn refresh(&mut self, world: &PhysicsWorld2d, full: bool) -> Result<(), PhysicsError> {
         if world.colliders.len() > MAX_COLLIDERS {
             return Err(PhysicsError::CollisionLimit("live colliders"));
         }
         self.updates.clear();
-        for (id, collider) in world.colliders.iter() {
-            let index = id.slot() as usize;
-            if index >= MAX_SLOTS {
-                return Err(PhysicsError::CollisionLimit("collider slot span"));
+        if full {
+            for (id, collider) in world.colliders.iter() {
+                self.refresh_proxy(world, id, collider)?;
             }
-            if self.slots.len() <= index {
-                reserve_bounded(&mut self.slots, index + 1, MAX_SLOTS, "collider slot span")?;
-                self.slots.resize_with(index + 1, || None);
+        } else if !self.dirty.is_empty() {
+            let mut dirty = std::mem::take(&mut self.dirty);
+            // Preserve the original dense refresh order when moving several leaves.
+            dirty.sort_unstable_by_key(|&id| world.colliders.index(id).unwrap_or(usize::MAX));
+            for &id in &dirty {
+                self.refresh_proxy(world, id, world.colliders.get(world.colliders.index(id)?))?;
             }
-            let body = world.bodies.get(world.bodies.index(collider.body)?);
-            let policy = Policy {
-                kind: body.kind,
-                filter: collider.desc.filter,
-                sensor: collider.desc.sensor,
-            };
-            if let Some(cached) = &mut self.slots[index]
-                && cached.id == id
-                && cached.pose == body.pose
-                && cached.shape_revision == collider.shape_revision
-            {
-                cached.policy = policy;
-            } else {
-                let shape = geometry::shape(body.pose, collider.desc.shape)?;
-                let count = self.updates.len() + 1;
-                reserve_bounded(
-                    &mut self.updates,
-                    count,
-                    MAX_COLLIDERS,
-                    "geometry refresh scratch",
-                )?;
-                self.updates.push(Proxy {
-                    id,
-                    body: collider.body,
-                    pose: body.pose,
-                    shape_revision: collider.shape_revision,
-                    shape,
-                    bounds: shape.aabb(),
-                    policy,
-                    leaf: NONE,
-                });
-            }
+            self.dirty = dirty;
+        }
+        Ok(())
+    }
+
+    // Keep the steady-state scan eligible for the same inlining as the
+    // original dense loop, while sharing proxy updates with explicit edits.
+    #[inline]
+    fn refresh_proxy(
+        &mut self,
+        world: &PhysicsWorld2d,
+        id: LocalId,
+        collider: &super::Collider,
+    ) -> Result<(), PhysicsError> {
+        let index = id.slot() as usize;
+        if index >= MAX_SLOTS {
+            return Err(PhysicsError::CollisionLimit("collider slot span"));
+        }
+        if self.slots.len() <= index {
+            reserve_bounded(&mut self.slots, index + 1, MAX_SLOTS, "collider slot span")?;
+            self.slots.resize_with(index + 1, || None);
+        }
+        let body = world.bodies.get(world.bodies.index(collider.body)?);
+        let policy = Policy {
+            kind: body.kind,
+            filter: collider.desc.filter,
+            sensor: collider.desc.sensor,
+        };
+        if let Some(cached) = &mut self.slots[index]
+            && cached.id == id
+            && cached.pose == body.pose
+            && cached.shape_revision == collider.shape_revision
+        {
+            cached.policy = policy;
+        } else {
+            let shape = geometry::shape(body.pose, collider.desc.shape)?;
+            let count = self.updates.len() + 1;
+            reserve_bounded(
+                &mut self.updates,
+                count,
+                MAX_COLLIDERS,
+                "geometry refresh scratch",
+            )?;
+            self.updates.push(Proxy {
+                id,
+                body: collider.body,
+                pose: body.pose,
+                shape_revision: collider.shape_revision,
+                shape,
+                bounds: shape.aabb(),
+                policy,
+                leaf: NONE,
+            });
         }
         Ok(())
     }
@@ -464,16 +536,18 @@ impl Detection {
         &mut self,
         world: &PhysicsWorld2d,
         stats: &mut CollisionStats,
+        full: bool,
     ) -> Result<(), PhysicsError> {
         stats.geometry_updates = self.updates.len();
         if !self.initialized && !self.updates.is_empty() {
             self.tree.reserve_bulk(self.updates.len())?;
             let mut order = Vec::new();
             order.try_reserve_exact(self.updates.len())?;
-            stats.bulk_order_bytes = order.capacity() * size_of::<u32>();
+            stats.bulk_order_bytes = order.capacity() * size_of::<tree::BulkLeaf>();
             for mut update in self.updates.drain(..) {
-                update.leaf = self.tree.add_bulk_leaf(update.id, update.bounds)?;
-                order.push(update.leaf);
+                let leaf = self.tree.add_bulk_leaf(update.id, update.bounds)?;
+                update.leaf = leaf.node();
+                order.push(leaf);
                 let slot = update.id.slot() as usize;
                 self.slots[slot] = Some(update);
             }
@@ -483,17 +557,19 @@ impl Detection {
             self.initialized = true;
             return Ok(());
         }
-        for (index, entry) in self.slots.iter_mut().enumerate() {
-            if let Some(old) = entry {
-                if old.id.slot() as usize != index {
-                    return Err(PhysicsError::CollisionIntegrity(
-                        "misplaced cached collider",
-                    ));
-                }
-                if world.colliders.index(old.id).is_err() {
-                    self.tree.remove(old.leaf, old.id)?;
-                    *entry = None;
-                    stats.tree_removes += 1;
+        if full {
+            for (index, entry) in self.slots.iter_mut().enumerate() {
+                if let Some(old) = entry {
+                    if old.id.slot() as usize != index {
+                        return Err(PhysicsError::CollisionIntegrity(
+                            "misplaced cached collider",
+                        ));
+                    }
+                    if world.colliders.index(old.id).is_err() {
+                        self.tree.remove(old.leaf, old.id)?;
+                        *entry = None;
+                        stats.tree_removes += 1;
+                    }
                 }
             }
         }
@@ -556,7 +632,9 @@ impl Detection {
     }
 
     fn scratch_bytes(&self) -> usize {
-        self.updates.capacity() * size_of::<Proxy>() + self.tree.scratch_bytes()
+        self.updates.capacity() * size_of::<Proxy>()
+            + self.dirty.capacity() * size_of::<LocalId>()
+            + self.tree.scratch_bytes()
     }
 
     fn storage(&self, live: usize) -> CollisionStorage {

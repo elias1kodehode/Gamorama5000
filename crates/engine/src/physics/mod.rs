@@ -448,8 +448,8 @@ impl PhysicsWorld2d {
         body.motion_revision = next_revision(body.motion_revision, true)?;
         body.teleport_revision = body.motion_revision;
         body.pose = pose;
-        if body.collider.is_some() {
-            self.detection.invalidate_spatial();
+        if let Some(collider) = body.collider {
+            self.detection.invalidate_collider(collider);
         }
         Ok(())
     }
@@ -605,7 +605,12 @@ impl PhysicsWorld2d {
         {
             sensors.remove(id.local);
         }
-        self.detection.invalidate_spatial();
+        if original.desc.shape != desc.shape
+            || original.desc.sensor != desc.sensor
+            || original.desc.filter != desc.filter
+        {
+            self.detection.invalidate_collider(id.local);
+        }
         Ok(())
     }
 

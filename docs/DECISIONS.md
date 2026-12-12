@@ -672,6 +672,22 @@ segments carry an explicit coverage record, while a sensor publication
 limit still rejects the tick. Keep the linear analytical path and the
 physical CCD contact-release rules. [Numerical contract](PHYSICS_TRANSACTIONS_ANGULAR_QUERIES.md)
 
+## Conservative improvements to physics performance
+
+Share interval-invariant angular calculations across physical CCD, sensor
+refinement and public sweeps. A closest sweep may exclude a candidate
+only after certifying separation throughout the prefix to the best
+confirmed hit. Keep the full search interval for remaining candidates.
+
+Track a bounded set of explicit collider edits against the maintained
+spatial index. Transaction clearance reads current leaves and overlays
+final draft geometry in deterministic dense blocker order. Use the
+original full scan for a structurally stale tree or a transaction close
+to the historical scan cap. Cache bulk partition keys in the temporary
+order buffer to speed independent index construction after restore.
+Snapshots continue to copy authoritative state and observation history.
+[Performance measurements and rationale](PHYSICS_PERFORMANCE.md)
+
 ## Future proposals
 
 Procedural audio extensions and explicit backend replacement remain

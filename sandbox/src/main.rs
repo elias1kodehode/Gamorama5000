@@ -23,6 +23,8 @@ mod physics_demo;
 mod physics_lab;
 #[cfg(feature = "text")]
 mod physics_materials_demo;
+#[cfg(all(feature = "text", feature = "profiling"))]
+mod physics_performance_demo;
 #[cfg(feature = "text")]
 mod physics_queries_demo;
 mod physics_scene_demo;
@@ -74,6 +76,7 @@ fn main() -> ExitCode {
             | "--physics-rotational-ccd"
             | "--physics-sensors-snapshots"
             | "--physics-transactions-angular"
+            | "--physics-performance"
             | "--assets"
             | "--audio"
             | "--audio-spatial"
@@ -101,6 +104,9 @@ fn main() -> ExitCode {
             );
             println!(
                 "--physics-transactions-angular opens the edit, sweep and angular sensor labs (text feature)."
+            );
+            println!(
+                "--physics-performance opens the factory performance lab (text and profiling features)."
             );
             println!(
                 "--presentation-lab [--redraw-hz 30|60|120|240] opens the integrated laboratory (text feature)."
@@ -181,6 +187,13 @@ fn main() -> ExitCode {
         #[cfg(not(feature = "text"))]
         Some("--physics-transactions-angular") => {
             eprintln!("The transaction and angular labs require the text feature.");
+            return ExitCode::FAILURE;
+        }
+        #[cfg(all(feature = "text", feature = "profiling"))]
+        Some("--physics-performance") => return exit_with(physics_performance_demo::run(config)),
+        #[cfg(not(all(feature = "text", feature = "profiling")))]
+        Some("--physics-performance") => {
+            eprintln!("The performance lab requires the text and profiling features.");
             return ExitCode::FAILURE;
         }
         #[cfg(feature = "text")]

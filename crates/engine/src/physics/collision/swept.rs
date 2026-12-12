@@ -1,13 +1,16 @@
 //! A reusable predictive tree independent of the current-pose detector.
 
-use super::{MAX_COLLIDERS, reserve_bounded, tree::Tree};
+use super::{
+    MAX_COLLIDERS, reserve_bounded,
+    tree::{BulkLeaf, Tree},
+};
 use crate::physics::{PhysicsError, geometry::Aabb, storage::LocalId};
 use std::mem::size_of;
 
 #[derive(Default)]
 pub(in crate::physics) struct SweptTree {
     tree: Tree,
-    order: Vec<u32>,
+    order: Vec<BulkLeaf>,
 }
 
 impl SweptTree {
@@ -51,6 +54,6 @@ impl SweptTree {
     }
 
     pub(in crate::physics) fn reserved_bytes(&self) -> usize {
-        self.tree.reserved_bytes() + self.order.capacity() * size_of::<u32>()
+        self.tree.reserved_bytes() + self.order.capacity() * size_of::<BulkLeaf>()
     }
 }

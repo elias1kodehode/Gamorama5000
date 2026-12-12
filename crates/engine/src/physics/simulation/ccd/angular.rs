@@ -49,6 +49,8 @@ struct PairPath {
     b: Trajectory,
     offset: Vec2,
     relative: Vec2,
+    relative_speed: f64,
+    radii: [f64; 2],
     speed: f64,
     roundoff: f64,
 }
@@ -57,11 +59,13 @@ impl PairPath {
     fn new(a: Trajectory, b: Trajectory, end: f64) -> Self {
         let relative = b.linear - a.linear;
         let radius = |m: Trajectory| match m.shape {
-            Shape::Box(rect) if m.angular != 0.0 => rect.half().length(),
+            Shape::Box(rect) => rect.half().length(),
             _ => 0.0,
         };
-        let angular_speed = radius(a) * a.angular.abs() + radius(b) * b.angular.abs();
-        let speed = ((relative.length() + angular_speed) * (1.0 + 8.0 * f64::EPSILON)).next_up();
+        let radii = [radius(a), radius(b)];
+        let angular_speed = radii[0] * a.angular.abs() + radii[1] * b.angular.abs();
+        let relative_speed = relative.length();
+        let speed = ((relative_speed + angular_speed) * (1.0 + 8.0 * f64::EPSILON)).next_up();
         // Include world-coordinate and phase arithmetic in the error bound.
         let scale = 1.0
             + a.shape.center().max_abs()
@@ -72,6 +76,8 @@ impl PairPath {
             b,
             offset: b.shape.center() - a.shape.center(),
             relative,
+            relative_speed,
+            radii,
             speed,
             roundoff: 32.0 * f64::EPSILON * scale,
         }
@@ -94,6 +100,16 @@ pub(in crate::physics) fn first_witness(
     limit: usize,
 ) -> Result<Prediction, PhysicsError> {
     Search::new(PairPath::new(a, b, end), samples, limit).crossing(0.0, end, Crossing::Entry)
+}
+
+/// Test a swept moving-face bound for a prefix. This evaluates an interval
+/// enclosure without sampling the separation or classifying an interior pose.
+pub(in crate::physics) fn separated_prefix(a: Trajectory, b: Trajectory, end: f64) -> bool {
+    let path = PairPath::new(a, b, 1.0);
+    let middle = end * 0.5;
+    let half = middle.max(end - middle);
+    let (shapes, offset) = path.sample(middle);
+    signed_face_bounds::<true, false>(shapes, offset, path, half).0 > path.roundoff
 }
 
 fn inconclusive(from: f64) -> Prediction {
@@ -227,15 +243,14 @@ impl<'stats> Search<'stats> {
                 }
                 if clearance > CONTACT_RELEASE + roundoff
                     && axis.is_some_and(|axis| {
-                        projected_lower(shapes, offset, relative, omega, axis, half_width)
-                            > roundoff
+                        projected_lower(shapes, offset, self.path, axis, half_width) > roundoff
                     })
                 {
                     return Ok(Prediction::Hit(middle));
                 }
                 if release_upper(shapes, offset, relative, omega, half_width) + roundoff
                     < 2.0 * CONTACT_RELEASE
-                    || face_bounds(shapes, offset, relative, omega, half_width).1 + roundoff
+                    || release_face_upper(shapes, offset, self.path, half_width) + roundoff
                         < 2.0 * CONTACT_RELEASE
                 {
                     return Ok(Prediction::Clear);
@@ -244,9 +259,11 @@ impl<'stats> Search<'stats> {
             Crossing::Entry => {
                 if clearance > roundoff
                     && (axis.is_some_and(|axis| {
-                        projected_lower(shapes, offset, relative, omega, axis, half_width)
-                            > roundoff
-                    }) || face_bounds(shapes, offset, relative, omega, half_width).0 > roundoff)
+                        projected_lower(shapes, offset, self.path, axis, half_width) > roundoff
+                    }) || signed_face_bounds::<true, false>(
+                        shapes, offset, self.path, half_width,
+                    )
+                    .0 > roundoff)
                 {
                     return Ok(Prediction::Clear);
                 }
@@ -349,35 +366,38 @@ fn circle_gap(rect: Box2, offset: Vec2, radius: f64) -> (f64, Option<Vec2>) {
     (gap, axis)
 }
 
-fn projected_lower(
-    shapes: [Shape; 2],
-    offset: Vec2,
-    velocity: Vec2,
-    omega: [f64; 2],
-    axis: Vec2,
-    half: f64,
-) -> f64 {
-    let projected = |dt: f64| {
-        let mut gap = offset.dot(axis) + dt * velocity.dot(axis);
-        for (shape, spin) in shapes.into_iter().zip(omega) {
-            gap -= match shape {
-                Shape::Circle(circle) => circle.radius(),
-                Shape::Box(rect) => {
-                    let turn = spin * dt;
-                    let x = rect.axis(0).dot(axis);
-                    let y = rect.axis(1).dot(axis);
-                    let support =
-                        (x + y * turn).abs() * rect.half().x + (y - x * turn).abs() * rect.half().y;
-                    support + 0.5 * rect.half().length() * turn.powi(2)
+fn projected_lower(shapes: [Shape; 2], offset: Vec2, path: PairPath, axis: Vec2, half: f64) -> f64 {
+    let offset = offset.dot(axis);
+    let speed = path.relative.dot(axis);
+    let ends = [-half, half];
+    let mut gaps = ends.map(|time| offset + time * speed);
+    for ((shape, spin), radius) in shapes
+        .into_iter()
+        .zip([path.a.angular, path.b.angular])
+        .zip(path.radii)
+    {
+        match shape {
+            Shape::Circle(circle) => {
+                for gap in &mut gaps {
+                    *gap -= circle.radius();
                 }
-            };
+            }
+            Shape::Box(rect) => {
+                let x = rect.axis(0).dot(axis);
+                let y = rect.axis(1).dot(axis);
+                let half = rect.half();
+                for (gap, end) in gaps.iter_mut().zip(ends) {
+                    let turn = spin * end;
+                    let support = (x + y * turn).abs() * half.x + (y - x * turn).abs() * half.y;
+                    *gap -= support + 0.5 * radius * turn.powi(2);
+                }
+            }
         }
-        gap
-    };
+    }
     // The linearized support is a maximum of linear vertex projections.
     // Subtracting the two supports gives a concave gap. Its minimum is at
     // an endpoint. The quadratic remainder bounds the rotation error.
-    projected(-half).min(projected(half))
+    gaps[0].min(gaps[1])
 }
 
 fn vertex_gap(a: Box2, b: Box2, offset: Vec2) -> f64 {
@@ -443,49 +463,49 @@ fn release_upper(
 // the center offset and the opposing support evolve with different angular
 // velocities. Keeping their first derivatives together avoids charging
 // tangential sliding as if it were normal separation.
-fn face_bounds(
-    shapes: [Shape; 2],
-    offset: Vec2,
-    velocity: Vec2,
-    omega: [f64; 2],
-    half: f64,
-) -> (f64, f64) {
-    let (lower, upper) = signed_face_bounds(shapes, offset, velocity, omega, half);
+fn release_face_upper(shapes: [Shape; 2], offset: Vec2, path: PairPath, half: f64) -> f64 {
+    let (_, upper) = signed_face_bounds::<false, true>(shapes, offset, path, half);
     // Rectangle separation is a polygon support gap. Adjacent face
     // normals are at most 90 degrees apart, so Euclidean distance outside
     // the Minkowski sum is no more than sqrt(2) times its maximum gap.
     if matches!(shapes, [Shape::Box(_), Shape::Box(_)]) {
-        (lower, upper.max(0.0) * std::f64::consts::SQRT_2)
+        upper.max(0.0) * std::f64::consts::SQRT_2
     } else {
-        (lower, upper)
+        upper
     }
 }
 
-fn signed_face_bounds(
+fn signed_face_bounds<const LOWER: bool, const UPPER: bool>(
     [a, b]: [Shape; 2],
     offset: Vec2,
-    velocity: Vec2,
-    [omega_a, omega_b]: [f64; 2],
+    path: PairPath,
     half: f64,
 ) -> (f64, f64) {
-    let moving_projection = |axis: Vec2, center: Vec2, velocity: Vec2, spin: f64| {
-        let turn = spin * half;
-        let travel = velocity.length() * half;
-        let remainder = (center.length() + travel) * 0.5 * turn.powi(2) + travel * turn.abs();
+    let velocity = path.relative;
+    let [omega_a, omega_b] = [path.a.angular, path.b.angular];
+    let travel = path.relative_speed * half;
+    let center_length = offset.length();
+    let remainder = |turn: f64| (center_length + travel) * 0.5 * turn.powi(2) + travel * turn.abs();
+    let moving_projection = |axis: Vec2, center: Vec2, velocity: Vec2, turn: f64| {
         let initial = center.dot(axis);
         let change = half * velocity.dot(axis) + turn * center.dot(axis.perp());
-        (initial, change, remainder)
+        (initial, change)
     };
     let disk_gap = |rect: Box2, offset: Vec2, velocity: Vec2, spin: f64, radius: f64| {
+        let turn = spin * half;
+        let error = remainder(turn);
         let bounds = |i| {
-            let (center, change, error) = moving_projection(rect.axis(i), offset, velocity, spin);
+            let (center, change) = moving_projection(rect.axis(i), offset, velocity, turn);
             let base = center.abs() - rect.half().component(i);
             let deviation = change.abs() + error;
             (base - deviation, (base + deviation).max(0.0))
         };
         let x = bounds(0);
         let y = bounds(1);
-        (x.0.max(y.0) - radius, x.1.hypot(y.1) - radius)
+        (
+            if LOWER { x.0.max(y.0) - radius } else { 0.0 },
+            if UPPER { x.1.hypot(y.1) - radius } else { 0.0 },
+        )
     };
     match (a, b) {
         (Shape::Box(a), Shape::Circle(b)) => disk_gap(a, offset, velocity, omega_a, b.radius()),
@@ -493,31 +513,38 @@ fn signed_face_bounds(
         (Shape::Box(a), Shape::Box(b)) => {
             let mut upper = f64::NEG_INFINITY;
             let mut lower = f64::NEG_INFINITY;
-            for (rect, other, center, speed, spin, other_spin) in [
-                (a, b, offset, velocity, omega_a, omega_b),
-                (b, a, -offset, -velocity, omega_b, omega_a),
+            for (rect, other, center, speed, spin, other_spin, other_radius) in [
+                (a, b, offset, velocity, omega_a, omega_b, path.radii[1]),
+                (b, a, -offset, -velocity, omega_b, omega_a, path.radii[0]),
             ] {
                 let turn = (other_spin - spin) * half;
-                let support_error = 0.5 * other.half().length() * turn.powi(2);
+                let support_error = 0.5 * other_radius * turn.powi(2);
+                let own_turn = spin * half;
+                let error = remainder(own_turn);
                 for i in 0..2 {
                     for sign in [-1.0, 1.0] {
                         let axis = rect.axis(i) * sign;
-                        let (center, change, error) = moving_projection(axis, center, speed, spin);
+                        let (center, change) = moving_projection(axis, center, speed, own_turn);
                         let local = other.local_direction(axis);
-                        let vertex = other.world_direction(Vec2::new(
-                            other.half().x * local.x.signum(),
-                            other.half().y * local.y.signum(),
-                        ));
-                        let face_gap = center - rect.half().component(i) - vertex.dot(axis);
-                        let gap_change = change - turn * vertex.perp().dot(axis);
-                        upper = upper.max(face_gap + gap_change.abs() + error + support_error);
-                        let endpoint = |dt: f64| {
-                            let support = (local.x + dt * turn * local.y).abs() * other.half().x
-                                + (local.y - dt * turn * local.x).abs() * other.half().y;
-                            center + dt * change - rect.half().component(i) - support
-                        };
-                        lower =
-                            lower.max(endpoint(-1.0).min(endpoint(1.0)) - error - support_error);
+                        if UPPER {
+                            let vertex = other.world_direction(Vec2::new(
+                                other.half().x * local.x.signum(),
+                                other.half().y * local.y.signum(),
+                            ));
+                            let face_gap = center - rect.half().component(i) - vertex.dot(axis);
+                            let gap_change = change - turn * vertex.perp().dot(axis);
+                            upper = upper.max(face_gap + gap_change.abs() + error + support_error);
+                        }
+                        if LOWER {
+                            let endpoint = |dt: f64| {
+                                let support = (local.x + dt * turn * local.y).abs()
+                                    * other.half().x
+                                    + (local.y - dt * turn * local.x).abs() * other.half().y;
+                                center + dt * change - rect.half().component(i) - support
+                            };
+                            lower = lower
+                                .max(endpoint(-1.0).min(endpoint(1.0)) - error - support_error);
+                        }
                     }
                 }
             }
@@ -624,24 +651,16 @@ impl SensorSearch<'_> {
         let half = (mid - start).max(end - mid);
         let (shapes, offset, gap, axis) = self.sample(mid)?;
         let PairPath {
-            a,
-            b,
-            relative,
-            speed,
-            roundoff,
-            ..
+            speed, roundoff, ..
         } = self.path;
         let change = (speed * half + roundoff).next_up();
         if gap.abs() > change {
             return self.proven(gap < 0.0, start);
         }
-        let omega = [a.angular, b.angular];
-        if axis
-            .is_some_and(|n| projected_lower(shapes, offset, relative, omega, n, half) > roundoff)
-        {
+        if axis.is_some_and(|n| projected_lower(shapes, offset, self.path, n, half) > roundoff) {
             return self.proven(false, start);
         }
-        let (lower, upper) = signed_face_bounds(shapes, offset, relative, omega, half);
+        let (lower, upper) = signed_face_bounds::<true, true>(shapes, offset, self.path, half);
         if lower > roundoff {
             return self.proven(false, start);
         }
