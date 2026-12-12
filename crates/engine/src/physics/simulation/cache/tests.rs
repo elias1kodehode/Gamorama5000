@@ -481,7 +481,7 @@ fn support_restitution_charges_a_pair_in_the_solver_budget() {
         ..Budget::default()
     };
     assert!(matches!(
-        world.step_internal(false, budget, false, false),
+        world.step_internal(false, budget, false, false, None),
         Err(PhysicsError::SimulationLimit("counted solver work"))
     ));
     assert_eq!(world.completed_ticks(), 0);
@@ -491,7 +491,7 @@ fn support_restitution_charges_a_pair_in_the_solver_budget() {
     };
     assert_eq!(
         world
-            .step_internal(false, budget, false, false)
+            .step_internal(false, budget, false, false, None)
             .unwrap()
             .0
             .tick,

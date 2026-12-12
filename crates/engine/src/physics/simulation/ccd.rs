@@ -14,9 +14,14 @@ use crate::physics::{
 
 pub(in crate::physics) mod angular;
 mod budget;
+mod parallel;
 mod solve;
 pub(super) mod sweep;
 use budget::ImpactGroups;
+pub use parallel::{
+    GeometryExecutor2d, GeometryExecutorStorage2d, ParallelGeometryStats2d,
+    ParallelGeometryTimings2d,
+};
 use solve::ImpactSolver;
 use sweep::Sweeps;
 
@@ -116,6 +121,7 @@ pub struct CcdStats {
     pub peak_group_advances: usize,
     /// Global cuts completed beyond the legacy budget in a committed tick.
     pub advances_after_global_budget: usize,
+    pub parallel: ParallelGeometryStats2d,
     pub reserved_bytes: usize,
 }
 
@@ -128,6 +134,7 @@ pub struct CcdTimings {
     pub resolution: Duration,
     pub causal_budget: Duration,
     pub advancement: Duration,
+    pub parallel: ParallelGeometryTimings2d,
 }
 
 /// One transient physical impact. The manifold normal points from A to B,
@@ -271,19 +278,19 @@ impl Ccd {
     pub(super) fn advance(
         &mut self,
         world: &mut PhysicsWorld2d,
-        step: StepConfig2d,
-        rule: RestitutionCombine2d,
-        config: CcdConfig2d,
+        settings: (StepConfig2d, RestitutionCombine2d, CcdConfig2d),
         profile: bool,
         sensors: Option<&mut Sensors>,
+        geometry: Option<&mut GeometryExecutor2d>,
     ) -> Result<(CcdStats, CcdTimings), PhysicsError> {
         let mut stats = CcdStats::default();
         let mut timings = CcdTimings::default();
         let result = self.run_advancement(
             world,
-            (step, rule, config),
+            settings,
             profile,
             sensors,
+            geometry,
             (&mut stats, &mut timings),
         );
         if result.is_err() {
@@ -300,6 +307,7 @@ impl Ccd {
         (step, rule, config): (StepConfig2d, RestitutionCombine2d, CcdConfig2d),
         profile: bool,
         mut sensors: Option<&mut Sensors>,
+        mut geometry: Option<&mut GeometryExecutor2d>,
         (stats, timings): (&mut CcdStats, &mut CcdTimings),
     ) -> Result<(), PhysicsError> {
         let dt = step.interval_seconds();
@@ -346,11 +354,12 @@ impl Ccd {
             let t = profile.then(Instant::now);
             let next = self.sweeps.predict(
                 world,
-                left,
-                config.minimum_travel,
+                (left, config.minimum_travel, grouped),
                 &self.solver.manifolds,
-                grouped,
                 stats,
+                geometry
+                    .as_deref_mut()
+                    .map(|pool| (pool, profile, &mut timings.parallel)),
             )?;
             timings.time_of_impact += elapsed(t);
             stats.sweeps += 1;

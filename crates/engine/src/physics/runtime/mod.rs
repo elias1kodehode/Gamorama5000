@@ -751,7 +751,20 @@ impl PhysicsRuntime2d {
         manual: bool,
         before_tick: impl FnMut(&mut TickInputs<'_>) -> Result<(), PhysicsError>,
     ) -> Result<UpdateReport, RuntimeError> {
-        self.update_internal(elapsed, manual, before_tick, false)
+        self.update_internal(elapsed, manual, before_tick, false, None)
+            .map(|(report, _)| report)
+    }
+
+    /// Use the supplied geometry workers during this update. Scheduling,
+    /// inputs, the solver and observation publication stay on the caller.
+    pub fn update_with_geometry(
+        &mut self,
+        elapsed: Duration,
+        manual: bool,
+        geometry: &mut super::ccd::GeometryExecutor2d,
+        before_tick: impl FnMut(&mut TickInputs<'_>) -> Result<(), PhysicsError>,
+    ) -> Result<UpdateReport, RuntimeError> {
+        self.update_internal(elapsed, manual, before_tick, false, Some(geometry))
             .map(|(report, _)| report)
     }
 
@@ -762,7 +775,7 @@ impl PhysicsRuntime2d {
         manual: bool,
         before_tick: impl FnMut(&mut TickInputs<'_>) -> Result<(), PhysicsError>,
     ) -> Result<(UpdateReport, UpdateTimings), RuntimeError> {
-        self.update_internal(elapsed, manual, before_tick, true)
+        self.update_internal(elapsed, manual, before_tick, true, None)
     }
 
     fn update_internal(
@@ -771,6 +784,7 @@ impl PhysicsRuntime2d {
         manual: bool,
         mut before_tick: impl FnMut(&mut TickInputs<'_>) -> Result<(), PhysicsError>,
         profile: bool,
+        mut geometry: Option<&mut super::ccd::GeometryExecutor2d>,
     ) -> Result<(UpdateReport, UpdateTimings), RuntimeError> {
         let start = profile.then(Instant::now);
         let reconciled_bindings = self.reconcile()?;
@@ -789,7 +803,11 @@ impl PhysicsRuntime2d {
                 timings.inputs += measured(stage);
                 inputs.map_err(TickFailure::Input)?;
                 let stage = profile.then(Instant::now);
-                let step = self.physics.step_for_update(last_step.is_some(), profile);
+                let step = self.physics.step_for_update(
+                    last_step.is_some(),
+                    profile,
+                    geometry.as_deref_mut(),
+                );
                 timings.physics += measured(stage);
                 let (step, step_times) = step.map_err(TickFailure::Step)?;
                 recovered += u8::from(step.ccd.advances_after_global_budget > 0);

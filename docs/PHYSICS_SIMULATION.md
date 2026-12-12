@@ -13,6 +13,8 @@ catch-up and explicitly reported whole ticks discarded. Requests for
 one world step are separate from that scheduling policy.
 [Runtime integration](PHYSICS_INTEGRATION.md)
 
+[Parallel angular CCD and independent world prediction](PHYSICS_PARALLEL_EXECUTION.md)
+
 Opt-in event observation uses the solver-input manifolds within the same
 rollback boundary. It retains committed history independently of the
 collision index and impulse cache. Spatial queries use the current

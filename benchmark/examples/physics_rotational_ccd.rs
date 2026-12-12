@@ -353,14 +353,25 @@ fn main() -> Result<(), Box<dyn Error>> {
             &args[2],
             args[3].parse()?,
             args.get(4).is_some_and(|arg| arg == "causal"),
+            None,
+        ),
+        Some("parallel") => measure(
+            &args[2],
+            args[3].parse()?,
+            args.get(4).is_some_and(|arg| arg == "causal"),
+            Some(args[5].parse()?),
         ),
         _ => return Err("usage: physics_rotational_ccd matrix | measure WORKLOAD TICKS".into()),
     }
     Ok(())
 }
 
-fn measure(name: &str, ticks: usize, causal: bool) {
+fn measure(name: &str, ticks: usize, causal: bool, workers: Option<usize>) {
+    use gamorama5000_engine::physics::ccd::GeometryExecutor2d;
     let mut w = world(60);
+    let mut pool = workers
+        .filter(|&n| n > 0)
+        .map(|n| GeometryExecutor2d::new(n).unwrap());
     w.set_detailed_contact_tracking(name == "factory-detail");
     w.set_contact_tracking(name == "factory-detail");
     if name == "advance-limit" || causal {
@@ -392,7 +403,10 @@ fn measure(name: &str, ticks: usize, causal: bool) {
         }
     }
     let groups = match name {
-        "factory" | "factory-detail" => 32,
+        "factory" | "factory-detail" | "factory-skew" => 32,
+        "factory-wide" => 96,
+        "exhaustion-wide" => 48,
+        "exhaustion-budget" => 432,
         "dynamic" | "mixed" => 128,
         _ => 1,
     };
@@ -403,13 +417,18 @@ fn measure(name: &str, ticks: usize, causal: bool) {
         let spin = match name {
             "small-angle" => 0.02,
             "high-rate" => 1700.0,
-            "multiple" | "advance-limit" | "factory" | "factory-detail" => 260.0,
+            "multiple" | "advance-limit" | "factory" | "factory-detail" | "factory-wide"
+            | "factory-skew" => 260.0,
             _ if linear_only => 0.0,
             _ => 75.0,
         };
         let rotor = fixture(
             [base, 0.0],
-            0.0,
+            if name == "factory-skew" {
+                f64::from(group % 17) * 0.003
+            } else {
+                0.0
+            },
             rect(1.8, 0.03),
             [0.0; 2],
             spin,
@@ -421,14 +440,14 @@ fn measure(name: &str, ticks: usize, causal: bool) {
             reset.push((arm, rotor));
         }
         let circles = match name {
-            "factory" | "factory-detail" => 8,
+            "factory" | "factory-detail" | "factory-wide" | "factory-skew" => 8,
             "multiple" | "advance-limit" => 3,
-            "exhaustion" => 2,
+            "exhaustion" | "exhaustion-wide" | "exhaustion-budget" => 2,
             _ => 1,
         };
         for i in 0..circles {
             let angle = 0.6 + f64::from(i) * 0.29;
-            let reach = if name == "grazing" || name == "exhaustion" {
+            let reach = if name == "grazing" || name.starts_with("exhaustion") {
                 1.8_f64.hypot(0.03) + 0.075 + if name == "grazing" { 1e-4 } else { 0.0 }
             } else {
                 1.15 + f64::from(i % 2) * 0.28
@@ -453,9 +472,15 @@ fn measure(name: &str, ticks: usize, causal: bool) {
             reset.push((id, target));
         }
     }
-    println!(
-        "tick,wall_ns,prepare_ns,traversal_ns,toi_ns,resolution_ns,advance_ns,candidates,angular_tests,angular_samples,advances,impacts,reserved_bytes,outcome,discrete_sync_ns,tree_visits,leaf_examinations,ordinary_scratch_grew,ccd_workspace_grew,prefix_checks,prefix_exclusions,groups,largest,depth,budget_ns"
-    );
+    if workers.is_some() {
+        println!(
+            "tick,wall_ns,toi_ns,dispatch_ns,wait_ns,reduction_ns,worker_sum_ns,worker_peak_ns,samples,worker_samples,applied_samples,tasks,waves,worker_batches,peak_worker_samples,repeated,proofs,exclusions,impacts,candidates,angular_tests,advances,bytes,executor_bytes,stack_bytes,digest,outcome"
+        );
+    } else {
+        println!(
+            "tick,wall_ns,prepare_ns,traversal_ns,toi_ns,resolution_ns,advance_ns,candidates,angular_tests,angular_samples,advances,impacts,reserved_bytes,outcome,discrete_sync_ns,tree_visits,leaf_examinations,ordinary_scratch_grew,ccd_workspace_grew,prefix_checks,prefix_exclusions,groups,largest,depth,budget_ns"
+        );
+    }
     let mut previous_workspace = 0;
     for i in 0..ticks + 50 {
         for &(id, f) in &reset {
@@ -463,7 +488,11 @@ fn measure(name: &str, ticks: usize, causal: bool) {
             w.set_velocity(id, f.velocity).unwrap();
         }
         let clock = std::time::Instant::now();
-        let result = w.step_profiled();
+        let result = if let Some(pool) = &mut pool {
+            w.step_with_geometry_profiled(pool)
+        } else {
+            w.step_profiled()
+        };
         let ns = clock.elapsed().as_nanos();
         let workspace = result
             .as_ref()
@@ -474,6 +503,48 @@ fn measure(name: &str, ticks: usize, causal: bool) {
             continue;
         }
         let tick = i - 50;
+        if workers.is_some() {
+            let (s, t, status) = match result {
+                Ok((report, timing)) => (report.ccd, timing.ccd, String::from("ok")),
+                Err(error) => (
+                    w.failed_ccd_work().unwrap_or_default(),
+                    Default::default(),
+                    error.to_string().replace(',', " "),
+                ),
+            };
+            let bytes = pool.as_ref().map_or((0, 0), |pool| {
+                let memory = pool.storage();
+                (memory.reserved_bytes, memory.requested_stack_bytes)
+            });
+            println!(
+                "{tick},{ns},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:016x},{status}",
+                t.time_of_impact.as_nanos(),
+                t.parallel.dispatch.as_nanos(),
+                t.parallel.wait.as_nanos(),
+                t.parallel.reduction.as_nanos(),
+                t.parallel.worker_sum.as_nanos(),
+                t.parallel.worker_peak.as_nanos(),
+                s.angular_samples,
+                s.parallel.worker_samples,
+                s.parallel.applied_samples,
+                s.parallel.tasks,
+                s.parallel.waves,
+                s.parallel.worker_batches,
+                s.parallel.peak_worker_samples,
+                s.parallel.repeated_on_caller,
+                s.angular_prefix_checks,
+                s.angular_prefix_exclusions,
+                s.impacts,
+                s.candidates,
+                s.angular_tests,
+                s.advances,
+                s.reserved_bytes,
+                bytes.0,
+                bytes.1,
+                state_hash(&w)
+            );
+            continue;
+        }
         match result {
             Ok((report, timing)) => {
                 let s = report.ccd;
@@ -511,4 +582,34 @@ fn measure(name: &str, ticks: usize, causal: bool) {
             ),
         }
     }
+}
+
+fn state_hash(world: &PhysicsWorld2d) -> u64 {
+    let mut hash = 0xcbf29ce484222325_u64;
+    let mut mix = |v: u64| hash = (hash ^ v).wrapping_mul(0x100000001b3);
+    mix(world.completed_ticks());
+    for (_, b) in world.bodies() {
+        b.pose
+            .position
+            .into_iter()
+            .chain([b.pose.angle])
+            .chain(b.velocity.linear)
+            .chain([b.velocity.angular])
+            .for_each(|v| mix(v.to_bits()));
+    }
+    for hit in world.ccd_impact_batches().flat_map(|batch| batch.impacts) {
+        mix(hit.fraction.to_bits());
+        mix(hit.sequence as u64);
+        hit.manifold
+            .normal
+            .into_iter()
+            .for_each(|v| mix(v.to_bits()));
+        for point in hit.point_motion() {
+            if let Some(impulse) = point.solved_impulse {
+                mix(impulse.normal.to_bits());
+                mix(impulse.tangent.to_bits());
+            }
+        }
+    }
+    hash
 }

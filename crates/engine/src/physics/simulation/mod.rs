@@ -14,7 +14,7 @@ pub(super) mod detail;
 mod position;
 pub(super) mod sensors;
 use cache::Cache;
-use ccd::{Ccd, CcdConfig2d, CcdStats, CcdTimings};
+use ccd::{Ccd, CcdConfig2d, CcdStats, CcdTimings, GeometryExecutor2d};
 use constraints::{Budget, Constraints};
 use sensors::{ContinuousSensorStats2d, Segment, Sensors};
 
@@ -223,22 +223,42 @@ impl PhysicsWorld2d {
     /// Advance one fixed interval. A failed step preserves the previous state
     /// and tick, and may discard derived collision and warm-start history.
     pub fn step(&mut self) -> Result<StepReport, PhysicsError> {
-        self.step_internal(false, Budget::default(), false, false)
+        self.step_internal(false, Budget::default(), false, false, None)
+            .map(|(report, _)| report)
+    }
+
+    /// Advance a tick using reusable workers for eligible angular searches.
+    /// Authoritative reduction, contact solving and publication stay on
+    /// the calling thread.
+    pub fn step_with_geometry(
+        &mut self,
+        geometry: &mut GeometryExecutor2d,
+    ) -> Result<StepReport, PhysicsError> {
+        self.step_internal(false, Budget::default(), false, false, Some(geometry))
             .map(|(report, _)| report)
     }
 
     /// Advance one fixed interval and record the CPU timings of its stages.
     #[cfg(feature = "profiling")]
     pub fn step_profiled(&mut self) -> Result<(StepReport, StepTimings), PhysicsError> {
-        self.step_internal(true, Budget::default(), false, true)
+        self.step_internal(true, Budget::default(), false, true, None)
+    }
+
+    #[cfg(feature = "profiling")]
+    pub fn step_with_geometry_profiled(
+        &mut self,
+        geometry: &mut GeometryExecutor2d,
+    ) -> Result<(StepReport, StepTimings), PhysicsError> {
+        self.step_internal(true, Budget::default(), false, true, Some(geometry))
     }
 
     pub(super) fn step_for_update(
         &mut self,
         append: bool,
         profile_events: bool,
+        geometry: Option<&mut GeometryExecutor2d>,
     ) -> Result<(StepReport, StepTimings), PhysicsError> {
-        self.step_internal(false, Budget::default(), append, profile_events)
+        self.step_internal(false, Budget::default(), append, profile_events, geometry)
     }
 
     fn step_internal(
@@ -247,10 +267,16 @@ impl PhysicsWorld2d {
         budget: Budget,
         append_events: bool,
         profile_events: bool,
+        geometry: Option<&mut GeometryExecutor2d>,
     ) -> Result<(StepReport, StepTimings), PhysicsError> {
         let start = profile.then(Instant::now);
         let mut simulation = std::mem::take(&mut self.simulation);
-        let result = simulation.advance(self, profile, budget, append_events, profile_events);
+        let result = simulation.advance(
+            self,
+            (profile, append_events, profile_events),
+            budget,
+            geometry,
+        );
         self.simulation = simulation;
         result.map(|(report, mut timings)| {
             timings.total = elapsed(start);
@@ -301,10 +327,9 @@ impl Simulation {
     fn advance(
         &mut self,
         world: &mut PhysicsWorld2d,
-        profile: bool,
+        (profile, append_events, profile_events): (bool, bool, bool),
         budget: Budget,
-        append_events: bool,
-        profile_events: bool,
+        geometry: Option<&mut GeometryExecutor2d>,
     ) -> Result<(StepReport, StepTimings), PhysicsError> {
         let mut timings = StepTimings::default();
         let t = profile.then(Instant::now);
@@ -344,9 +369,9 @@ impl Simulation {
                 world,
                 &mut report,
                 &mut timings,
-                profile,
+                (profile, append_events),
                 budget,
-                append_events,
+                geometry,
             )
             .and_then(|()| {
                 if let Some(history) = &mut world.contact_history {
@@ -437,9 +462,9 @@ impl Simulation {
         world: &mut PhysicsWorld2d,
         report: &mut StepReport,
         timings: &mut StepTimings,
-        profile: bool,
+        (profile, append_events): (bool, bool),
         budget: Budget,
-        append_events: bool,
+        geometry: Option<&mut GeometryExecutor2d>,
     ) -> Result<(), PhysicsError> {
         let dt = report.interval_seconds;
         let t = profile.then(Instant::now);
@@ -493,11 +518,10 @@ impl Simulation {
         {
             (report.ccd, timings.ccd) = ccd.advance(
                 world,
-                self.config,
-                self.restitution_combine,
-                self.ccd_config,
+                (self.config, self.restitution_combine, self.ccd_config),
                 profile,
                 self.sensors.as_deref_mut().filter(|s| s.needs_pass()),
+                geometry,
             )?;
         } else {
             if let Some(sensors) = &mut self.sensors {

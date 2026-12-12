@@ -277,7 +277,7 @@ fn physical_rollback_and_capacity_failure_do_not_publish_or_replace_previous_bat
     let before = batches(&w);
     w.contact_history.as_mut().unwrap().event_limit = Some(1);
     assert!(matches!(
-        w.step_for_update(true, false),
+        w.step_for_update(true, false, None),
         Err(PhysicsError::EventLimit("delivered transitions"))
     ));
     assert_eq!(w.body(b).unwrap().pose, pose);

@@ -1,8 +1,10 @@
 use std::mem::size_of;
 
-use super::angular::{self, Prediction};
+use super::angular::{self, AngularPair, Prediction, Window};
+use super::parallel::{MAX_WORKER_SAMPLES, MIN_PAIRS, WAVE_SIZE};
 use super::{
-    CcdStats, MAX_BODIES, MAX_SCAN_LEAVES, MAX_TESTS, MAX_VISITS, MIN_CLOSING, TIME_TIE, reserve,
+    CcdStats, GeometryExecutor2d, MAX_BODIES, MAX_SCAN_LEAVES, MAX_TESTS, MAX_VISITS, MIN_CLOSING,
+    ParallelGeometryTimings2d, TIME_TIE, elapsed, reserve,
 };
 use crate::physics::collision::query::{shapes_overlap, translation_entry};
 use crate::physics::collision::swept::SweptTree;
@@ -12,6 +14,7 @@ use crate::physics::{
     BodyKind, ColliderDesc2d, ColliderId, ColliderPair, CollisionFilter2d, ContactManifold2d,
     PhysicsError, PhysicsWorld2d,
 };
+use std::time::Instant;
 
 #[derive(Clone, Copy)]
 pub(in crate::physics::simulation) struct Motion {
@@ -203,11 +206,14 @@ impl Sweeps {
     pub fn predict(
         &mut self,
         world: &PhysicsWorld2d,
-        left: f64,
-        minimum: f64,
+        (left, minimum, prune): (f64, f64, bool),
         solved: &[ContactManifold2d],
-        prune: bool,
         stats: &mut CcdStats,
+        parallel: Option<(
+            &mut GeometryExecutor2d,
+            bool,
+            &mut ParallelGeometryTimings2d,
+        )>,
     ) -> Result<Option<f64>, PhysicsError> {
         self.hits.clear();
         self.selected.clear();
@@ -242,36 +248,74 @@ impl Sweeps {
         }
         let mut unresolved = None::<(f64, PhysicsError)>;
         let angular_end = left.min(earliest + angular::MAX_TIME_ERROR);
-        for &pair in &self.angular_candidates {
-            let a = self.motion(world, pair.a.local)?;
-            let b = self.motion(world, pair.b.local)?;
-            let was_solved = solved.binary_search_by_key(&pair, |m| m.pair).is_ok();
-            // A later candidate must still take part in the simultaneous
-            // test. Only exclude it after proving the entire tie window clear.
-            let prefix = prune
+        let window = |earliest: f64| Window {
+            end: angular_end,
+            left,
+            minimum,
+            // Include the original simultaneous angular witness window.
+            prefix: prune
                 .then(|| (earliest + angular::MAX_TIME_ERROR).next_up())
-                .filter(|cutoff| *cutoff < angular_end);
-            match angular::predict(
-                a,
-                b,
-                (angular_end, left, prefix),
-                minimum,
-                was_solved,
-                stats,
-            )? {
-                Prediction::Clear => {}
-                Prediction::Unresolved { from, error } => {
-                    if unresolved.as_ref().is_none_or(|(t, _)| from < *t) {
-                        unresolved = Some((from, error));
-                    }
+                .filter(|cutoff| *cutoff < angular_end),
+        };
+        let mut pending = self.angular_candidates.as_slice();
+        let mut parallel =
+            parallel.filter(|(pool, _, _)| pool.can_dispatch() && pending.len() >= MIN_PAIRS + 8);
+        // Establish an initial bound in the original order before dispatch.
+        let mut size = if parallel.is_some() { 8 } else { pending.len() };
+        while !pending.is_empty() {
+            let (block, tail) = pending.split_at(size.min(pending.len()));
+            let remaining_worker_samples = MAX_WORKER_SAMPLES - stats.parallel.worker_samples;
+            let worker_limit = remaining_worker_samples / block.len();
+            if let Some((pool, profile, timings)) = &mut parallel
+                && block.len() >= MIN_PAIRS
+                && worker_limit >= 32
+                && stats.parallel.stable_wave()
+            {
+                let started = (*profile).then(Instant::now);
+                pool.tasks.clear();
+                pool.tasks.try_reserve_exact(block.len())?;
+                for &pair in block {
+                    pool.tasks.push(self.angular_pair(world, pair, solved)?);
                 }
-                Prediction::Hit(time) => {
-                    earliest = earliest.min(time);
-                    let needed = self.hits.len() + 1;
-                    reserve(&mut self.hits, needed, MAX_TESTS, "CCD predicted impacts")?;
-                    self.hits.push((time, pair, true));
+                timings.dispatch += elapsed(started);
+                let frozen = window(earliest);
+                pool.evaluate(frozen, worker_limit, *profile, &mut stats.parallel, timings)?;
+                let started = (*profile).then(Instant::now);
+                for ((&pair, task), evaluated) in block
+                    .iter()
+                    .zip(pool.tasks.iter().copied())
+                    .zip(pool.output.drain(..))
+                {
+                    let prediction =
+                        evaluated.ordered(task, window(earliest), frozen.prefix, stats)?;
+                    record_angular(
+                        prediction,
+                        pair,
+                        &mut earliest,
+                        &mut unresolved,
+                        &mut self.hits,
+                    )?;
+                }
+                timings.reduction += elapsed(started);
+            } else {
+                if parallel.is_some() && block.len() >= MIN_PAIRS && !stats.parallel.stable_wave() {
+                    stats.parallel.unstable_ranges += 1;
+                }
+                for &pair in block {
+                    let task = self.angular_pair(world, pair, solved)?;
+                    let prediction =
+                        angular::predict(task, window(earliest), stats, angular::TICK_SAMPLES)?;
+                    record_angular(
+                        prediction,
+                        pair,
+                        &mut earliest,
+                        &mut unresolved,
+                        &mut self.hits,
+                    )?;
                 }
             }
+            pending = tail;
+            size = WAVE_SIZE;
         }
         if let Some((from, error)) = unresolved
             && from <= earliest + TIME_TIE
@@ -307,6 +351,19 @@ impl Sweeps {
         Ok(Some(earliest))
     }
 
+    fn angular_pair(
+        &self,
+        world: &PhysicsWorld2d,
+        pair: ColliderPair,
+        solved: &[ContactManifold2d],
+    ) -> Result<AngularPair, PhysicsError> {
+        Ok(AngularPair {
+            a: self.motion(world, pair.a.local)?.into(),
+            b: self.motion(world, pair.b.local)?.into(),
+            was_solved: solved.binary_search_by_key(&pair, |m| m.pair).is_ok(),
+        })
+    }
+
     pub fn reserved_bytes(&self) -> usize {
         self.tree.reserved_bytes()
             + self.movers.capacity() * size_of::<Mover>()
@@ -317,6 +374,29 @@ impl Sweeps {
                 * size_of::<ColliderPair>()
             + self.hits.capacity() * size_of::<(f64, ColliderPair, bool)>()
     }
+}
+
+fn record_angular(
+    prediction: Prediction,
+    pair: ColliderPair,
+    earliest: &mut f64,
+    unresolved: &mut Option<(f64, PhysicsError)>,
+    hits: &mut Vec<(f64, ColliderPair, bool)>,
+) -> Result<(), PhysicsError> {
+    match prediction {
+        Prediction::Clear => {}
+        Prediction::Unresolved { from, error } => {
+            if unresolved.as_ref().is_none_or(|(t, _)| from < *t) {
+                *unresolved = Some((from, error));
+            }
+        }
+        Prediction::Hit(time) => {
+            *earliest = earliest.min(time);
+            reserve(hits, hits.len() + 1, MAX_TESTS, "CCD predicted impacts")?;
+            hits.push((time, pair, true));
+        }
+    }
+    Ok(())
 }
 
 fn lookup(world: &PhysicsWorld2d, motions: &[Motion], id: LocalId) -> Result<Motion, PhysicsError> {

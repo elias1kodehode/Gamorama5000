@@ -8,7 +8,7 @@ use crate::physics::collision::query::shapes_overlap;
 use crate::physics::geometry::{Box2, Shape, Vec2, projected_radius};
 
 const PAIR_SAMPLES: usize = 8_192;
-const TICK_SAMPLES: usize = 262_144;
+pub(super) const TICK_SAMPLES: usize = 262_144;
 const MAX_DEPTH: u8 = 60;
 const REFINE_DISTANCE: f64 = 1e-9;
 const REFINE_TIME: f64 = 1e-10;
@@ -123,15 +123,33 @@ fn inconclusive(from: f64) -> Prediction {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct AngularPair {
+    pub a: Trajectory,
+    pub b: Trajectory,
+    pub was_solved: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Window {
+    pub end: f64,
+    pub left: f64,
+    pub prefix: Option<f64>,
+    pub minimum: f64,
+}
+
 pub(super) fn predict(
-    a: Motion,
-    b: Motion,
-    (end, left, prefix): (f64, f64, Option<f64>),
-    minimum: f64,
-    was_solved: bool,
+    AngularPair { a, b, was_solved }: AngularPair,
+    Window {
+        end,
+        left,
+        prefix,
+        minimum,
+    }: Window,
     stats: &mut CcdStats,
+    limit: usize,
 ) -> Result<Prediction, PhysicsError> {
-    let path = PairPath::new(a.into(), b.into(), end);
+    let path = PairPath::new(a, b, end);
     if path.speed * left <= minimum {
         return Ok(Prediction::Clear);
     }
@@ -151,7 +169,7 @@ pub(super) fn predict(
         || (was_solved
             && shapes_overlap(a.shape.padded(CONTACT_SKIN), b.shape.padded(CONTACT_SKIN)));
     stats.initial_overlaps += usize::from(initial);
-    let mut search = Search::new(path, &mut stats.angular_samples, TICK_SAMPLES);
+    let mut search = Search::new(path, &mut stats.angular_samples, limit);
     let start = if initial {
         match search.crossing(0.0, end, Crossing::Release)? {
             Prediction::Hit(time) => time,

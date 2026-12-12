@@ -4,7 +4,7 @@ use std::error::Error;
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-use gamorama5000_engine::physics::ccd::CcdAdvancement2d;
+use gamorama5000_engine::physics::ccd::{CcdAdvancement2d, GeometryExecutor2d};
 use gamorama5000_engine::physics::query::{GeometryFilter2d, GeometryQuery2d, QueryMode2d};
 use gamorama5000_engine::physics::{
     BodyDesc2d, BodyId, BodyMode2d, BodyPatch2d, ClearancePolicy2d, ColliderDesc2d, ColliderId,
@@ -258,8 +258,12 @@ fn factory(
     ticks: usize,
     layout: &str,
     policy: Option<&str>,
+    workers: usize,
 ) -> Result<(), Box<dyn Error>> {
     let mut lab = LiveFactory::new(hz, count, ratio, layout)?;
+    let mut executor = (workers > 0)
+        .then(|| GeometryExecutor2d::new(workers))
+        .transpose()?;
     if matches!(policy, Some("causal" | "causal32")) {
         let mut config = lab.world.ccd_config();
         config.advancement = CcdAdvancement2d::CausalGroups;
@@ -298,7 +302,11 @@ fn factory(
             prediction = t.elapsed().as_nanos();
         }
         let t = Instant::now();
-        let result = lab.world.step_profiled();
+        let result = if let Some(pool) = &mut executor {
+            lab.world.step_with_geometry_profiled(pool)
+        } else {
+            lab.world.step_profiled()
+        };
         let step = t.elapsed();
         if i < warm {
             continue;
@@ -669,7 +677,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
         Some("scalability") => scalability(args.get(2).is_some_and(|arg| arg == "causal")),
-        Some("factory") => factory(args[2].parse()?, args[3].parse()?, args[4].parse()?, args[5].parse()?, &args[6], args.get(7).map(String::as_str)),
+        Some("factory") => factory(args[2].parse()?, args[3].parse()?, args[4].parse()?, args[5].parse()?, &args[6], args.get(7).map(String::as_str), args.get(8).map(|s| s.parse()).transpose()?.unwrap_or(0)),
         Some("clearance" | "snapshot") => indexed(args[2].parse()?, args[3].parse()?, args[1] == "snapshot"),
         Some("prediction") => prediction(args[2].parse()?, args[3].parse()?, args[4].parse()?),
         _ => Err("use factory HZ COUNT CCD_PERCENT TICKS ordinary|dense, clearance COUNT TICKS, snapshot COUNT TICKS or prediction HORIZON BRANCHES TRIALS".into()),

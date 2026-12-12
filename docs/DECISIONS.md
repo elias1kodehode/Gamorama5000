@@ -700,6 +700,18 @@ proofs to exclude angular candidates that cannot change the winning
 impact or its simultaneous group. Recompute trajectories after the
 accepted cut. [Design and verification](PHYSICS_CCD_SCALABILITY.md)
 
+## Opt-in parallel physics execution
+
+Use persistent workers for immutable angular geometry and keep its
+authoritative reduction in the previous candidate order. Re-evaluate
+entries whose speculative window or sample budget differs from the
+caller. Solver state, chronology, publication and rollback keep their
+existing owner. Use a separate bounded executor for independently owned
+world predictions. Caller-owned tickets carry identity, timings, a
+completed branch or structured cancellation or failure. Internal
+prediction stepping is serial. Neither default stepping nor loading a
+snapshot starts workers. [Execution contract and measurements](PHYSICS_PARALLEL_EXECUTION.md)
+
 ## Future proposals
 
 Procedural audio extensions and explicit backend replacement remain

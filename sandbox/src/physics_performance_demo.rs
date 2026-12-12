@@ -1,5 +1,7 @@
 //! Native workload runner with measured physics, update and redraw costs.
 
+#[path = "physics_parallel_demo.rs"]
+pub(crate) mod parallel;
 #[path = "physics_ccd_scalability_demo.rs"]
 pub(crate) mod scalability;
 

@@ -540,9 +540,179 @@ fn prediction_cost(case: &str, reps: usize) -> Result<(), PhysicsError> {
     Ok(())
 }
 
+fn prediction_batch(
+    style: &str,
+    workers: usize,
+    jobs: usize,
+    horizon: u16,
+    repetitions: usize,
+) -> Result<(), Box<dyn Error>> {
+    use gamorama5000_engine::physics::prediction::PredictionExecutor2d;
+    use std::sync::Arc;
+
+    let mut live = world(60, [0.0; 2]);
+    factory(&mut live, 32, true);
+    live.set_detailed_contact_tracking(true);
+    let mut pool = if style == "pool" {
+        Some(PredictionExecutor2d::new(workers, jobs)?)
+    } else {
+        None
+    };
+    println!(
+        "trial,jobs,horizon,elapsed_ns,capture_ns,submit_ns,queue_ns,fork_ns,inputs_ns,simulation_ns,collect_ns,destruction_ns,job_max_ns,image_bytes,queue_bytes,stack_bytes,digest"
+    );
+    for trial in 0..repetitions + 3 {
+        let start = Instant::now();
+        let image = Arc::new(live.capture_snapshot()?);
+        let captured = start.elapsed();
+        let bytes = image.info().reserved_bytes;
+        let mut submit = 0;
+        let collect_start;
+        let results = if let Some(pool) = &mut pool {
+            let mut tickets = Vec::with_capacity(jobs);
+            let t = Instant::now();
+            for id in 0..jobs {
+                use gamorama5000_engine::physics::prediction::PredictionRequest2d;
+                tickets.push(pool.submit_snapshot(
+                    Arc::clone(&image),
+                    PredictionRequest2d {
+                        horizon,
+                        scene_revision: trial as u64,
+                        input_revision: id as u64,
+                    },
+                    move |branch| Ok(Some(launch(&mut branch.world, [210.0 + id as f64, 0.0]))),
+                )?);
+            }
+            submit = t.elapsed().as_nanos();
+            collect_start = Instant::now();
+            tickets
+                .into_iter()
+                .map(|ticket| {
+                    let result = ticket.wait()?;
+                    Ok((result.outcome?, result.timings))
+                })
+                .collect::<Result<Vec<_>, Box<dyn Error>>>()?
+        } else if style == "scoped" {
+            collect_start = Instant::now();
+            std::thread::scope(|scope| {
+                let width = jobs.div_ceil(workers);
+                let mut handles = Vec::new();
+                for begin in (0..jobs).step_by(width) {
+                    let image = &image;
+                    handles.push(scope.spawn(move || {
+                        (begin..(begin + width).min(jobs))
+                            .map(|id| predict_inline(image, horizon, id))
+                            .collect::<Result<Vec<_>, _>>()
+                    }));
+                }
+                let mut results = Vec::with_capacity(jobs);
+                for handle in handles {
+                    results.extend(handle.join().unwrap()?);
+                }
+                Ok::<_, PhysicsError>(results)
+            })?
+        } else {
+            collect_start = Instant::now();
+            (0..jobs)
+                .map(|id| predict_inline(&image, horizon, id))
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        let collected = collect_start.elapsed();
+        let wall_end = start.elapsed().as_nanos();
+        let mut hash = 0xcbf29ce484222325_u64;
+        let mut mix = |value: u64| hash = (hash ^ value).wrapping_mul(0x100000001b3);
+        let [mut queue, mut fork, mut inputs, mut simulation, mut longest] = [0; 5];
+        for (prediction, timings) in &results {
+            queue += timings.queued.as_nanos();
+            fork += timings.fork.as_nanos();
+            inputs += timings.inputs.as_nanos();
+            simulation += timings.simulation.as_nanos();
+            longest = longest.max(timings.total.as_nanos());
+            for pose in &prediction.trajectory {
+                pose.position
+                    .into_iter()
+                    .chain([pose.angle])
+                    .for_each(|x| mix(x.to_bits()));
+            }
+            assert_eq!(
+                prediction.branch.world.completed_ticks(),
+                u64::from(horizon)
+            );
+            for hit in prediction
+                .branch
+                .world
+                .ccd_impact_batches()
+                .flat_map(|batch| batch.impacts)
+            {
+                mix(hit.fraction.to_bits());
+            }
+            for event in prediction
+                .branch
+                .world
+                .sensor_observation_batches()
+                .flat_map(|batch| batch.observations)
+            {
+                mix(event.fraction.to_bits());
+                mix(event.transition as u64);
+            }
+        }
+        let t = Instant::now();
+        drop((results, image));
+        let destroyed = t.elapsed().as_nanos();
+        let (queue_bytes, stack_bytes) = pool.as_ref().map_or((0, 0), |p| {
+            let bytes = p.storage();
+            (bytes.queue_reserved_bytes, bytes.requested_stack_bytes)
+        });
+        if trial >= 3 {
+            println!(
+                "{},{jobs},{horizon},{},{},{submit},{queue},{fork},{inputs},{simulation},{},{destroyed},{longest},{bytes},{queue_bytes},{stack_bytes},{hash:016x}",
+                trial - 3,
+                wall_end + destroyed,
+                captured.as_nanos(),
+                collected.as_nanos()
+            );
+        }
+    }
+    Ok(())
+}
+
+fn predict_inline(
+    image: &gamorama5000_engine::physics::PhysicsWorldSnapshot2d,
+    horizon: u16,
+    id: usize,
+) -> Result<
+    (
+        gamorama5000_engine::physics::prediction::PredictedBranch2d,
+        gamorama5000_engine::physics::prediction::PredictionTimings2d,
+    ),
+    PhysicsError,
+> {
+    use gamorama5000_engine::physics::prediction::{PredictedBranch2d, PredictionTimings2d};
+    let start = Instant::now();
+    let mut timings = PredictionTimings2d::default();
+    let mut branch = image.fork()?;
+    timings.fork = start.elapsed();
+    let t = Instant::now();
+    let shot = launch(&mut branch.world, [210.0 + id as f64, 0.0]);
+    timings.inputs = t.elapsed();
+    let t = Instant::now();
+    let mut trajectory = Vec::with_capacity(usize::from(horizon) + 1);
+    trajectory.push(branch.world.body(shot)?.pose);
+    for _ in 0..horizon {
+        branch.world.step()?;
+        trajectory.push(branch.world.body(shot)?.pose);
+    }
+    timings.simulation = t.elapsed();
+    timings.total = start.elapsed();
+    Ok((PredictedBranch2d { branch, trajectory }, timings))
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args().collect();
     match args.as_slice() {
+        [_, mode, style, workers, jobs, horizon, reps] if mode == "parallel-prediction" => {
+            prediction_batch(style, workers.parse()?, jobs.parse()?, horizon.parse()?, reps.parse()?)?;
+        }
         [_, mode] if mode == "matrix" => matrix(),
         [_, mode] if mode == "prediction" => prediction()?,
         [_, mode, case, reps] if mode == "snapshots" => snapshots(case, reps.parse()?)?,

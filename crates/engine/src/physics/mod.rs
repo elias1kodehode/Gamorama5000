@@ -52,6 +52,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 mod collision;
 pub mod events;
 mod geometry;
+pub mod prediction;
 mod simulation;
 mod snapshot;
 mod storage;
@@ -139,6 +140,7 @@ pub enum PhysicsError {
     QueryLimit(&'static str),
     SimulationNumerical(&'static str),
     SimulationTickExhausted,
+    GeometryWorkerFailed,
 }
 
 impl fmt::Display for PhysicsError {
@@ -167,6 +169,7 @@ impl fmt::Display for PhysicsError {
                 write!(f, "physics step failed numerically: {reason}")
             }
             Self::SimulationTickExhausted => f.write_str("physics step counter exhausted"),
+            Self::GeometryWorkerFailed => f.write_str("parallel physics geometry worker failed"),
         }
     }
 }
