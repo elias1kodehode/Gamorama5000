@@ -1,5 +1,7 @@
 //! Win32 extension for the winit-owned window. No game callback runs here.
 
+mod dialogs;
+
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::io;
@@ -133,6 +135,8 @@ struct Registration {
     ime_active: Cell<bool>,
     ime_result: Cell<bool>,
     releasing: Cell<bool>,
+    dialog_returned: Cell<bool>,
+    dialog_point: Cell<Option<PhysicalPoint>>,
 }
 
 /// The registration and its native reference live on one window thread.
@@ -161,6 +165,8 @@ impl NativeWindow {
             ime_active: Cell::new(false),
             ime_result: Cell::new(false),
             releasing: Cell::new(false),
+            dialog_returned: Cell::new(false),
+            dialog_point: Cell::new(None),
         });
         let address = Rc::into_raw(Rc::clone(&registration)) as usize;
         // SAFETY: installation is on the owning thread. The raw Rc owns one
@@ -218,6 +224,10 @@ impl NativeWindow {
             self.0.ime_active.set(false);
             self.0.ime_result.set(false);
         }
+    }
+
+    pub fn dialog_click(&self) -> Option<PhysicalPoint> {
+        self.0.dialog_point.take()
     }
 
     pub fn has_capture(&self) -> bool {
@@ -346,6 +356,16 @@ unsafe extern "system" fn subclass(
         Rc::from_raw(pointer)
     };
     match message {
+        // A stationary cursor may produce no winit motion after a picker
+        // stole focus. Preserve only the first real client press on return.
+        windows_sys::Win32::UI::WindowsAndMessaging::WM_LBUTTONDOWN
+            if registration.dialog_returned.replace(false) =>
+        {
+            registration.dialog_point.set(Some(PhysicalPoint([
+                f64::from(lparam as i16),
+                f64::from((lparam >> 16) as i16),
+            ])));
+        }
         WM_NCDESTROY => registration.detach(),
         WM_ACTIVATE => registration.activate(wparam as u16 as u32 != WA_INACTIVE),
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {

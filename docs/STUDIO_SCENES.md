@@ -1,6 +1,6 @@
 # Studio scene files, version 1
 
-Studio reads and writes a UTF-8 text file ending in `.scene`. Use **Open** with `sandbox/assets/studio/rotor.scene` for a mixed example. Paths are relative to the launch directory or absolute. The editor uses the existing native text field and clipboard. It has no platform file picker.
+Studio reads and writes a UTF-8 text file ending in `.scene`. Use **Open** with `sandbox/assets/studio/rotor.scene` for a mixed example. Paths are relative to the launch directory or absolute. Choose **Samples** in the [Studio browser](STUDIO.md#finding-scenes) or enter a path. **System...** and **Folder...** use owned Windows dialogs. All three routes share the document transaction and unsaved-change policy.
 
 ## Records
 

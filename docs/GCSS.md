@@ -50,3 +50,7 @@ Numeric lengths are finite and nonnegative. Width and height allocate the border
 `Widget::style` accepts a declaration. `Widget::property` validates typed width, height, padding, gap, radius and visibility overrides using the same value rules. Update widget classes or flags with `WidgetTree::edit`. Ancestor changes invalidate descendant matching. `computed`, `matched`, `bounds`, `clipped` and `cascade_trace(id, property)` expose the resolved values, layout and ordered direct declaration origins. The last trace entry wins. Inherited values are available on the computed style of each ancestor.
 
 Try changing the toolbar class, or append `button { border-radius: 12px; }` to `studio.gcss`. Inspect a focused button, then leave a declaration unfinished and save. Both native labs keep the previous valid theme until the file is repaired.
+
+## Studio integration
+
+Direct hover, pointer focus, activation and capture are independent. A passive panel can block hits and scroll without taking focus or highlighting. See the [interaction contract](STUDIO_004.md#bug-ui-001).

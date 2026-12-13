@@ -777,6 +777,12 @@ The owner requested a temporary simulation, stable object identity and persisten
 - Keep [versioned Studio files](STUDIO_SCENES.md) separate from ECS scene-json, whose public parser produces an ECS document. The sandbox has no direct serialization crate. The small closed grammar has a count, end marker and bounded input. Numeric conversions and shape validation use Rust and the public engine constructors. Save stages pending properties and file bytes before changing history.
 - Preferences contain logical window size and maximization, theme, scale, inspector and snap settings. The OS owns monitor choice and placement. The native runner has no public work-area validation and positioning pair for a safe saved rectangle. No absolute desktop coordinates are restored.
 
+## STUDIO-004 interaction, transactions and owned dialogs
+
+The owner approved independent interaction capabilities, performance work with unchanged validation and scene navigation. Passive panels keep geometric blocking, child routing and scrolling. Widget interaction describes direct hover, focus on press, activation and capture. Reverse clipped bounds preserve paint order without a second spatial hierarchy. For large cold physics edits, cache proposed final bounds within the transaction and charge every ordered check. A conservative fallback retains old behavior. See [measurements and constraints](STUDIO_004.md).
+
+The owner explicitly approved Windows-only unsafe Rust for owned Open, Save As and folder dialogs with additional features of the existing windows-sys 0.52 only. The safe window control owns the call boundary. The Windows module confines the SDK declarations, COM lifetime and returned allocation. A bounded browser worker handles directory reads. The sandbox owns the browser, file associations and preferences. Path entry, confirmation and scene transactions remain available independently of native support. No general unsafe approval follows from this decision.
+
 ## Future proposals
 
 Procedural audio extensions and explicit backend replacement remain

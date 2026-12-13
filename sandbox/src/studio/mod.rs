@@ -1,5 +1,7 @@
 mod authoring;
+mod browser;
 mod camera;
+mod experiment;
 mod files;
 mod inspector;
 mod lab;
@@ -89,6 +91,7 @@ enum Control {
     Save,
     SaveAs,
     FilePath,
+    Browse(browser::Command),
     Confirm,
     Leave,
     Viewport,
@@ -175,6 +178,7 @@ struct Studio {
     dialog: WidgetId,
     question: WidgetId,
     files: files::Files,
+    browser: browser::Browser,
     path_field: TextBuffer,
     title: WidgetId,
     legend: WidgetId,
@@ -298,7 +302,7 @@ impl Studio {
         let inspector = ui
             .add(
                 inspector_frame,
-                Widget::new("list", "inspector-scroll")
+                Widget::new("panel", "inspector-scroll")
                     .class("studio-inspector")
                     .style("overflow", "auto")
                     .at(empty),
@@ -586,6 +590,7 @@ impl Studio {
                     .style("flex-shrink", "0"),
             )
             .unwrap();
+        let browser = browser::Browser::mount(&mut ui, dialog, &mut ids);
         ids.insert(
             FilePath,
             ui.add(
@@ -615,7 +620,8 @@ impl Studio {
             dialog,
             question,
             files: Default::default(),
-            path_field: TextBuffer::new(false, 2048),
+            browser,
+            path_field: TextBuffer::new(false, 65536),
             title,
             legend,
             tabs,
@@ -740,7 +746,8 @@ impl Studio {
             self.group,
             rect(0., 0., self.size[0], self.size[1]),
         );
-        place(&mut self.ui, self.dialog, w.dialog);
+        let dialog = self.browse_bounds(w.dialog);
+        place(&mut self.ui, self.dialog, dialog);
         self.layout_ui();
     }
 
@@ -851,6 +858,11 @@ impl Studio {
                 if on { "visible" } else { "hidden" }.into(),
             );
         });
+        if !on {
+            self.browser.cancel();
+        }
+        let dialog = self.browse_bounds(self.workspace().dialog);
+        place(&mut self.ui, self.dialog, dialog);
         self.layout_ui();
         self.ui.set_modal(on.then_some(self.group));
         if on {
@@ -1001,6 +1013,7 @@ impl Studio {
                 }
             }
             Frame | Fit => self.frame_objects(id == Fit),
+            Browse(cmd) => self.browse(cmd, true, window),
             New | Open | Save | SaveAs | Keep | Leave | Confirm => self.file_action(id, window),
             Theme => {
                 let mut candidate = themes(!self.light);
@@ -1476,6 +1489,11 @@ impl Studio {
             return;
         };
         match action {
+            Action::Press(_, _) if matches!(id, Browse(browser::Command::Item(_))) => {
+                if let Browse(browser::Command::Item(i)) = id {
+                    self.browser.item_press(i);
+                }
+            }
             Action::Press(_, _) if matches!(id, Row(_)) => {
                 if let Row(i) = id {
                     self.row_selection
@@ -1537,10 +1555,20 @@ impl Studio {
                 self.change(p);
             }
             Action::Press(_, p) | Action::Drag(_, p)
-                if matches!(id, Number(_) | Name | NumericAngle | Filter | FilePath) =>
+                if matches!(
+                    id,
+                    Number(_)
+                        | Name
+                        | NumericAngle
+                        | Filter
+                        | FilePath
+                        | Browse(browser::Command::Search)
+                ) =>
             {
                 let buffer = if let Number(prop) = id {
                     self.numbers.get_mut(&prop).unwrap()
+                } else if id == Browse(browser::Command::Search) {
+                    &mut self.browser.search
                 } else if id == FilePath {
                     &mut self.path_field
                 } else if id == Filter {
@@ -1588,7 +1616,9 @@ impl Studio {
             }
             Action::Activate(_) => {
                 self.gesture = None;
-                if let Row(i) = id {
+                if let Browse(cmd) = id {
+                    self.browse(cmd, matches!(e, InputEvent::Key { .. }), window);
+                } else if let Row(i) = id {
                     let Some(&key) = self.row_keys().get(self.page * 8 + i) else {
                         return;
                     };
@@ -1616,6 +1646,10 @@ impl Studio {
         }
     }
     fn update_labels(&mut self) {
+        let browsing = self.browsing();
+        if browsing {
+            self.browser.poll(&mut self.ui, &self.ids);
+        }
         self.refresh_numbers();
         if self.tabs.selected() == Some(self.ids[&Tab(3)]) {
             self.ui.set_label(self.stats, &self.diagnostics());
@@ -1642,7 +1676,11 @@ impl Studio {
             ),
         );
         for (&id, &wid) in &self.ids {
+            if matches!(id, Browse(_)) && !browsing {
+                continue;
+            }
             let disabled = match id {
+                Browse(cmd) => self.browser.disabled(cmd),
                 Impulse => {
                     s.editing()
                         || s.selection.is_empty()
@@ -1786,6 +1824,7 @@ impl Studio {
                 Save => "Save",
                 SaveAs => "Save as",
                 FilePath => self.path_field.text(),
+                Browse(cmd) => &self.browser.label(cmd),
                 Viewport => "",
                 Splitter => "|",
                 Panel => {
@@ -2053,8 +2092,10 @@ pub fn launch(
     [window.width, window.height] = prefs.size;
     let mut a = Studio::new(trace, watch, ui_scale);
     prefs.apply(&mut a);
+    a.browser.prefs(&prefs.path);
     let mut metrics_before = None;
     let mut presented_metrics = None;
+    let mut experiment = experiment::Experiment::open();
     let mut previous = std::time::Instant::now();
     crate::exit_with(run_presented_interactive_with_start(
         window,
@@ -2090,6 +2131,11 @@ pub fn launch(
                 a.log_layout(metrics.physical_size(), metrics.scale_factor());
                 metrics_before = Some(metrics);
             }
+            if let Some(run) = &mut experiment
+                && !run.advance(&mut a, control)
+            {
+                return;
+            }
             let dpi = metrics_before.map_or(1., |m| m.scale_factor());
             if a.watch {
                 match a.theme.reload(&mut a.ui, false) {
@@ -2118,6 +2164,15 @@ pub fn launch(
             }
             for e in input.events() {
                 if trace
+                    && let InputEvent::Key {
+                        key: Key::ArrowDown | Key::Enter,
+                        transition,
+                        ..
+                    } = e
+                {
+                    println!("studio-navigation,{transition:?}");
+                }
+                if trace
                     && matches!(
                         e,
                         InputEvent::Button { .. }
@@ -2143,6 +2198,27 @@ pub fn launch(
                     prefs.observe(e, &a);
                     a.input(e, scale, dpi, control);
                     if trace
+                        && matches!(
+                            e,
+                            InputEvent::PointerMoved(_)
+                                | InputEvent::Button { .. }
+                                | InputEvent::Key { .. }
+                                | InputEvent::Wheel(_)
+                        )
+                    {
+                        let name = |id: Option<WidgetId>| {
+                            id.and_then(|i| a.ui.widget(i))
+                                .map(|w| w.name.as_str())
+                                .unwrap_or("-")
+                        };
+                        println!(
+                            "studio-route,hover={},focus={},capture={}",
+                            name(a.ui.hover()),
+                            name(a.ui.focus()),
+                            name(a.ui.capture())
+                        );
+                    }
+                    if trace
                         && let Some(metrics) = metrics_before
                         && inspector_before
                             != (
@@ -2162,7 +2238,11 @@ pub fn launch(
             }
             control.set_text_input_enabled(a.text_focus());
             let routed = std::time::Instant::now();
-            a.scene.predict();
+            if let Some(run) = &mut experiment {
+                run.predict(&mut a)
+            } else {
+                a.scene.predict();
+            }
             let predicted = std::time::Instant::now();
             a.clock.set_paused(a.scene.mode != Mode::Playing);
             let (report, failure) = a
@@ -2186,11 +2266,18 @@ pub fn launch(
             if let Some(e) = failure {
                 a.scene.mode = Mode::Paused;
                 a.scene.status = format!("Tick rejected: {e}");
+                if experiment.is_some() {
+                    println!("rejection,{e}");
+                }
                 a.clock.set_paused(true);
             }
             let stepped = std::time::Instant::now();
             a.update_labels();
+            let labeled = std::time::Instant::now();
             a.layout_ui();
+            if a.browsing() {
+                a.browser.restore_focus(&mut a.ui, &a.ids);
+            }
             let tooltip_target = if a.gesture.is_none() && a.ui.modal().is_none() {
                 a.ui.hover().and_then(|id| {
                     [
@@ -2222,6 +2309,9 @@ pub fn launch(
                 if id == a.ids[&Viewport] {
                     let before = std::time::Instant::now();
                     a.canvas(frame.overlay());
+                    if let Some(run) = &mut experiment {
+                        run.canvas = before.elapsed().as_nanos();
+                    }
                     if trace {
                         println!(
                             "studio-canvas,{},{},{},{}",
@@ -2238,6 +2328,8 @@ pub fn launch(
                         a.numbers.iter().find(|(p, _)| a.ids[&Number(**p)] == id)
                     {
                         a.painter.paint_field(&a.ui, id, &mut d, buf);
+                    } else if id == a.ids[&Browse(browser::Command::Search)] {
+                        a.painter.paint_field(&a.ui, id, &mut d, &a.browser.search);
                     } else if id == a.ids[&FilePath] {
                         a.painter.paint_field(&a.ui, id, &mut d, &a.path_field);
                     } else if id == a.ids[&Filter] {
@@ -2270,6 +2362,22 @@ pub fn launch(
                         }
                     }
                 }
+            }
+            if let Some(run) = &experiment {
+                run.record(
+                    &a,
+                    &report,
+                    [
+                        interval.as_nanos(),
+                        routed.duration_since(start).as_nanos(),
+                        predicted.duration_since(routed).as_nanos(),
+                        stepped.duration_since(predicted).as_nanos(),
+                        labeled.duration_since(stepped).as_nanos(),
+                        drawn.duration_since(labeled).as_nanos(),
+                        drawn.elapsed().as_nanos(),
+                        start.elapsed().as_nanos(),
+                    ],
+                );
             }
             if trace {
                 println!(

@@ -353,3 +353,7 @@ grapheme boundaries, editing actions and any undo or paste policy in
 the control layer.
 
 Suggested commit message is `Add ordered native input and managed window lifecycle`.
+
+## Studio integration
+
+The safe WindowControl::choose_path API uses an owned, synchronous picker on Windows. Cancel capture before opening. On return the first real button message can restore a missing pointer location even without motion. See [dialog ownership and verification](STUDIO_004.md#windows-dialog-safety).

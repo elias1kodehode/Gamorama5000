@@ -23,10 +23,11 @@ pub mod ui;
 pub mod viewport;
 
 pub use application::{
-    ApplicationError, ClipboardError, CloseRequest, DrawObservation, WindowChange, WindowConfig,
-    WindowControl, WindowStart, WindowState, run, run_presented, run_presented_interactive,
-    run_presented_interactive_with_start, run_presented_interactive_with_textures,
-    run_presented_with_redraw, run_presented_with_textures, run_with_textures,
+    ApplicationError, ClipboardError, CloseRequest, DrawObservation, FileDialog, WindowChange,
+    WindowConfig, WindowControl, WindowStart, WindowState, run, run_presented,
+    run_presented_interactive, run_presented_interactive_with_start,
+    run_presented_interactive_with_textures, run_presented_with_redraw,
+    run_presented_with_textures, run_with_textures,
 };
 pub use drawing::{Color, Draw2d};
 pub use input::{

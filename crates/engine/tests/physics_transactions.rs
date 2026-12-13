@@ -546,3 +546,96 @@ fn clearance_options_and_material_only_index_preservation() {
     };
     w.apply_edits(&overlap, filtered).unwrap();
 }
+
+#[test]
+fn cold_batch_matches_ordered_blockers_and_warm_results() {
+    type Outcome = (Option<(usize, usize)>, Vec<Pose2d>);
+    fn scenario(warm: bool) -> Vec<Outcome> {
+        let mut w = make([0.; 2]);
+        let ids: Vec<_> = (0..48)
+            .map(|i| {
+                add(
+                    &mut w,
+                    [i as f64, 0.],
+                    if i % 2 == 0 {
+                        disk(0.25)
+                    } else {
+                        rect(0.25, 0.25)
+                    },
+                    true,
+                )
+            })
+            .collect();
+        let mut seed = 7654321u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 12) as f64 / 1048576.
+        };
+        let mut outcomes = vec![];
+        for iter in 0..160 {
+            if warm {
+                w.query_geometry(
+                    GeometryQuery2d::Point {
+                        position: [0., 0.],
+                        mode: QueryMode2d::All,
+                    },
+                    GeometryFilter2d::default(),
+                )
+                .unwrap();
+            }
+            let poses = |w: &PhysicsWorld2d| {
+                ids.iter()
+                    .map(|&(b, _)| w.body(b).unwrap().pose)
+                    .collect::<Vec<_>>()
+            };
+            let before = poses(&w);
+            let mut edits = Vec::new();
+            for (i, &(body, collider)) in ids[..32].iter().enumerate() {
+                let x = match (iter % 5, i) {
+                    (0, 0) => 32.,
+                    (1, 0) => 1.,
+                    (2, 0) => 0.5,
+                    _ => i as f64 + 0.2 * next(),
+                };
+                let pose = Pose2d {
+                    position: [x, 0.],
+                    angle: if iter % 5 == 2 { 0. } else { next() * 3. },
+                };
+                edits.push(body_edit(body, |p| p.pose = Some(pose)));
+                if i % 7 == 0 {
+                    let mut desc = ColliderDesc2d::new(if iter % 2 == 0 {
+                        disk(0.25)
+                    } else {
+                        rect(0.26, 0.22)
+                    });
+                    desc.sensor = iter % 11 == 0;
+                    edits.push(collider_edit(collider, |p| p.desc = Some(desc)));
+                }
+            }
+            let policy = ClearancePolicy2d::Require {
+                allow_touching: iter % 2 == 0,
+                include_sensors: iter % 3 == 0,
+                respect_filters: iter % 4 == 0,
+            };
+            let blocker = match w.apply_edits(&edits, policy) {
+                Ok(report) => {
+                    if !warm {
+                        assert!(report.bounds_rejections > 100);
+                    }
+                    None
+                }
+                Err(PhysicsEditError2d::Blocked { edited, blocker }) => {
+                    assert_eq!(poses(&w), before);
+                    let index = |c| ids.iter().position(|&(_, id)| id == c).unwrap();
+                    Some((index(edited), index(blocker)))
+                }
+                other => panic!("{other:?}"),
+            };
+            outcomes.push((blocker, poses(&w)));
+        }
+        outcomes
+    }
+    let cold = scenario(false);
+    assert!(cold.iter().any(|x| x.0.is_some()) && cold.iter().any(|x| x.0.is_none()));
+    assert_eq!(cold, scenario(true));
+}

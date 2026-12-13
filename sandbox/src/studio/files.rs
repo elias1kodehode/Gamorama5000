@@ -23,23 +23,23 @@ pub(super) struct Files {
     pub after: After,
 }
 impl Studio {
-    fn prompt(&mut self, which: Prompt) {
+    pub(super) fn prompt(&mut self, which: Prompt) {
         self.files.prompt = which;
         let path = matches!(which, Prompt::OpenPath | Prompt::SavePath);
+        show(&mut self.ui, self.browser.panel, path);
         if path {
-            self.path_field.reset(
-                self.files
-                    .current
-                    .as_deref()
-                    .and_then(|p| p.to_str())
-                    .unwrap_or("untitled.scene"),
-            );
+            self.cancel_gesture();
+            self.browser.start();
+            let initial = self.browser.initial_path(self.files.current.as_deref());
+            if !self.path_field.reset(&initial.to_string_lossy()) {
+                self.path_field.reset("");
+            }
         }
         let label = match which {
             Prompt::Unsaved if self.scene.has_draft() => "Save changes including the object draft?",
             Prompt::Unsaved => "Unsaved changes. Save before continuing?",
-            Prompt::OpenPath => "Open a .scene file",
-            Prompt::SavePath => "Save as .scene",
+            Prompt::OpenPath => "Open scene    /    Search by filename or title",
+            Prompt::SavePath => "Save as    /    Choose a folder and enter a .scene path",
             Prompt::Overwrite => "Replace the existing scene file?",
         };
         if which == Prompt::Overwrite {
@@ -71,7 +71,7 @@ impl Studio {
             self.proceed(window);
         }
     }
-    fn cancel_file_action(&mut self) {
+    pub(super) fn cancel_file_action(&mut self) {
         self.files.after = After::Stay;
         self.modal_change(false);
         self.scene.status = "Cancelled".into();
@@ -94,6 +94,9 @@ impl Studio {
         };
         match result {
             Ok(()) => {
+                if let Some(p) = &next {
+                    self.browser.remember(p);
+                }
                 self.files.current = next;
                 self.tab(0);
                 self.page = 0;
@@ -112,9 +115,15 @@ impl Studio {
             Err(e) => self.scene.status = format!("Load failed: {e}"),
         }
     }
-    fn write_scene(&mut self, path: PathBuf, overwrite: bool, window: &mut WindowControl<'_>) {
+    pub(super) fn write_scene(
+        &mut self,
+        path: PathBuf,
+        overwrite: bool,
+        window: &mut WindowControl<'_>,
+    ) {
         match storage::save(&mut self.scene, &path, overwrite) {
             Ok(()) => {
+                self.browser.remember(&path);
                 self.files.current = Some(path);
                 self.scene.status = "Scene saved".into();
                 self.log("saved");
@@ -165,6 +174,9 @@ impl Studio {
     }
     pub(super) fn file_input(&mut self, e: &InputEvent, window: &mut WindowControl<'_>) -> bool {
         if self.modal() {
+            if self.browser_input(e, window) {
+                return true;
+            }
             if self.ui.focus() == Some(self.ids[&FilePath]) {
                 if matches!(
                     e,

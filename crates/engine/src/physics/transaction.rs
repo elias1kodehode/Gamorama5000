@@ -102,7 +102,9 @@ pub struct PhysicsEditReport2d {
     pub changed_colliders: usize,
     /// Target records examined during proposed-state clearance.
     pub clearance_checks: usize,
-    /// Reserved payload of temporary operation and draft vectors.
+    /// Dense target checks ruled out by cached final-state bounds.
+    pub bounds_rejections: usize,
+    /// Reserved payload of temporary operation, draft and bounds vectors.
     pub temporary_bytes: usize,
 }
 
@@ -380,11 +382,21 @@ impl PhysicsWorld2d {
         {
             return Err(PhysicsError::SimulationLimit("physics edit feature flags").into());
         }
-        let clearance_checks = self.check_clearance(&drafts, clearance)?;
+        let validation = self.check_clearance(&drafts, clearance, true);
+        #[cfg(test)]
+        if drafts.len() >= 8 {
+            let reference = self.check_clearance(&drafts, clearance, false);
+            assert_eq!(
+                format!("{:?}", validation.as_ref().map(|v| v.0)),
+                format!("{:?}", reference.as_ref().map(|v| v.0))
+            );
+        }
+        let (clearance_checks, bounds_rejections, scratch) = validation?;
         let mut report = PhysicsEditReport2d {
             clearance_checks,
-            temporary_bytes: ordered.capacity()
-                * std::mem::size_of::<(LocalId, usize, PhysicsEdit2d)>()
+            bounds_rejections,
+            temporary_bytes: scratch
+                + ordered.capacity() * std::mem::size_of::<(LocalId, usize, PhysicsEdit2d)>()
                 + drafts.capacity() * std::mem::size_of::<Draft>(),
             ..Default::default()
         };
@@ -424,14 +436,15 @@ impl PhysicsWorld2d {
         &self,
         drafts: &[Draft],
         policy: ClearancePolicy2d,
-    ) -> Result<usize, PhysicsEditError2d> {
+        accelerate: bool,
+    ) -> Result<(usize, usize, usize), PhysicsEditError2d> {
         let ClearancePolicy2d::Require {
             allow_touching,
             include_sensors,
             respect_filters,
         } = policy
         else {
-            return Ok(0);
+            return Ok((0, 0, 0));
         };
         let mut checks = 0;
         let mut visits = 0;
@@ -449,6 +462,40 @@ impl PhysicsWorld2d {
                 .ok()
                 .map(|i| &drafts[i])
         };
+        let proposed = |original: &Collider| -> Result<_, PhysicsError> {
+            if let Some(draft) = draft_for(original.body) {
+                Ok((
+                    draft.body.pose,
+                    draft.collider.expect("live draft collider").2,
+                ))
+            } else {
+                Ok((
+                    self.bodies.get(self.bodies.index(original.body)?).pose,
+                    *original,
+                ))
+            }
+        };
+        // A cold batch used to resolve every target through a binary search
+        // for every mover. Cache only the exact AABB used by narrow phase.
+        // On allocation or shape error fall back to preserve error precedence.
+        let mut cache = Vec::new();
+        if accelerate
+            && indexed.is_none()
+            && drafts.iter().filter(|d| d.geometric_change).take(8).count() == 8
+            && self.colliders.len() <= 16384
+            && cache.try_reserve_exact(self.colliders.len()).is_ok()
+        {
+            for (_, original) in self.colliders.iter() {
+                let Ok(target) =
+                    proposed(original).and_then(|(pose, c)| geometry::shape(pose, c.desc.shape))
+                else {
+                    cache.clear();
+                    break;
+                };
+                cache.push(target.aabb());
+            }
+        }
+        let mut ruled_out = 0;
         for a in drafts.iter().filter(|d| d.geometric_change) {
             let (id, _, changed) = a.collider.expect("geometric drafts have a collider");
             if !include_sensors && changed.desc.sensor {
@@ -457,9 +504,9 @@ impl PhysicsWorld2d {
             let shape = geometry::shape(a.body.pose, changed.desc.shape)?;
             let bounds = shape.aabb();
             let mut blocker = None::<(usize, LocalId)>;
-            let mut consider = |row, other, collider: Collider, geometry| {
-                checks += 1;
-                if checks > MAX_CLEARANCE_CHECKS {
+            let mut consider = |checks: &mut usize, row, other, collider: Collider, geometry| {
+                *checks += 1;
+                if *checks > MAX_CLEARANCE_CHECKS {
                     return Err(PhysicsError::SimulationLimit(
                         "physics edit clearance checks",
                     ));
@@ -514,7 +561,13 @@ impl PhysicsWorld2d {
                             let row = self.colliders.index(other)?;
                             let collider = *self.colliders.get(row);
                             if draft_for(collider.body).is_none() {
-                                consider(row, other, collider, TargetGeometry::Cached(cached))?;
+                                consider(
+                                    &mut checks,
+                                    row,
+                                    other,
+                                    collider,
+                                    TargetGeometry::Cached(cached),
+                                )?;
                             }
                         }
                         Ok(())
@@ -524,7 +577,13 @@ impl PhysicsWorld2d {
                     let collider = *self.colliders.get(row);
                     if draft_for(collider.body).is_none() {
                         let pose = self.bodies.get(self.bodies.index(collider.body)?).pose;
-                        consider(row, other, collider, TargetGeometry::Proposed(pose))?;
+                        consider(
+                            &mut checks,
+                            row,
+                            other,
+                            collider,
+                            TargetGeometry::Proposed(pose),
+                        )?;
                     }
                 }
                 for draft in drafts {
@@ -532,6 +591,7 @@ impl PhysicsWorld2d {
                         && other != id
                     {
                         consider(
+                            &mut checks,
                             row,
                             other,
                             collider,
@@ -546,20 +606,27 @@ impl PhysicsWorld2d {
                     if other == id {
                         continue;
                     }
-                    let (pose, collider) = if let Some(draft) = draft_for(original.body) {
-                        (
-                            draft.body.pose,
-                            draft.collider.expect("live draft collider").2,
-                        )
-                    } else {
-                        (
-                            self.bodies.get(self.bodies.index(original.body)?).pose,
-                            *original,
-                        )
-                    };
+                    if !cache.is_empty() && !bounds.overlaps(cache[row]) {
+                        checks += 1;
+                        if checks > MAX_CLEARANCE_CHECKS {
+                            return Err(PhysicsError::SimulationLimit(
+                                "physics edit clearance checks",
+                            )
+                            .into());
+                        }
+                        ruled_out += 1;
+                        continue;
+                    }
+                    let (pose, collider) = proposed(original)?;
                     // The probe tracks the lowest dense row in the indexed
                     // path. A cold scan can stop at the first blocker.
-                    if consider(row, other, collider, TargetGeometry::Proposed(pose))? {
+                    if consider(
+                        &mut checks,
+                        row,
+                        other,
+                        collider,
+                        TargetGeometry::Proposed(pose),
+                    )? {
                         break;
                     }
                 }
@@ -577,7 +644,11 @@ impl PhysicsWorld2d {
                 });
             }
         }
-        Ok(checks)
+        Ok((
+            checks,
+            ruled_out,
+            cache.capacity() * std::mem::size_of::<geometry::Aabb>(),
+        ))
     }
 }
 

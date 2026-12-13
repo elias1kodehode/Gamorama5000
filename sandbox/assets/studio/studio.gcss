@@ -37,3 +37,12 @@ button, tab, checkbox, radio { vertical-align: center; }
 
 field:disabled, slider:disabled { opacity: 0.48; }
 #sections > tab:selected { border-color: var(--accent); border-width: 1px; }
+
+.scene-browser { height: 336px; gap: 4px; overflow: auto; }
+.browser-control { height: 34px; font-size: 14px; padding: 4px 7px; text-overflow: ellipsis; }
+.studio-row > .browser-control { flex-grow: 1; width: 72px; }
+#Search { flex-grow: 6; }
+.browser-location { height: 22px; font-size: 14px; color: var(--quiet); text-overflow: ellipsis; }
+.scene-browser > button:selected { background: var(--button); border-width: 2px; }
+
+#stats, #detail, .scene-browser > button, .browser-location { width: 100%; }

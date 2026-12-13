@@ -193,7 +193,9 @@ fn parse(text: &str) -> Result<Document, String> {
     Ok(d)
 }
 fn check_path(path: &Path) -> Result<(), String> {
-    if path.extension().and_then(|s| s.to_str()) != Some("scene")
+    if !path
+        .extension()
+        .is_some_and(|s| s.eq_ignore_ascii_case("scene"))
         || path
             .to_str()
             .is_none_or(|s| s.chars().any(char::is_control))

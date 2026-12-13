@@ -95,6 +95,7 @@ impl Property {
         if self.disabled(s) {
             return Err("Property unavailable");
         }
+        let pending = s.has_draft();
         let o = &mut s.draft;
         let mut d = s.doc.clone();
         match self {
@@ -129,7 +130,11 @@ impl Property {
             s.change_world(d);
         } else {
             s.invalidate();
-            s.apply();
+            if pending {
+                s.status = "Object draft updated - Apply to commit together".into();
+            } else {
+                s.apply();
+            }
         }
         Ok(())
     }

@@ -745,3 +745,229 @@ fn recycled_rows_only_activate_the_original_logical_key() {
     selection.retain(|key| key != 50000);
     assert_eq!(selection.selected(), None);
 }
+
+fn location(x: f64, y: f64) -> PointerLocation {
+    PointerLocation::from_physical(
+        PhysicalPoint([x, y]),
+        WindowMetrics::new([400, 300], 1.).unwrap(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn passive_geometry_preserves_drafts_and_routes_to_children() {
+    let mut t = WidgetTree::new();
+    let panel = t.add(t.root(), Widget::new("panel", "p")).unwrap();
+    let child = t.add(panel, Widget::new("button", "child")).unwrap();
+    let field = t.add(panel, Widget::new("field", "draft")).unwrap();
+    let viewport = t.add(panel, Widget::new("viewport", "world")).unwrap();
+    t.stylesheet(sheet(
+        "panel{height:190px;} button,field,viewport{height:40px;}
+    panel:hover, panel:focus, panel:hover button {font-size:35px;}
+    button:hover{font-size:23px;} button:active{font-size:24px;}
+    field:focus{font-size:19px;} field:focus-visible{font-size:21px;}
+    button:disabled{font-size:25px;}",
+    ))
+    .unwrap();
+    let layout = |t: &mut WidgetTree| t.layout([200., 200.]).unwrap();
+    layout(&mut t);
+    let base = t.computed(panel).unwrap().font_size;
+    t.route(&press(8., 60., true), 1.);
+    t.route(&press(8., 60., false), 1.);
+    layout(&mut t);
+    assert_eq!(t.computed(field).unwrap().font_size, 19.);
+    t.route(&InputEvent::PointerMoved(location(8., 160.)), 1.);
+    assert_eq!(t.hit([8., 160.]), Some(panel));
+    for down in [true, false] {
+        assert_eq!(t.route(&press(8., 160., down), 1.), None);
+    }
+    layout(&mut t);
+    assert_eq!(
+        (t.hover(), t.capture(), t.focus()),
+        (None, None, Some(field))
+    );
+    assert_eq!(t.computed(panel).unwrap().font_size, base);
+    t.route(&InputEvent::PointerMoved(location(8., 20.)), 1.);
+    layout(&mut t);
+    assert_eq!(t.hover(), Some(child));
+    assert_eq!(t.computed(child).unwrap().font_size, 23.);
+    t.route(&press(8., 20., true), 1.);
+    layout(&mut t);
+    assert_eq!(t.computed(child).unwrap().font_size, 24.);
+    assert_eq!(
+        t.route(&press(8., 20., false), 1.),
+        Some(Action::Activate(child))
+    );
+    let tab = InputEvent::Key {
+        key: Key::Tab,
+        modifiers: Default::default(),
+        transition: crate::KeyTransition::Pressed,
+        origin: InputOrigin::Native,
+    };
+    assert_eq!(t.route(&tab, 1.), Some(Action::Focus(Some(field))));
+    layout(&mut t);
+    assert_eq!(t.computed(field).unwrap().font_size, 21.);
+    t.edit(child, |w| w.disabled = true);
+    layout(&mut t);
+    assert_eq!(t.hover(), None);
+    assert_eq!(t.computed(child).unwrap().font_size, 25.);
+    t.route(&press(8., 100., true), 1.);
+    assert_eq!(t.capture(), Some(viewport));
+    t.edit(viewport, |w| {
+        w.overrides.insert("visibility".into(), "hidden".into());
+    });
+    layout(&mut t);
+    assert_eq!((t.capture(), t.focus()), (None, None));
+    assert_eq!(t.route(&tab, 1.), Some(Action::Focus(Some(field))));
+}
+
+#[test]
+fn wheel_chains_through_passive_surfaces_and_custom_policy_is_independent() {
+    let mut t = WidgetTree::new();
+    let root = t.root();
+    let inner = t.add(root, Widget::new("panel", "inner")).unwrap();
+    t.add(inner, Widget::new("label", "text")).unwrap();
+    let custom = t.add(root, Widget::new("panel", "custom")).unwrap();
+    t.edit(custom, |w| {
+        w.focusable = true;
+        w.interaction.activate = true;
+    });
+    t.stylesheet(sheet(":root,#inner{overflow:auto;} panel{height:80px;flex-shrink:0;} label{height:110px;flex-shrink:0;}")).unwrap();
+    let wheel = InputEvent::Wheel(crate::WheelEvent {
+        delta: crate::WheelDelta::Lines([0., -1.]),
+        position: Some(crate::WheelPosition::AtMessage(location(8., 8.))),
+        modifiers: Default::default(),
+        phase: crate::ScrollPhase::Moved,
+    });
+    for target in [inner, root] {
+        t.layout([120., 100.]).unwrap();
+        assert_eq!(t.route(&wheel, 1.), Some(Action::Scroll(target)));
+    }
+    t.layout([120., 100.]).unwrap();
+    t.route(&press(8., 70., true), 1.);
+    assert_eq!((t.focus(), t.capture()), (None, None));
+    assert_eq!(
+        t.route(&press(8., 70., false), 1.),
+        Some(Action::Activate(custom))
+    );
+    t.set_focus(Some(custom), true);
+    assert_eq!(t.focus(), Some(custom));
+}
+
+#[test]
+fn incremental_matches_full_cascade_and_clipped_hit_order() {
+    let mut tree = WidgetTree::new();
+    let panel = tree
+        .add(tree.root(), Widget::new("panel", "parent"))
+        .unwrap();
+    let rules = sheet(
+        "#parent{height:160px;overflow:auto;} #parent:selected{font-size:21px;--indent:8px;} #parent button{padding:var(--indent, 2px); border-radius:6px; height:35px;flex-shrink:0;} #parent:selected button:focus{font-size:24px;}",
+    );
+    let ids: Vec<_> = (0..30)
+        .map(|i| {
+            tree.add(panel, Widget::new("button", &format!("a{i}")))
+                .unwrap()
+        })
+        .collect();
+    tree.stylesheet(rules.clone()).unwrap();
+    let mut seed = 17_u32;
+    for i in 0..60 {
+        tree.edit(panel, |w| w.selected = i % 2 == 0);
+        tree.edit(ids[4], |w| w.disabled = i % 3 == 0);
+        tree.set_modal((i % 4 == 0).then_some(panel));
+        tree.set_focus(Some(ids[i % ids.len()]), true);
+        tree.scroll_by(panel, [0., if i % 7 == 0 { -30. } else { 12. }]);
+        let size = [180. + i as f32, 175.];
+        tree.layout(size).unwrap();
+        let snapshot = |t: &WidgetTree| {
+            ids.iter()
+                .map(|&id| (t.computed(id).unwrap().clone(), t.bounds(id), t.clipped(id)))
+                .collect::<Vec<_>>()
+        };
+        let before = snapshot(&tree);
+        for _ in 0..100 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let p = [(seed % 255) as f32, ((seed >> 12) % 200) as f32];
+            assert_eq!(tree.hit(p), tree.reference_hit(p));
+        }
+        tree.stylesheet(rules.clone()).unwrap();
+        tree.layout(size).unwrap();
+        assert_eq!(before, snapshot(&tree));
+    }
+}
+
+#[test]
+#[ignore = "release hit measurements"]
+fn studio_hit_matrix() {
+    use std::{hint::black_box, time::Instant};
+    let mut tree = WidgetTree::new();
+    let panel = tree
+        .add(
+            tree.root(),
+            Widget::new("panel", "surface")
+                .style("height", "100%")
+                .style("overflow", "auto"),
+        )
+        .unwrap();
+    let mut last = panel;
+    for i in 0..10000 {
+        last = tree
+            .add(
+                panel,
+                Widget::new("button", &format!("r{i}"))
+                    .style("height", "10px")
+                    .style("flex-shrink", "0"),
+            )
+            .unwrap();
+    }
+    let size = [400., 100000.];
+    tree.layout(size).unwrap();
+    for (kind, p) in [
+        ("best", [5., 99995.]),
+        ("worst", [5., 5.]),
+        ("miss", [415., 0.]),
+        ("moving-overlap", [5., 5.]),
+        ("modal", [5., 5.]),
+        ("scrolled", [5., 50.]),
+    ] {
+        if kind == "modal" {
+            tree.set_modal(Some(last));
+        }
+        if kind == "scrolled" {
+            tree.set_modal(None);
+            tree.layout([400., 480.]).unwrap();
+            tree.scroll_by(panel, [0., 1230.]);
+            tree.layout([400., 480.]).unwrap();
+        }
+        for trial in 0..31 {
+            if kind == "moving-overlap" {
+                let start = Instant::now();
+                tree.edit(last, |w| {
+                    w.absolute = super::UiRect::new([(trial % 3) as f32, 0., 50., 10.])
+                });
+                tree.layout(size).unwrap();
+                println!(
+                    "ui-bench,10000,move-layout,{trial},{}",
+                    start.elapsed().as_nanos()
+                );
+            }
+            assert_eq!(tree.hit(p), tree.reference_hit(p));
+            for (label, hit) in [
+                (
+                    "cached",
+                    WidgetTree::hit as fn(&WidgetTree, [f32; 2]) -> Option<WidgetId>,
+                ),
+                ("reference", WidgetTree::reference_hit),
+            ] {
+                let start = Instant::now();
+                for _ in 0..10 {
+                    black_box(hit(&tree, black_box(p)));
+                }
+                println!(
+                    "ui-bench,10000,{kind}-{label},{trial},{}",
+                    start.elapsed().as_nanos() / 10
+                );
+            }
+        }
+    }
+}

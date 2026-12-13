@@ -32,6 +32,14 @@ pub use lifecycle::{CloseRequest, WindowChange, WindowState};
 pub use native::ClipboardError;
 use native::{NativeWindow, Signal};
 
+/// An owned single-selection dialog. Extensions exclude the leading dot.
+#[derive(Clone, Copy, Debug)]
+pub enum FileDialog<'a> {
+    Open(&'a str),
+    SaveAs(&'a str),
+    Directory,
+}
+
 /// Main-thread window and lifecycle operations for an interactive update.
 /// The handle is borrowed for the callback and cannot be stored by the application.
 pub struct WindowControl<'window> {
@@ -73,6 +81,27 @@ impl WindowControl<'_> {
     /// releases and any capture transition caused by the cancellation.
     pub fn cancel_pointer_drag(&mut self) {
         *self.cancel_drag = true;
+    }
+
+    /// Run a modal picker on the window thread. Cancellation returns Ok(None).
+    /// Unsupported platforms return Unsupported. No file contents are written.
+    pub fn choose_path(
+        &mut self,
+        kind: FileDialog<'_>,
+        initial: &std::path::Path,
+    ) -> std::io::Result<Option<std::path::PathBuf>> {
+        self.cancel_pointer_drag();
+        #[cfg(windows)]
+        {
+            self.native
+                .ok_or_else(|| std::io::Error::other("Window unavailable"))?
+                .choose_path(kind, initial)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (kind, initial);
+            Err(std::io::ErrorKind::Unsupported.into())
+        }
     }
 
     /// Read Unicode clipboard text on the window thread. An empty clipboard
@@ -896,6 +925,23 @@ where
             WindowEvent::MouseInput { state, button, .. } => {
                 let button = translate_mouse_button(button);
                 let pressed = state.is_pressed();
+                #[cfg(windows)]
+                if pressed
+                    && button == MouseButton::Left
+                    && let Some(point) = self.native.as_ref().and_then(NativeWindow::dialog_click)
+                    && self.input.pointer().is_none()
+                    && self.input.is_focused()
+                {
+                    let size = window.inner_size();
+                    self.input.motion(
+                        WindowMetrics::new([size.width, size.height], window.scale_factor())
+                            .ok()
+                            .and_then(|metrics| PointerLocation::from_physical(point, metrics)),
+                    );
+                    if let Some(frame) = &mut self.presentation {
+                        frame.observe_pointer(point, true);
+                    }
+                }
                 if self.input.set_mouse_button(button, pressed)
                     && let Some(frame) = &mut self.presentation
                 {

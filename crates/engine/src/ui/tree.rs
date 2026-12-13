@@ -18,8 +18,31 @@ fn next_id() -> WidgetId {
             .expect("widget identity space exhausted"),
     )
 }
+/// Pointer and activation policy, separate from geometry, wheel routing and Tab.
+/// A passive surface still shields underlying siblings and routes to its children.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Interaction {
+    pub hover: bool,
+    /// Allow a pointer press to focus a focusable widget.
+    pub pointer_focus: bool,
+    /// Activate on matching release or keyboard confirmation.
+    pub activate: bool,
+    /// Deliver drags outside the original bounds until release or cancellation.
+    pub capture: bool,
+}
+
+impl Interaction {
+    pub const CONTROL: Self = Self {
+        hover: true,
+        pointer_focus: true,
+        activate: true,
+        capture: true,
+    };
+}
+
 #[derive(Clone, Debug)]
 pub struct Widget {
+    pub interaction: Interaction,
     pub kind: String,
     pub name: String,
     pub classes: BTreeSet<String>,
@@ -33,15 +56,21 @@ pub struct Widget {
 }
 impl Widget {
     pub fn new(kind: &str, name: &str) -> Self {
+        let focusable = matches!(
+            kind,
+            "button" | "field" | "slider" | "checkbox" | "radio" | "tab" | "viewport" | "list"
+        );
         Self {
             kind: kind.into(),
             name: name.into(),
             classes: Default::default(),
             label: String::new(),
-            focusable: matches!(
-                kind,
-                "button" | "field" | "slider" | "checkbox" | "radio" | "tab" | "viewport" | "list"
-            ),
+            focusable,
+            interaction: if focusable {
+                Interaction::CONTROL
+            } else {
+                Interaction::default()
+            },
             disabled: false,
             selected: false,
             checked: false,
@@ -150,10 +179,11 @@ pub struct WidgetTree {
     nodes: BTreeMap<WidgetId, Node>,
     root: WidgetId,
     order: Vec<WidgetId>,
-    visible: Vec<WidgetId>,
+    visible: Vec<(WidgetId, UiRect)>,
     sheet: Stylesheet,
     focus: Option<WidgetId>,
     hover: Option<WidgetId>,
+    pressed: Option<WidgetId>,
     capture: Option<WidgetId>,
     keyboard: bool,
     modal: Option<WidgetId>,
@@ -181,6 +211,7 @@ impl WidgetTree {
             sheet: Stylesheet::default(),
             focus: None,
             hover: None,
+            pressed: None,
             capture: None,
             keyboard: false,
             modal: None,
@@ -262,15 +293,16 @@ impl WidgetTree {
             return false;
         };
         let absolute = n.widget.absolute;
-        let flags = (n.widget.disabled, n.widget.focusable);
+        let flags = (n.widget.disabled, n.widget.focusable, n.widget.interaction);
+        let measured = n.needs_intrinsic();
         f(&mut n.widget);
-        if self.measured && n.needs_intrinsic() {
+        if self.measured && (measured || n.needs_intrinsic()) {
             n.intrinsic_dirty = true;
             self.layout_dirty = true;
         }
         self.dirty.insert(id);
-        self.layout_dirty |=
-            absolute != n.widget.absolute || flags != (n.widget.disabled, n.widget.focusable);
+        self.layout_dirty |= absolute != n.widget.absolute
+            || flags != (n.widget.disabled, n.widget.focusable, n.widget.interaction);
         true
     }
     pub fn set_label(&mut self, id: WidgetId, text: &str) {
@@ -279,6 +311,7 @@ impl WidgetTree {
         {
             n.widget.label.clear();
             n.widget.label.push_str(text);
+            n.intrinsic_dirty = true;
             self.layout_dirty |= self.measured
                 && n.widget.absolute.is_none()
                 && (n.style.width == super::gcss::Length::Auto
@@ -320,8 +353,9 @@ impl WidgetTree {
             self.dirty.remove(&k);
         }
         self.order.retain(|i| self.nodes.contains_key(i));
-        self.visible.retain(|i| self.nodes.contains_key(i));
+        self.visible.retain(|(i, _)| self.nodes.contains_key(i));
         self.focus = self.focus.filter(|i| self.nodes.contains_key(i));
+        self.pressed = self.pressed.filter(|i| self.nodes.contains_key(i));
         self.capture = self.capture.filter(|i| self.nodes.contains_key(i));
         self.hover = self.hover.filter(|i| self.nodes.contains_key(i));
         if self.modal.is_some_and(|i| !self.nodes.contains_key(&i)) {
@@ -341,6 +375,7 @@ impl WidgetTree {
             self.restore = self.focus;
         }
         self.modal = id;
+        self.dirty.extend(self.hover.take());
         self.cancel_capture();
         let focus = if id.is_none() {
             self.restore.take()
@@ -348,6 +383,13 @@ impl WidgetTree {
             None
         };
         self.set_focus(focus, true);
+    }
+    fn interaction(&self, id: WidgetId) -> Interaction {
+        self.nodes
+            .get(&id)
+            .filter(|n| n.usable && n.style.pointer && self.modal.is_none_or(|m| self.under(id, m)))
+            .map(|n| n.widget.interaction)
+            .unwrap_or_default()
     }
     fn eligible(&self, id: WidgetId) -> bool {
         self.nodes
@@ -365,7 +407,8 @@ impl WidgetTree {
         }
     }
     pub fn cancel_capture(&mut self) -> Option<WidgetId> {
-        let old = self.capture.take();
+        self.capture = None;
+        let old = self.pressed.take();
         self.dirty.extend(old);
         old
     }
@@ -381,7 +424,7 @@ impl WidgetTree {
                 "hover" => self.hover == Some(id),
                 "focus" => self.focus == Some(id),
                 "focus-visible" => self.focus == Some(id) && self.keyboard,
-                "active" => self.capture == Some(id),
+                "active" => self.pressed == Some(id),
                 "disabled" => n.disabled,
                 "selected" => n.selected,
                 "checked" => n.checked,
@@ -465,7 +508,7 @@ impl WidgetTree {
             let (style, rules) = self.sheet.compute(
                 self,
                 id,
-                parent.map(|p| &self.nodes[&p].style),
+                parent.map(|p| candidate.get(&p).map_or(&self.nodes[&p].style, |v| &v.0)),
                 &n.widget.overrides,
             )?;
             candidate.insert(id, (style, rules));
@@ -510,14 +553,21 @@ impl WidgetTree {
         }
         self.layout_nodes = self.order.len();
         self.visible.clear();
-        self.visible.extend(self.order.iter().copied().filter(|id| {
-            let [_, _, w, h] = self.nodes[id].clip.bounds();
-            self.nodes[id].style.visible && self.nodes[id].style.pointer && w > 0. && h > 0.
+        self.visible.extend(self.order.iter().filter_map(|id| {
+            let n = &self.nodes[id];
+            let [_, _, w, h] = n.clip.bounds();
+            (n.style.visible && n.style.pointer && w > 0. && h > 0.).then_some((*id, n.clip))
         }));
         if self.focus.is_some_and(|i| !self.eligible(i)) {
             self.set_focus(None, false);
         }
-        if self.capture.is_some_and(|i| !self.eligible(i)) {
+        if self.hover.is_some_and(|i| !self.interaction(i).hover) {
+            self.dirty.extend(self.hover.take());
+        }
+        if self.pressed.is_some_and(|i| {
+            let policy = self.interaction(i);
+            !(policy.activate || policy.capture) || (self.capture.is_some() && !policy.capture)
+        }) {
             self.cancel_capture();
         }
         Ok(())
@@ -710,7 +760,20 @@ impl WidgetTree {
         }
     }
     pub fn hit(&self, p: [f32; 2]) -> Option<WidgetId> {
-        self.visible.iter().rev().copied().find(|id| {
+        let point = LogicalPoint(p.map(f64::from));
+        self.visible.iter().rev().find_map(|&(id, clip)| {
+            if !clip.contains(point) {
+                return None;
+            }
+            let node = &self.nodes[&id];
+            ((node.style.radius == 0. || super::rounded::contains(node.rect, node.style.radius, p))
+                && self.modal.is_none_or(|m| self.under(id, m)))
+            .then_some(id)
+        })
+    }
+    #[cfg(test)]
+    pub(super) fn reference_hit(&self, p: [f32; 2]) -> Option<WidgetId> {
+        self.visible.iter().rev().map(|&(id, _)| id).find(|id| {
             self.nodes[id].clip.contains(LogicalPoint(p.map(f64::from)))
                 && (self.nodes[id].style.radius == 0.
                     || super::rounded::contains(
@@ -791,7 +854,7 @@ impl WidgetTree {
         match e {
             InputEvent::PointerMoved(p) => {
                 let p = local(*p);
-                let hit = self.hit(p);
+                let hit = self.hit(p).filter(|i| self.interaction(*i).hover);
                 if hit != self.hover {
                     self.dirty.extend(self.hover);
                     self.dirty.extend(hit);
@@ -814,15 +877,24 @@ impl WidgetTree {
                     return self.cancel_capture().map(Action::Cancel);
                 }
                 let p = position.map(local);
-                let hit = p.and_then(|p| self.hit(p)).filter(|i| self.eligible(*i));
+                let hit = p.and_then(|p| self.hit(p));
                 if *pressed {
-                    self.set_focus(hit, false);
-                    self.capture = hit;
-                    self.dirty.extend(hit);
-                    hit.zip(p).map(|(i, p)| Action::Press(i, p))
+                    self.cancel_capture();
+                    let (id, p) = hit.zip(p)?;
+                    let policy = self.interaction(id);
+                    if policy.pointer_focus && self.eligible(id) {
+                        self.set_focus(Some(id), false);
+                    }
+                    if !policy.activate && !policy.capture {
+                        return None;
+                    }
+                    self.pressed = Some(id);
+                    self.capture = policy.capture.then_some(id);
+                    self.dirty.insert(id);
+                    Some(Action::Press(id, p))
                 } else {
                     self.cancel_capture().map(|i| {
-                        if Some(i) == hit {
+                        if Some(i) == hit && self.interaction(i).activate {
                             Action::Activate(i)
                         } else {
                             Action::Release(i)
@@ -884,7 +956,10 @@ impl WidgetTree {
                 ..
             } => self
                 .focus
-                .filter(|id| self.nodes[id].widget.kind != "field")
+                .filter(|id| {
+                    self.nodes[id].widget.kind != "field"
+                        && self.nodes[id].widget.interaction.activate
+                })
                 .map(Action::Activate),
             _ => None,
         }

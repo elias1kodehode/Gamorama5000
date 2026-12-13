@@ -417,6 +417,10 @@ impl Scene {
             status: "Ready".into(),
         }
     }
+    pub(super) fn queue(&self) -> (usize, usize) {
+        let q = self.pool.storage();
+        (q.active, q.queued)
+    }
     pub fn history(&self) -> usize {
         self.undo.len()
     }
@@ -563,6 +567,14 @@ impl Scene {
         if self.draft.circle {
             self.draft.half = [half[0]; 2];
         }
+        if self.selection.len() > 1 {
+            self.status = format!(
+                "Preview: {} objects - validate on release",
+                self.selection.len()
+            );
+            self.invalidate();
+            return;
+        }
         let result = self.author.world.query_geometry(
             GeometryQuery2d::Overlap {
                 pose,
@@ -577,10 +589,6 @@ impl Scene {
             },
         );
         self.status = match result {
-            _ if self.selection.len() > 1 => format!(
-                "Preview: {} objects - validate on release",
-                self.selection.len()
-            ),
             Ok(result) if result.hits.is_empty() || session.committed.sensor => {
                 "Preview: clear".into()
             }

@@ -9,6 +9,14 @@ cargo run --locked --release -p gamorama5000-sandbox --features text -- --ui-lab
 
 The first launch is maximized. Use `--windowed` for a restored window and `--ui-scale=1.25` to adjust controls independently of the camera. The scale range is 0.75 to 2.0. Both programs accept `--watch` and `--trace`. Tracing includes document data, input and timing. Use fixtures when sharing logs. Set `GAMORAMA_STUDIO_STYLES` to a copy of the palette and component directory for GCSS experiments.
 
+## Finding scenes
+
+In Edit, press Ctrl+O or Ctrl+Shift+S outside a field. On Windows, **System...** launches Open or Save As and **Folder...** chooses a directory. Cancelling the system dialog returns to the browser. Escape closes the browser. For manual entry, type a relative or absolute .scene path in the bottom field and press Enter. Save As asks before replacing a file. Choosing a file to open still prompts for unsaved edits.
+
+Choose **Samples** and double-click a scene to try it without typing a path. A single click selects a row. Use Up for the parent, Find for filename or title, arrows to move between rows and Enter to activate. Backspace on a row goes up. Use the page buttons or wheel. On narrow layouts the wheel scrolls the panel when needed. **+ Star** saves the current folder under Favorites. Recent lists successful file operations. To save a copy, enter a new filename in the path or system dialog.
+
+The browser keeps the last directory, 16 recent paths and 32 favorite directories beside the workspace preferences in a separate .browser file. These are plain local paths. Clear this file with Studio closed to forget them. No list travels with a scene. A moved item can fail to open. Pick a reachable folder or Samples and retry. Metadata is an advisory header preview. The full validator runs on Open.
+
 ## A first scene
 
 1. In Edit, drag either ramp with Move. Release in the viewport to commit. A dashed outline shows the preview. Select **Scene > Add > Dynamic circle**, then click in clear space above a ramp. Escape cancels placement.
@@ -32,7 +40,7 @@ The first launch is maximized. Use `--windowed` for a restored window and `--ui-
 | Wheel, middle drag, arrows, Home | Zoom around the cursor, pan or restore the camera. Arrows and Home require viewport focus. |
 | F, Shift+F | Frame selection or all visible scene geometry with margin. Empty bounds reset the camera. |
 | I, divider | Toggle the shared inspector, drag the divider or focus it and use Left and Right. The narrow layout opens it as a drawer. |
-| Ctrl+N, Ctrl+O, Ctrl+S, Ctrl+Shift+S | New, Open, Save, Save As. Use the path field and Enter, or Cancel. |
+| Ctrl+N, Ctrl+O, Ctrl+S, Ctrl+Shift+S | New, Open, Save, Save As. Choose a row or use the path field and Enter. Escape cancels. |
 
 A gesture computes world-space changes from the original pose. The gold handle marks the center for translation, the long axis for rotation or a corner for resize. The shape is also draggable. Group movement snaps the primary and preserves offsets. Rotation uses the primary center as pivot. Resize changes local half extents symmetrically, with grid steps on full dimensions. Circle radius follows radial motion. Snapping rounds ties away from zero. The group can move or rotate. Resize one member at a time. Inspector properties affect the primary, except numerical rotation uses the rotation session.
 
@@ -48,7 +56,7 @@ The fixed scheduler defaults to 240 Hz, with at most 12 scheduled ticks in one p
 
 ## Inspector reference
 
-On Object, Enter commits a name or number. Escape or leaving a numeric field reverts unsubmitted text. The angle slider, material preset, sensor, body type and CCD create drafts. Apply commits them, Cancel edit reverts. A property commit includes other pending primary properties. Apply or cancel before Play or changing selection. World changes commit separately. Unsupported controls are disabled. Static and kinematic mass placeholders have no physical effect.
+On Object, Enter commits a name or number. Escape or leaving a numeric field reverts unsubmitted text. The angle slider, material preset, sensor, body type and CCD create drafts. Apply commits them, Cancel edit reverts. When an object draft already exists, Enter stages a numerical edit with it. Use Apply to commit the group. Apply or cancel before Play or changing selection. World changes commit separately. Unsupported controls are disabled. Static and kinematic mass placeholders have no physical effect.
 
 | Property | Limits and meaning |
 | --- | --- |
@@ -125,8 +133,8 @@ Call `route_scaled` once for each ordered event and consume the resulting action
 
 ## Text, input and resource bounds
 
-The approved optional text dependency is `unicode-segmentation = 1.13.3`, MIT OR Apache-2.0, with default features disabled. Cursor movement, replacement and deletion use extended grapheme boundaries. IME preedit stays separate from committed text. Ctrl/Cmd+A selects all. C/X/V use the existing platform clipboard and Z/Y use field history. Ctrl/Cmd+Left or Right moves by Unicode word boundaries, and adding Shift extends selection. Ctrl/Cmd+Backspace or Delete removes to the adjacent boundary. Word boundaries use default Unicode segmentation without language dictionaries or custom identifier conventions. A buffer admits up to 64 KiB and 32 undo states. The painter keeps at most 512 measured layouts and uses the existing engine font catalog and glyph atlas. Unsupported script clusters display a question mark while retaining their original UTF-8 in the buffer. Font shaping follows the engine's Latin left-to-right contract. Bidirectional visual cursor movement, full complex-script shaping, OS accessibility exposure, word navigation and IME candidate-window positioning remain open. [Unicode text segmentation](https://www.unicode.org/reports/tr29/)
+The approved optional text dependency is `unicode-segmentation = 1.13.3`, MIT OR Apache-2.0, with default features disabled. Cursor movement, replacement and deletion use extended grapheme boundaries. IME preedit stays separate from committed text. Ctrl/Cmd+A selects all. C/X/V use the existing platform clipboard and Z/Y use field history. Ctrl/Cmd+Left or Right moves by Unicode word boundaries, and adding Shift extends selection. Ctrl/Cmd+Backspace or Delete removes to the adjacent boundary. Word boundaries use default Unicode segmentation without language dictionaries or custom identifier conventions. A buffer admits up to 64 KiB and 32 undo states. The painter keeps at most 512 measured layouts and uses the existing engine font catalog and glyph atlas. Unsupported script clusters display a question mark while retaining their original UTF-8 in the buffer. Font shaping follows the engine's Latin left-to-right contract. Bidirectional visual cursor movement, full complex-script shaping, OS accessibility exposure and IME candidate-window positioning remain open. [Unicode text segmentation](https://www.unicode.org/reports/tr29/)
 
 ## Verification and boundaries
 
-See [STUDIO-003 verification and smoke test](STUDIO_003_ACCEPTANCE.md) for release measurements, owner checks and limitations. Historical reports cover the [STUDIO-002 baseline](STUDIO_002_ACCEPTANCE.md) and [STUDIO-001 framework](STUDIO_ACCEPTANCE.md). Their old peg-only workflow and live editing semantics have been superseded.
+See [STUDIO-004 verification and smoke test](STUDIO_004_ACCEPTANCE.md) and [interaction and performance notes](STUDIO_004.md). See [STUDIO-003 verification and smoke test](STUDIO_003_ACCEPTANCE.md) for release measurements, owner checks and limitations. Historical reports cover the [STUDIO-002 baseline](STUDIO_002_ACCEPTANCE.md) and [STUDIO-001 framework](STUDIO_ACCEPTANCE.md). Their old peg-only workflow and live editing semantics have been superseded.

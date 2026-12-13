@@ -271,3 +271,9 @@ change the software dependency license policy.
 ### Grapheme segmentation for retained text editing
 
 The owner approved the existing locked unicode-segmentation 1.13.3 as a direct optional engine dependency. The engine's `text` feature enables it with default features disabled. On Windows, Winit may independently select the same package even when engine text is disabled. The STUDIO-002 feature graphs record both paths. The package declares MIT OR Apache-2.0. The inventory selects MIT. Retain the packaged copyright and permission notice with the distribution. Both upstream license alternatives are retained for review. [Packaged notices](licenses/unicode-segmentation-1.13.3/)
+
+### STUDIO-004 Windows dialogs
+
+The owner approved only the Windows dialog use of the existing windows-sys 0.52.0 dependency, enabling Win32_System_Com and Win32_UI_Controls_Dialogs directly. Cargo.lock and the package identity are unchanged. The inventory's permitted option remains MIT. Retain the package copyright and license text for distribution. No Rust dialog wrapper or new binary is bundled. Windows supplies Comdlg32, Shell32 and Ole32. See [safety and ownership](STUDIO_004.md#windows-dialog-safety).
+
+The historical inventory predates some native input features. Use the current evidence/studio-004/windows-default.txt and windows-text.txt for the resolved Windows normal graphs of this review. COM already appears through feature unification in the older graph. The inventory alone is insufficient to enumerate the current feature flags.
