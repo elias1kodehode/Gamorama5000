@@ -39,6 +39,8 @@ mod presentation_lab;
 mod scene_demo;
 mod sprites;
 #[cfg(feature = "text")]
+mod studio;
+#[cfg(feature = "text")]
 mod text_demo;
 #[cfg(feature = "text")]
 mod ui_demo;
@@ -83,6 +85,8 @@ fn main() -> ExitCode {
             | "--physics-parallel"
             | "--physics-parallel-solver"
             | "--native-input"
+            | "--studio"
+            | "--ui-lab"
             | "--assets"
             | "--audio"
             | "--audio-spatial"
@@ -122,6 +126,9 @@ fn main() -> ExitCode {
             );
             println!("--physics-parallel-solver opens the constraint island laboratory.");
             println!("--native-input [--trace] opens the native interaction lab (text feature).");
+            println!(
+                "--studio and --ui-lab open the scene editor and component laboratory. --watch enables GCSS reload."
+            );
             println!(
                 "--presentation-lab [--redraw-hz 30|60|120|240] opens the integrated laboratory (text feature)."
             );
@@ -178,6 +185,15 @@ fn main() -> ExitCode {
         Some("--physics-ccd") => return exit_with(physics_ccd_demo::run(config)),
         #[cfg(feature = "text")]
         Some("--native-input") => return native_input_demo::launch(config, arguments),
+        #[cfg(feature = "text")]
+        Some("--studio" | "--ui-lab") => {
+            return studio::launch(config, arguments, mode == Some("--ui-lab"));
+        }
+        #[cfg(not(feature = "text"))]
+        Some("--studio" | "--ui-lab") => {
+            eprintln!("Studio requires the text feature.");
+            return ExitCode::FAILURE;
+        }
         #[cfg(not(feature = "text"))]
         Some("--native-input") => {
             eprintln!("The native input lab requires the text feature.");

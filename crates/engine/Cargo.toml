@@ -9,7 +9,7 @@ audio-files = ["audio", "dep:symphonia"]
 profiling = []
 asset-png = ["dep:png"]
 scene-json = ["dep:serde", "dep:serde_json"]
-text = ["dep:swash"]
+text = ["dep:swash", "dep:unicode-segmentation"]
 
 [dependencies]
 kira = { version = "=0.12.6", optional = true, default-features = false, features = ["cpal"] }
@@ -19,6 +19,7 @@ pollster = "1.0.3"
 serde = { version = "=1.0.229", optional = true, default-features = false, features = ["std"] }
 serde_json = { version = "=1.0.154", optional = true, default-features = false, features = ["std", "float_roundtrip"] }
 swash = { version = "=0.2.10", default-features = false, features = ["std", "render"], optional = true }
+unicode-segmentation = { version = "=1.13.3", default-features = false, optional = true }
 wgpu = "30.0.2"
 winit = "0.30.13"
 

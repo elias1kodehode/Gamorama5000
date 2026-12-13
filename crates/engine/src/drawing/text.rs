@@ -3,20 +3,30 @@ use super::{BatchKind, Color, Draw2d, SpriteFrame, Vertex, geometry};
 use crate::Transform2d;
 use crate::text::TextLayout;
 
+type Corners = [[f32; 2]; 2];
+
 pub(crate) struct TextCommand {
     pub(super) at: usize,
     pub layout: TextLayout,
     pub anchor: [f32; 2],
     pub tint: Color,
+    clip: Option<crate::ui::UiRect>,
 }
 
 impl Draw2d {
-    pub(crate) fn record_layout(&mut self, layout: &TextLayout, anchor: [f32; 2], tint: Color) {
+    pub(crate) fn record_layout(
+        &mut self,
+        layout: &TextLayout,
+        anchor: [f32; 2],
+        tint: Color,
+        clip: Option<crate::ui::UiRect>,
+    ) {
         self.text.push(TextCommand {
             at: self.command_count(),
             layout: layout.clone(),
             anchor,
             tint,
+            clip,
         });
     }
 
@@ -45,6 +55,9 @@ impl TextDraw<'_> {
     }
 
     pub fn coverage(&mut self, page: u8, corners: [[f32; 2]; 2], uv: [[f32; 2]; 2]) -> usize {
+        let Some((corners, uv)) = self.clip_quad(corners, uv) else {
+            return 0;
+        };
         let Some(positions) = self.positions(corners) else {
             return 0;
         };
@@ -58,13 +71,39 @@ impl TextDraw<'_> {
         6
     }
 
+    fn clip_quad(&self, corners: [[f32; 2]; 2], uv: [[f32; 2]; 2]) -> Option<(Corners, Corners)> {
+        let Some(clip) = self.command.clip else {
+            return Some((corners, uv));
+        };
+        let [x, y, w, h] = clip.bounds();
+        let [ax, ay] = self.command.anchor;
+        let bounds = [[x - ax, y - ay], [x + w - ax, y + h - ay]];
+        let mut clipped = corners;
+        let mut tex = uv;
+        for axis in 0..2 {
+            let low = corners[0][axis];
+            let span = corners[1][axis] - low;
+            clipped[0][axis] = low.max(bounds[0][axis]);
+            clipped[1][axis] = corners[1][axis].min(bounds[1][axis]);
+            if clipped[0][axis] >= clipped[1][axis] {
+                return None;
+            }
+            for edge in 0..2 {
+                tex[edge][axis] =
+                    uv[0][axis] + (uv[1][axis] - uv[0][axis]) * (clipped[edge][axis] - low) / span;
+            }
+        }
+        Some((clipped, tex))
+    }
+
     pub fn fallback(&mut self, edges: [[f32; 4]; 4]) -> usize {
         let start = self.primitives.len();
         let color = self.command.tint.components();
         for [l, t, r, b] in edges {
             if l < r
                 && t < b
-                && let Some(positions) = self.positions([[l, t], [r, b]])
+                && let Some((corners, _)) = self.clip_quad([[l, t], [r, b]], [[0.; 2]; 2])
+                && let Some(positions) = self.positions(corners)
             {
                 self.primitives.extend([0, 1, 2, 2, 1, 3].map(|i| Vertex {
                     position: positions[i],

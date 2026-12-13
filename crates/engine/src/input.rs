@@ -60,6 +60,8 @@ pub enum Key {
     Tab,
     Backspace,
     Delete,
+    Home,
+    End,
     ShiftLeft,
     ShiftRight,
     ControlLeft,

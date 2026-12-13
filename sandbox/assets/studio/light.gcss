@@ -1,0 +1,5 @@
+:root {
+    --canvas: #ebeee6; --panel: #d9e0d8; --control: #c7d4cd; --ink: #172e34;
+    --quiet: #344c52; --edge: #657c78; --accent: #81400e; --button: #b3d3c8;
+    --hover: #b6c9bc; --active: #e7bb81;
+}

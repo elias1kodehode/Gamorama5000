@@ -614,6 +614,7 @@ dependencies = [
  "serde_json",
  "swash",
  "symphonia",
+ "unicode-segmentation",
  "wgpu",
  "windows-sys 0.52.0",
  "winit",

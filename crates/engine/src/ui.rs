@@ -1,10 +1,20 @@
 //! Application-owned controls and drawing for native configured presentation.
 
+pub mod components;
+pub mod controls;
+pub mod edit;
+pub mod gcss;
 mod geometry;
 mod paint;
+mod rounded;
+#[cfg(test)]
+mod studio_tests;
+pub mod tree;
+pub mod view;
 
 pub use geometry::{UiRect, UiScale};
 pub use paint::{ButtonAppearance, ButtonStyle, PanelStyle, UiDrawError, UiPainter};
+pub use rounded::clipped_triangle;
 
 use crate::presentation::{PointerButtonEvent, PresentationFrame};
 use crate::viewport::{LogicalPoint, PresentationIdentity};

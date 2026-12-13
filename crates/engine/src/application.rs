@@ -126,6 +126,20 @@ impl WindowConfig {
     }
 }
 
+/// Initial presentation of an otherwise resizable native window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WindowStart {
+    #[default]
+    Windowed,
+    Maximized,
+}
+
+impl WindowStart {
+    fn attributes(self, config: &WindowConfig) -> WindowAttributes {
+        config.attributes().with_maximized(self == Self::Maximized)
+    }
+}
+
 /// A failure while starting or running the application.
 #[derive(Debug)]
 pub enum ApplicationError {
@@ -236,10 +250,20 @@ pub fn run_presented(
 pub fn run_presented_interactive(
     config: WindowConfig,
     presentation: PresentationConfig,
+    update: impl FnMut(Duration, &InputState, &mut PresentationFrame, &mut WindowControl<'_>),
+) -> Result<(), ApplicationError> {
+    run_presented_interactive_with_start(config, presentation, WindowStart::Windowed, update)
+}
+
+/// Run configured interactive presentation with an explicit native startup state.
+pub fn run_presented_interactive_with_start(
+    config: WindowConfig,
+    presentation: PresentationConfig,
+    start: WindowStart,
     mut update: impl FnMut(Duration, &InputState, &mut PresentationFrame, &mut WindowControl<'_>),
 ) -> Result<(), ApplicationError> {
     run_with_control(
-        config,
+        start.attributes(&config),
         Some(presentation),
         None,
         true,
@@ -262,7 +286,7 @@ pub fn run_presented_interactive_with_textures<T>(
     ),
 ) -> Result<(), ApplicationError> {
     run_with_control(
-        config,
+        config.attributes(),
         Some(presentation),
         None,
         true,
@@ -345,7 +369,7 @@ fn run_with_state<T>(
     mut update: impl FnMut(&mut T, Duration, &InputState, RenderFrame<'_>),
 ) -> Result<(), ApplicationError> {
     run_with_control(
-        config,
+        config.attributes(),
         presentation,
         redraw,
         false,
@@ -357,7 +381,7 @@ fn run_with_state<T>(
 }
 
 fn run_with_control<T>(
-    config: WindowConfig,
+    attributes: WindowAttributes,
     presentation: Option<PresentationConfig>,
     redraw: Option<Redraw<T>>,
     managed_close: bool,
@@ -367,7 +391,7 @@ fn run_with_control<T>(
     #[cfg(not(feature = "profiling"))]
     {
         run_application(
-            config,
+            attributes,
             presentation,
             redraw,
             managed_close,
@@ -380,7 +404,7 @@ fn run_with_control<T>(
     {
         let mut update = update;
         run_application(
-            config,
+            attributes,
             presentation,
             redraw,
             managed_close,
@@ -403,7 +427,7 @@ pub fn run_profiled(
     observe: impl FnMut(ProfileEvent) + 'static,
 ) -> Result<(), ApplicationError> {
     run_application(
-        config,
+        config.attributes(),
         None,
         None,
         false,
@@ -422,7 +446,7 @@ pub fn run_profiled_with_textures<T>(
     observe: impl FnMut(ProfileEvent) + 'static,
 ) -> Result<(), ApplicationError> {
     run_application(
-        config,
+        config.attributes(),
         None,
         None,
         false,
@@ -442,7 +466,7 @@ pub fn run_profiled_presented_with_textures<T>(
     observe: impl FnMut(ProfileEvent) + 'static,
 ) -> Result<(), ApplicationError> {
     run_application(
-        config,
+        config.attributes(),
         Some(presentation),
         None,
         false,
@@ -465,7 +489,7 @@ pub fn run_profiled_presented_with_redraw<T>(
     observe: impl FnMut(ProfileEvent) + 'static,
 ) -> Result<(), ApplicationError> {
     run_application(
-        config,
+        config.attributes(),
         Some(presentation),
         Some(Redraw::new(redraw_rate, draw)),
         false,
@@ -502,7 +526,7 @@ type UpdateControl = ();
 type UpdateControl = ProfileControl;
 
 fn run_application<T>(
-    config: WindowConfig,
+    attributes: WindowAttributes,
     presentation: Option<PresentationConfig>,
     redraw: Option<Redraw<T>>,
     managed_close: bool,
@@ -521,7 +545,7 @@ fn run_application<T>(
     event_loop.set_control_flow(ControlFlow::Wait);
 
     let mut application = Application {
-        config,
+        attributes,
         initialize: Some(initialize),
         state: None,
         update,
@@ -553,7 +577,7 @@ fn run_application<T>(
 }
 
 struct Application<I, F, T> {
-    config: WindowConfig,
+    attributes: WindowAttributes,
     initialize: Option<I>,
     state: Option<T>,
     update: F,
@@ -623,7 +647,7 @@ where
             return;
         }
 
-        let window = match event_loop.create_window(self.config.attributes()) {
+        let window = match event_loop.create_window(self.attributes.clone()) {
             Ok(window) => Arc::new(window),
             Err(error) => {
                 self.error = Some(ApplicationError::WindowCreation(error.to_string()));
@@ -1300,6 +1324,8 @@ fn translate_key(physical_key: PhysicalKey) -> Option<Key> {
         KeyCode::Tab => Key::Tab,
         KeyCode::Backspace => Key::Backspace,
         KeyCode::Delete => Key::Delete,
+        KeyCode::Home => Key::Home,
+        KeyCode::End => Key::End,
         KeyCode::ShiftLeft => Key::ShiftLeft,
         KeyCode::ShiftRight => Key::ShiftRight,
         KeyCode::ControlLeft => Key::ControlLeft,
@@ -1366,6 +1392,21 @@ mod tests {
         profile.check_window(resized, 1.25, false);
         profile.check_window(resized, 1.25, false);
         assert_eq!(interruptions.get(), 3);
+    }
+
+    #[test]
+    fn initial_maximization_preserves_the_resizable_restore_size() {
+        let config = WindowConfig {
+            title: "Studio".into(),
+            width: 1280,
+            height: 720,
+        };
+        let normal = WindowStart::Windowed.attributes(&config);
+        let maximized = WindowStart::Maximized.attributes(&config);
+        assert!(maximized.maximized && !normal.maximized);
+        assert!(maximized.resizable && normal.resizable);
+        assert_eq!(maximized.inner_size, normal.inner_size);
+        assert!(maximized.position.is_none());
     }
 
     #[test]

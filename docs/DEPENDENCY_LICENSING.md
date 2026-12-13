@@ -267,3 +267,7 @@ The exact Noto Sans Regular asset uses its original SIL OFL-1.1 terms
 and paired copyright notice. It is separately approved and does not
 change the software dependency license policy.
 [Font fixture and notice](TEXT_CORE.md#font-admission)
+
+### Grapheme segmentation for retained text editing
+
+The owner approved the existing locked unicode-segmentation 1.13.3 as a direct optional engine dependency. The engine's `text` feature enables it with default features disabled. On Windows, Winit may independently select the same package even when engine text is disabled. The STUDIO-002 feature graphs record both paths. The package declares MIT OR Apache-2.0. The inventory selects MIT. Retain the packaged copyright and permission notice with the distribution. Both upstream license alternatives are retained for review. [Packaged notices](licenses/unicode-segmentation-1.13.3/)

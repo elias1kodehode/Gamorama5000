@@ -1,0 +1,36 @@
+:root { background: var(--canvas); color: var(--ink); font-size: 16px; }
+button, field, slider, checkbox, radio, tab, list { background: var(--control); padding: 5px 10px; }
+button:hover, tab:hover, slider:hover, list:hover { background: var(--hover); }
+button:active, slider:active { background: var(--active); }
+button:focus, field:focus, slider:focus, list:focus, tab:focus { outline: 2px solid #daa65c; }
+button.primary, tab:selected { background: var(--button); }
+button:disabled { opacity: 0.45; }
+button:selected, checkbox:checked, radio:checked { border-color: var(--accent); border-width: 2px; }
+.heading { font-size: 30px; color: var(--ink); }
+.caption, #status { font-size: 14px; color: var(--quiet); }
+dialog { background: var(--panel); border-color: var(--edge); border-width: 1px; }
+.scrim { background: #102027b8; }
+.panel { background: var(--panel); padding: 14px; gap: 8px; }
+.toolbar { flex-direction: row; gap: 8px; }
+.toolbar > button { width: 100px; }
+.inspector { background: var(--panel); padding: 10px; font-size: 14px; }
+
+button, tab, checkbox, radio { vertical-align: center; }
+.object-actions { flex-direction: row; gap: 6px; align-items: start; }
+.object-action { min-height: 30px; min-width: 54px; flex-grow: 1; }
+
+.scrollbar { background: var(--control); }
+.scroll-thumb { background: var(--accent); border-radius: 5px; pointer-events: none; }
+.slider-popup { background: var(--panel); border-width: 1px; border-color: var(--edge); padding: 4px; gap: 3px; }
+.slider-popup > button { height: 31px; flex-shrink: 0; }
+
+.tooltip { background: var(--panel); border-color: var(--edge); border-width:1px; padding: 5px 8px; white-space: normal; font-size:14px; }
+
+
+.studio-row { flex-direction: row; gap: 6px; }
+.inspector-frame { background: var(--panel); }
+.studio-inspector { background: var(--panel); padding: 10px; gap: 5px; }
+.studio-divider { background: var(--hover); padding: 0; text-align: center; vertical-align: center; }
+.studio-divider:hover { background: var(--edge); }
+.studio-confirmation { padding: 18px; gap: 8px; }
+#detail { white-space: normal; line-height: 18px; }

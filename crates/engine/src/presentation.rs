@@ -386,13 +386,26 @@ impl DrawLayer2d<'_> {
         anchor: [f32; 2],
         tint: Color,
     ) -> Result<(), TextDrawError> {
+        self.draw_layout_region(layout, anchor, tint, None)
+    }
+
+    /// Draw a layout within a rectangle expressed in the layer's local
+    /// coordinates before transformation. Glyph quads and atlas UVs are clipped together.
+    #[cfg(feature = "text")]
+    pub fn draw_layout_region(
+        &mut self,
+        layout: &crate::text::TextLayout,
+        anchor: [f32; 2],
+        tint: Color,
+        clip: Option<crate::ui::UiRect>,
+    ) -> Result<(), TextDrawError> {
         if !anchor.into_iter().all(f32::is_finite) {
             return Err(TextDrawError::InvalidAnchor);
         }
         match self.1.admit(layout) {
             text_budget::Admission::Empty => Ok(()),
             text_budget::Admission::Retain => {
-                self.0.record_layout(layout, anchor, tint);
+                self.0.record_layout(layout, anchor, tint, clip);
                 Ok(())
             }
             text_budget::Admission::GlyphLimit => Err(TextDrawError::GlyphLimit),

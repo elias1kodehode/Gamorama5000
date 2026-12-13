@@ -304,3 +304,8 @@ impl Fonts {
         }
     }
 }
+
+/// Whether the current shaper accepts this left-to-right text fragment.
+pub(crate) fn supported_fragment(text: &str) -> bool {
+    backend::check_text(text, 0).is_ok()
+}
