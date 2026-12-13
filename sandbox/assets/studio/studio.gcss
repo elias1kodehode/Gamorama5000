@@ -34,3 +34,6 @@ button, tab, checkbox, radio { vertical-align: center; }
 .studio-divider:hover { background: var(--edge); }
 .studio-confirmation { padding: 18px; gap: 8px; }
 #detail { white-space: normal; line-height: 18px; }
+
+field:disabled, slider:disabled { opacity: 0.48; }
+#sections > tab:selected { border-color: var(--accent); border-width: 1px; }

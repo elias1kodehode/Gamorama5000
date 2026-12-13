@@ -2,14 +2,19 @@
 use super::Control::{self, *};
 use gamorama5000_engine::ui::UiRect;
 
-pub(super) const TOOLBAR: [(Control, f32); 7] = [
+pub(super) const TOOLBAR: [(Control, f32); 12] = [
     (Play, 90.),
     (Step, 70.),
-    (Launch, 108.),
-    (Tool, 164.),
+    (Launch, 92.),
+    (Stop, 68.),
+    (Tool, 142.),
     (Undo, 74.),
     (Redo, 74.),
-    (Panel, 144.),
+    (Panel, 148.),
+    (New, 62.),
+    (Open, 70.),
+    (Save, 68.),
+    (SaveAs, 90.),
 ];
 
 const MARGIN: f32 = 20.;
@@ -84,7 +89,7 @@ impl Workspace {
             )
         });
         let dialog_width = available.min(470.);
-        let dialog_height = (height - 24.).clamp(0., 168.);
+        let dialog_height = (height - 24.).clamp(0., 208.);
         Self {
             viewport: rect(margin, body_y, viewport_width, body_height),
             splitter,

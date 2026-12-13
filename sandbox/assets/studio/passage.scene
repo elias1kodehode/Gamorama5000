@@ -1,0 +1,7 @@
+GamoramaStudio 1
+Continuous sensor passage
+world 240 0 0 8 3 true Maximum Global 16 0 true false false 1 3
+object 0 Static box 0 0 0 0.025 0.95 1 0 0 0 0.6 0 true false	Reader
+object 1 Dynamic circle -4 0 0 0.04 0.04 1 80 0 0 0.6 0 false false	Express
+object 2 Static box 4 0 0 0.1 1 1 0 0 0 0.6 0 false false	Receiver
+end

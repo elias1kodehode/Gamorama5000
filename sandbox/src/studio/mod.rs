@@ -1,10 +1,17 @@
+mod authoring;
 mod camera;
+mod files;
+mod inspector;
 mod lab;
+#[cfg(test)]
+mod measure;
+mod preferences;
 mod scene;
+mod storage;
 mod workspace;
 use camera::{Camera, Projection, disc, geom, line};
 use gamorama5000_engine::{
-    physics::{Pose2d, runtime::FixedStepScheduler},
+    physics::runtime::FixedStepScheduler,
     presentation::DrawLayer2d,
     text::Fonts,
     ui::{
@@ -17,7 +24,7 @@ use gamorama5000_engine::{
     },
     *,
 };
-use scene::{Scene, WALLS};
+use scene::{Mode, Scene};
 use std::{collections::BTreeMap, path::PathBuf, process::ExitCode, sync::Arc};
 use workspace::{Workspace, rect};
 fn rgb(r: f32, g: f32, b: f32) -> Color {
@@ -34,27 +41,55 @@ fn slate() -> Color {
 }
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Control {
+    Tab(usize),
+    Number(inspector::Property),
+    Kind,
+    Ccd,
+    Combine,
+    Budget,
+    Detailed,
+    Parallel,
+    Islands,
+    Warm,
+    Overlay(usize),
+    Impulse,
+    Horizon,
     Surface,
     Sensor,
     Add,
     Delete,
     Page,
+    Previous,
+    Filter,
+    Hierarchy,
+    Duplicate,
+    Snap,
+    Grid,
+    Degrees,
+    Frame,
+    Fit,
     Tool,
     Theme,
     Inspect,
     Play,
     Step,
     Launch,
+    Stop,
     Undo,
     Redo,
-    Upper,
-    Lower,
+    Row(usize),
     Name,
     Angle,
     NumericAngle,
     Apply,
     Revert,
     Keep,
+    New,
+    Open,
+    Save,
+    SaveAs,
+    FilePath,
+    Confirm,
     Leave,
     Viewport,
     Panel,
@@ -117,13 +152,16 @@ fn painter() -> WidgetPainter {
 }
 #[derive(Clone, Copy, Debug)]
 enum ToolMode {
-    Rotate,
     Translate,
+    Rotate,
     Resize,
+    Select,
 }
 enum Gesture {
     Viewport([f32; 2]),
     Angle(f64),
+    Marquee([f32; 2], [f32; 2], bool),
+    Place,
     Splitter { start: f32, width: f32 },
 }
 
@@ -135,7 +173,17 @@ struct Studio {
     ids: BTreeMap<Control, WidgetId>,
     group: WidgetId,
     dialog: WidgetId,
+    question: WidgetId,
+    files: files::Files,
+    path_field: TextBuffer,
     title: WidgetId,
+    legend: WidgetId,
+    tabs: ui::components::Tabs,
+    tab_strip: WidgetId,
+    numbers: BTreeMap<inspector::Property, TextBuffer>,
+    overlays: [bool; 7],
+    callback_ms: f64,
+    stats: WidgetId,
     inspector_frame: WidgetId,
     inspector: WidgetId,
     scrollbar: Scrollbar,
@@ -153,12 +201,26 @@ struct Studio {
     mode: ToolMode,
     tools: Popup,
     tooltip: Tooltip,
-    tool_items: [WidgetId; 3],
+    tool_items: [WidgetId; 7],
+    adding: bool,
+    placement: Option<usize>,
+    cursor: [f64; 2],
+    pan: Option<[f64; 2]>,
+    axis: Option<usize>,
+    snapping: bool,
+    grid: f64,
+    degrees: f64,
+    alt: bool,
+    page: usize,
+    filter: TextBuffer,
+    hierarchy: WidgetId,
+    expanded: bool,
     field: TextBuffer,
     numeric_angle: TextBuffer,
     inspected: Option<WidgetId>,
     gesture: Option<Gesture>,
-    manual: bool,
+    stepped: usize,
+    row_selection: ui::components::RowSelection<usize>,
     trace: bool,
     watch: bool,
     error: String,
@@ -174,6 +236,16 @@ impl Studio {
                 Widget::new("label", "title")
                     .label("Gamorama Studio")
                     .class("heading")
+                    .at(empty),
+            )
+            .unwrap();
+        let legend = ui
+            .add(
+                root,
+                Widget::new("label", "legend")
+                    .class("caption")
+                    .style("text-align", "end")
+                    .style("text-overflow", "ellipsis")
                     .at(empty),
             )
             .unwrap();
@@ -242,7 +314,44 @@ impl Studio {
                 .at(empty),
         )
         .unwrap();
-        let tools_row = flow_row(&mut ui, inspector, "inspector-actions", 39.);
+        let tab_strip = ui
+            .add(
+                inspector_frame,
+                Widget::new("panel", "sections")
+                    .class("studio-row")
+                    .at(empty),
+            )
+            .unwrap();
+        let mut pairs = vec![];
+        for (i, height) in [650, 775, 590, 735].into_iter().enumerate() {
+            let id = ui
+                .add(
+                    tab_strip,
+                    Widget::new("tab", &format!("tab-{i}"))
+                        .style("flex-grow", "1")
+                        .style("width", "0px")
+                        .style("height", "34px")
+                        .style("font-size", "14px")
+                        .style("padding", "3px")
+                        .style("text-align", "center"),
+                )
+                .unwrap();
+            ids.insert(Tab(i), id);
+            let page = ui
+                .add(
+                    inspector,
+                    Widget::new("panel", &format!("page-{i}"))
+                        .style("gap", "5px")
+                        .style("height", &format!("{height}px"))
+                        .style("flex-shrink", "0"),
+                )
+                .unwrap();
+            pairs.push((id, page));
+        }
+        let [scene_tab, object_tab, world_tab, debug_tab] = std::array::from_fn(|i| pairs[i].1);
+        let mut tabs = ui::components::Tabs::new(pairs);
+        tabs.select(&mut ui, ids[&Tab(0)]);
+        let tools_row = flow_row(&mut ui, scene_tab, "inspector-actions", 36.);
         let button = |ui: &mut WidgetTree, parent, control: Control, height: f32| {
             ui.add(
                 parent,
@@ -257,19 +366,11 @@ impl Studio {
         for control in [Theme, Inspect] {
             ids.insert(control, button(&mut ui, tools_row, control, 38.));
         }
-        caption(&mut ui, inspector, "scene-objects", "Scene objects", 22.);
-        for control in [Upper, Lower] {
-            let item = button(&mut ui, inspector, control, 36.);
-            ui.edit(item, |w| {
-                w.overrides.insert("flex-grow".into(), "0".into());
-            });
-            ids.insert(control, item);
-        }
-        let action_row = flow_row(&mut ui, inspector, "object-actions", 44.);
+        let action_row = flow_row(&mut ui, scene_tab, "object-actions", 44.);
         ui.edit(action_row, |w| {
             w.classes.insert("object-actions".into());
         });
-        for (control, text) in [(Add, "Add"), (Delete, "Remove"), (Page, "Next pair")] {
+        for (control, text) in [(Add, "Add"), (Delete, "Remove"), (Duplicate, "Copy")] {
             ids.insert(
                 control,
                 ui.add(
@@ -282,19 +383,66 @@ impl Studio {
                 .unwrap(),
             );
         }
-        caption(&mut ui, inspector, "peg-name", "Peg name", 22.);
+        for controls in [&[Frame, Fit][..], &[Snap, Grid, Degrees]] {
+            let row = flow_row(&mut ui, scene_tab, "camera-row", 34.);
+            for &control in controls {
+                ids.insert(control, button(&mut ui, row, control, 34.));
+            }
+        }
+        let toggle = button(&mut ui, scene_tab, Hierarchy, 34.);
+        ui.edit(toggle, |w| {
+            w.overrides.insert("flex-grow".into(), "0".into());
+        });
+        ids.insert(Hierarchy, toggle);
+        let hierarchy = ui
+            .add(
+                scene_tab,
+                Widget::new("panel", "scene-list")
+                    .style("height", "339px")
+                    .style("gap", "3px")
+                    .style("flex-shrink", "0"),
+            )
+            .unwrap();
+        let search = flow_row(&mut ui, hierarchy, "search", 32.);
+        caption(&mut ui, search, "search-label", "Find", 32.);
+        ids.insert(
+            Filter,
+            ui.add(
+                search,
+                Widget::new("field", "Filter").style("flex-grow", "1"),
+            )
+            .unwrap(),
+        );
+        for i in 0..8 {
+            let id = button(&mut ui, hierarchy, Row(i), 30.);
+            ui.edit(id, |w| {
+                w.overrides.insert("font-size".into(), "13px".into());
+            });
+            ids.insert(Row(i), id);
+        }
+        let pages = flow_row(&mut ui, hierarchy, "pages", 34.);
+        for control in [Previous, Page] {
+            ids.insert(control, button(&mut ui, pages, control, 34.));
+        }
+        caption(
+            &mut ui,
+            object_tab,
+            "object-name",
+            "Initial values - Enter commits",
+            22.,
+        );
         ids.insert(
             Name,
             ui.add(
-                inspector,
+                object_tab,
                 Widget::new("field", "Name")
                     .style("height", "36px")
                     .style("flex-shrink", "0"),
             )
             .unwrap(),
         );
-        caption(&mut ui, inspector, "rotation", "Rotation", 22.);
-        let rotation = flow_row(&mut ui, inspector, "rotation-values", 36.);
+        caption(&mut ui, object_tab, "rotation", "Rotation", 22.);
+        let rotation = flow_row(&mut ui, object_tab, "rotation-values", 36.);
         ids.insert(
             Angle,
             ui.add(
@@ -311,18 +459,79 @@ impl Studio {
             )
             .unwrap(),
         );
-        let angle_label = caption(&mut ui, inspector, "angle-readout", "", 22.);
-        let edits = flow_row(&mut ui, inspector, "edit-actions", 38.);
+        let angle_label = caption(&mut ui, object_tab, "angle-readout", "", 22.);
+        let edits = flow_row(&mut ui, object_tab, "edit-actions", 38.);
         ids.insert(Apply, button(&mut ui, edits, Apply, 38.));
         ids.insert(Revert, button(&mut ui, edits, Revert, 38.));
         ui.edit(ids[&Apply], |w| {
             w.classes.insert("primary".into());
         });
-        let detail = caption(&mut ui, inspector, "detail", "", 50.);
-        let material = flow_row(&mut ui, inspector, "material-actions", 38.);
+        let horizon = button(&mut ui, scene_tab, Horizon, 32.);
+        ui.edit(horizon, |w| {
+            w.overrides.insert("flex-grow".into(), "0".into());
+        });
+        ids.insert(Horizon, horizon);
+        let detail = caption(&mut ui, scene_tab, "detail", "", 65.);
+        let material = flow_row(&mut ui, object_tab, "material-actions", 38.);
         for control in [Surface, Sensor] {
             ids.insert(control, button(&mut ui, material, control, 38.));
         }
+        let motion = flow_row(&mut ui, object_tab, "motion", 34.);
+        for id in [Kind, Ccd] {
+            ids.insert(id, button(&mut ui, motion, id, 34.));
+        }
+        caption(
+            &mut ui,
+            world_tab,
+            "world-heading",
+            "World - Enter commits",
+            24.,
+        );
+        let mut numbers = BTreeMap::new();
+        for (tab, fields) in [
+            (object_tab, &inspector::OBJECT[..]),
+            (world_tab, &inspector::WORLD[..]),
+        ] {
+            for &(prop, label) in fields {
+                let row = flow_row(&mut ui, tab, "numeric-property", 31.);
+                let id = caption(&mut ui, row, "property-label", label, 31.);
+                ui.edit(id, |w| {
+                    w.overrides.insert("width".into(), "131px".into());
+                });
+                let field = ui
+                    .add(
+                        row,
+                        Widget::new("field", &format!("{prop:?}"))
+                            .style("width", "108px")
+                            .style("flex-grow", "1"),
+                    )
+                    .unwrap();
+                ids.insert(Number(prop), field);
+                numbers.insert(prop, TextBuffer::new(false, 40));
+            }
+        }
+        for id in [Combine, Budget, Warm, Detailed, Parallel, Islands] {
+            ids.insert(id, button(&mut ui, world_tab, id, 33.));
+        }
+        caption(
+            &mut ui,
+            world_tab,
+            "warning",
+            "Detail and workers add cost.",
+            24.,
+        );
+        let stats = caption(&mut ui, debug_tab, "stats", "", 336.);
+        ids.insert(Impulse, button(&mut ui, debug_tab, Impulse, 34.));
+        for i in 0..7 {
+            ids.insert(Overlay(i), button(&mut ui, debug_tab, Overlay(i), 35.));
+        }
+        caption(
+            &mut ui,
+            debug_tab,
+            "legend",
+            "Contacts and islands need Detail",
+            28.,
+        );
         let tooltip_label = ui
             .add(
                 root,
@@ -344,7 +553,7 @@ impl Studio {
                     .at(UiRect::new([0.; 4]).unwrap()),
             )
             .unwrap();
-        let tool_items = ["Move (1)", "Rotate (2)", "Resize (3)"].map(|label| {
+        let tool_items = authoring::TOOLS.map(|label| {
             ui.add(tools_panel, Widget::new("button", label).label(label))
                 .unwrap()
         });
@@ -366,18 +575,29 @@ impl Studio {
                     .at(empty),
             )
             .unwrap();
-        ui.add(
-            dialog,
-            Widget::new("label", "question")
-                .label("Discard unsaved changes?")
-                .style("font-size", "22px")
-                .style("white-space", "normal")
-                .style("height", "56px")
-                .style("flex-shrink", "0"),
-        )
-        .unwrap();
+        let question = ui
+            .add(
+                dialog,
+                Widget::new("label", "question")
+                    .label("Discard unsaved changes?")
+                    .style("font-size", "22px")
+                    .style("white-space", "normal")
+                    .style("height", "56px")
+                    .style("flex-shrink", "0"),
+            )
+            .unwrap();
+        ids.insert(
+            FilePath,
+            ui.add(
+                dialog,
+                Widget::new("field", "FilePath")
+                    .style("height", "36px")
+                    .style("flex-shrink", "0"),
+            )
+            .unwrap(),
+        );
         let actions = flow_row(&mut ui, dialog, "close-actions", 40.);
-        for control in [Keep, Leave] {
+        for control in [Keep, Leave, Confirm] {
             ids.insert(control, button(&mut ui, actions, control, 40.));
         }
         let mut theme = themes(false);
@@ -393,7 +613,17 @@ impl Studio {
             ids,
             group,
             dialog,
+            question,
+            files: Default::default(),
+            path_field: TextBuffer::new(false, 2048),
             title,
+            legend,
+            tabs,
+            tab_strip,
+            numbers,
+            stats,
+            overlays: [false; 7],
+            callback_ms: 0.,
             inspector_frame,
             inspector,
             scrollbar,
@@ -408,15 +638,29 @@ impl Studio {
             theme,
             light: false,
             inspect: false,
-            mode: ToolMode::Rotate,
+            mode: ToolMode::Translate,
             tools,
             tooltip,
             tool_items,
+            adding: false,
+            placement: None,
+            cursor: [0.; 2],
+            pan: None,
+            axis: None,
+            snapping: false,
+            grid: 0.25,
+            degrees: 15.,
+            alt: false,
+            page: 0,
+            filter: TextBuffer::new(false, 128),
+            hierarchy,
+            expanded: true,
             field,
             numeric_angle: TextBuffer::new(false, 16),
             inspected: None,
             gesture: None,
-            manual: false,
+            stepped: 0,
+            row_selection: Default::default(),
             trace,
             watch,
             error,
@@ -433,7 +677,18 @@ impl Studio {
 
     fn arrange(&mut self) {
         let w = self.workspace();
-        place(&mut self.ui, self.title, w.title);
+        let [x, y, width, height] = w.title.bounds();
+        let info = if width >= 780. {
+            width.min(1000.) * 0.48
+        } else {
+            0.
+        };
+        place(&mut self.ui, self.title, rect(x, y, width - info, height));
+        place(
+            &mut self.ui,
+            self.legend,
+            rect(x + width - info, y, info, height),
+        );
         place(&mut self.ui, self.status, w.status);
         place(&mut self.ui, self.ids[&Viewport], w.viewport);
         for (control, bounds) in w.toolbar {
@@ -467,16 +722,17 @@ impl Studio {
         if let Some(bounds) = w.inspector {
             let [_, _, width, height] = bounds.bounds();
             place(&mut self.ui, self.inspector_frame, bounds);
+            place(&mut self.ui, self.tab_strip, rect(6., 4., width - 12., 34.));
             let track = workspace::SCROLLBAR.min(width);
             place(
                 &mut self.ui,
                 self.inspector,
-                rect(0., 0., width - track, height),
+                rect(0., 42., width - track, height - 42.),
             );
             place(
                 &mut self.ui,
                 self.scrollbar.track(),
-                rect(width - track, 0., track, height),
+                rect(width - track, 42., track, height - 42.),
             );
         }
         place(
@@ -535,14 +791,9 @@ impl Studio {
                 self.ui.bounds(self.ids[&Viewport]).unwrap().bounds(),
                 self.camera.center,
                 self.camera.zoom,
-                self.scene.world.completed_ticks(),
+                self.scene.active().world.completed_ticks(),
                 self.scene.history(),
-                self.scene
-                    .world
-                    .body(self.scene.marble)
-                    .unwrap()
-                    .pose
-                    .position,
+                self.scene.actual().position,
             );
             for (&id, &widget) in &self.ids {
                 println!(
@@ -563,6 +814,12 @@ impl Studio {
         if self.trace {
             let s = &self.scene;
             println!(
+                "state,{action},mode={:?},digest={:016x},tracked={:?}",
+                s.mode,
+                s.doc.digest(),
+                s.target().map(|id| s.state(id))
+            );
+            println!(
                 "studio,{action},selected={},actual={:.5},draft={:.5},applies={},undos={},history={},name={:?},modal={},tick={},trajectory={},rev={},draft_rev={},status={:?},zoom={:.2},camera={:?},committed_at={:?},draft_at={:?}",
                 s.selected,
                 s.actual().angle,
@@ -572,7 +829,7 @@ impl Studio {
                 s.history(),
                 s.draft.name,
                 self.modal(),
-                s.world.completed_ticks(),
+                s.active().world.completed_ticks(),
                 s.path.len(),
                 s.revision,
                 s.draft_revision(),
@@ -600,8 +857,95 @@ impl Studio {
             self.ui.set_focus(Some(self.ids[&Keep]), true);
         }
     }
-    fn activate(&mut self, id: Control, window: &mut WindowControl<'_>) {
+    // Commands run once in event order. Even two Steps in the same
+    // callback must advance twice before the next scheduled batch.
+    fn transport(&mut self, id: Control) {
+        let starting = self.scene.editing() || id == Launch;
         match id {
+            Stop => self.scene.stop(),
+            Launch => self.scene.play(),
+            Step => {
+                if self.scene.editing() {
+                    self.scene.play();
+                }
+                if !self.scene.editing() {
+                    self.scene.mode = Mode::Paused;
+                    match self.scene.tick() {
+                        Ok(_) => {
+                            self.stepped += 1;
+                            self.scene.status = "Single step".into();
+                        }
+                        Err(e) => self.scene.status = format!("Tick rejected: {e}"),
+                    }
+                }
+            }
+            _ => match self.scene.mode {
+                Mode::Edit => self.scene.play(),
+                Mode::Playing => {
+                    self.scene.mode = Mode::Paused;
+                    self.scene.status = "Simulation paused".into();
+                }
+                Mode::Paused => {
+                    self.scene.mode = Mode::Playing;
+                    self.scene.status = "Simulation resumed".into();
+                }
+            },
+        }
+        if !self.scene.editing() && starting {
+            self.tab(3);
+        }
+        if id == Stop {
+            self.tab(0);
+        }
+        if starting {
+            self.clock = FixedStepScheduler::new(self.scene.doc.step.frequency_hz, 12).unwrap();
+        }
+    }
+    fn activate(&mut self, id: Control, window: &mut WindowControl<'_>) {
+        if !self.scene.editing()
+            && matches!(
+                id,
+                Duplicate
+                    | Add
+                    | Delete
+                    | Apply
+                    | Undo
+                    | Redo
+                    | Revert
+                    | Surface
+                    | Sensor
+                    | New
+                    | Open
+                    | Save
+                    | SaveAs
+            )
+        {
+            self.scene.status = "Stop simulation to edit".into();
+            return;
+        }
+        if self.scene.has_draft() && matches!(id, Delete | Duplicate | Add | Undo | Redo) {
+            self.scene.status = "Apply or cancel the object draft first".into();
+            return;
+        }
+        self.placement = None;
+        match id {
+            Tab(i) => self.tab(i),
+            Overlay(i) => {
+                self.overlays[i] = !self.overlays[i];
+                self.scene.status = "Overlay changed".into();
+            }
+            Ccd | Kind | Combine | Budget | Warm | Detailed | Parallel | Islands => {
+                self.configure(id)
+            }
+            Impulse => self.scene.impulse(),
+            Horizon => {
+                self.scene.horizon = match self.scene.horizon {
+                    120 => 600,
+                    600 => 1200,
+                    _ => 120,
+                };
+                self.scene.invalidate();
+            }
             Surface => {
                 self.scene.draft.material.restitution =
                     if self.scene.draft.material.restitution == 0. {
@@ -609,43 +953,55 @@ impl Studio {
                     } else {
                         0.
                     };
+                self.scene.status = "Material draft - Apply to commit".into();
                 self.scene.invalidate();
             }
             Sensor => {
                 self.scene.draft.sensor = !self.scene.draft.sensor;
+                self.scene.status = "Sensor draft - Apply to commit".into();
                 self.scene.invalidate();
             }
-            Play => {
-                self.manual = false;
-                self.clock.set_paused(!self.clock.is_paused())
-            }
-            Step => {
-                self.clock.set_paused(true);
-                self.manual = true;
-            }
-            Launch => self.scene.reset_ball(),
+            Play | Step | Stop | Launch => self.transport(id),
             Undo => self.scene.undo(),
             Redo => self.scene.redo(),
             Apply => self.scene.apply(),
-            Revert => self.scene.select(self.scene.selected),
-            Upper => {
-                if let Some(id) = self.scene.page()[0] {
-                    self.scene.select(id);
-                }
+            Revert => {
+                self.scene
+                    .choose(self.scene.selection.clone(), self.scene.selected);
+                self.scene.status = "Draft cancelled".into();
             }
-            Lower => {
-                if let Some(id) = self.scene.page()[1] {
-                    self.scene.select(id);
-                }
+            Row(i) => self.focus_row(self.page * 8 + i, false),
+            Add => {
+                let [x, y, _, _] = self.ui.bounds(self.ids[&Add]).unwrap().bounds();
+                self.open_menu([x, y], true);
             }
-            Add => self.scene.create(),
             Delete => self.scene.remove(),
-            Page => self.scene.next_page(),
-            Keep => {
-                window.cancel_close();
-                self.modal_change(false);
+            Duplicate => self.scene.duplicate(),
+            Page => self.page += 1,
+            Previous => self.page = self.page.saturating_sub(1),
+            Hierarchy => {
+                self.expanded = !self.expanded;
+                show(&mut self.ui, self.hierarchy, self.expanded);
+                self.layout_ui();
             }
-            Leave => window.request_exit(),
+            Snap => self.snapping = !self.snapping,
+            Grid => {
+                self.grid = if self.grid >= 1. {
+                    0.125
+                } else {
+                    self.grid * 2.
+                }
+            }
+            Degrees => {
+                self.degrees = match self.degrees as i32 {
+                    5 => 15.,
+                    15 => 30.,
+                    30 => 45.,
+                    _ => 5.,
+                }
+            }
+            Frame | Fit => self.frame_objects(id == Fit),
+            New | Open | Save | SaveAs | Keep | Leave | Confirm => self.file_action(id, window),
             Theme => {
                 let mut candidate = themes(!self.light);
                 match candidate.reload(&mut self.ui, true) {
@@ -675,6 +1031,10 @@ impl Studio {
     }
     fn change(&mut self, p: [f32; 2]) {
         match self.gesture {
+            Some(Gesture::Marquee(a, _, extend)) => {
+                self.gesture = Some(Gesture::Marquee(a, p, extend))
+            }
+            Some(Gesture::Place) => self.place_at(self.projection().world(p)),
             Some(Gesture::Angle(_)) => {
                 let [left, _, width, _] = self.ui.bounds(self.ids[&Angle]).unwrap().bounds();
                 self.scene.draft.pose.angle =
@@ -717,12 +1077,45 @@ impl Studio {
                         }
                         ToolMode::Resize => {
                             let (sin, cos) = pose.angle.sin_cos();
-                            half[0] = (half[0] + (nx * cos + ny * sin).abs()
-                                - (gx * cos + gy * sin).abs())
-                            .clamp(0.12, 3.);
+                            if self.scene.selection.len() == 1 {
+                                if original.circle {
+                                    half = [(half[0] + nx.hypot(ny) - gx.hypot(gy))
+                                        .clamp(0.005, 100.);
+                                        2];
+                                } else {
+                                    half[0] = (half[0] + (nx * cos + ny * sin).abs()
+                                        - (gx * cos + gy * sin).abs())
+                                    .clamp(0.005, 100.);
+                                    half[1] = (half[1] + (ny * cos - nx * sin).abs()
+                                        - (gy * cos - gx * sin).abs())
+                                    .clamp(0.005, 100.);
+                                }
+                            }
                         }
                         _ => {}
                     }
+                    if self.snapping && !self.alt {
+                        match self.mode {
+                            ToolMode::Translate => {
+                                pose.position = pose.position.map(|v| authoring::snap(v, self.grid))
+                            }
+                            ToolMode::Rotate => {
+                                pose.angle = authoring::snap(pose.angle.to_degrees(), self.degrees)
+                                    .to_radians()
+                            }
+                            ToolMode::Resize if self.scene.selection.len() == 1 => {
+                                half = half.map(|v| {
+                                    authoring::snap(v, self.grid * 0.5).max(self.grid * 0.5)
+                                })
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                if matches!(self.mode, ToolMode::Translate)
+                    && let Some(i) = self.axis
+                {
+                    pose.position[1 - i] = original.pose.position[1 - i];
                 }
                 self.scene.preview(pose, half);
             }
@@ -740,7 +1133,7 @@ impl Studio {
                 self.scene.invalidate();
                 self.scene.status = "Manipulation cancelled".into();
             }
-            Some(Gesture::Splitter { .. }) => {}
+            Some(Gesture::Splitter { .. } | Gesture::Marquee(..) | Gesture::Place) => {}
             None => return false,
         }
         self.ui.cancel_capture();
@@ -749,32 +1142,25 @@ impl Studio {
     }
 
     fn open_tools(&mut self, at: [f32; 2]) {
-        self.tools.open(&mut self.ui, at, [190., 109.], self.size);
-        let _ = self.ui.layout_measured([1110., 640.], &mut self.painter);
-        self.ui.set_focus(
-            Some(
-                self.tool_items[match self.mode {
-                    ToolMode::Translate => 0,
-                    ToolMode::Rotate => 1,
-                    ToolMode::Resize => 2,
-                }],
-            ),
-            true,
-        );
-        self.log("menu-open");
+        self.open_menu(at, false);
     }
-
+    fn text_focus(&self) -> bool {
+        self.ui
+            .focus()
+            .is_some_and(|id| self.ui.widget(id).is_some_and(|w| w.kind == "field"))
+    }
     fn input(&mut self, e: &InputEvent, scale: f64, dpi: f64, window: &mut WindowControl<'_>) {
         if matches!(e, InputEvent::CloseRequested(_)) {
+            self.placement = None;
             self.tools.close(&mut self.ui);
             if self.cancel_gesture() {
                 window.cancel_pointer_drag();
             }
-            if self.scene.dirty() {
+            if self.modal() {
+                window.cancel_close();
+            } else if self.scene.dirty() {
                 window.defer_close();
-                if !self.modal() {
-                    self.modal_change(true);
-                }
+                self.request(files::After::Exit, window);
                 self.log("close");
             }
             return;
@@ -814,19 +1200,22 @@ impl Studio {
         }
         if self.tools.is_open(&self.ui) {
             if let Some(item) = self.tools.input(&mut self.ui, e, scale, dpi) {
-                self.mode = if item == self.tool_items[0] {
-                    ToolMode::Translate
-                } else if item == self.tool_items[1] {
-                    ToolMode::Rotate
-                } else {
-                    ToolMode::Resize
-                };
-                self.log("menu-select");
+                self.choose_tool(item, window);
             }
             if !self.tools.is_open(&self.ui) {
-                let _ = self.ui.layout_measured([1110., 640.], &mut self.painter);
+                let _ = self.ui.layout_measured(self.size, &mut self.painter);
                 self.log("menu-close");
             }
+            return;
+        }
+        if !self.modal() && (self.number_input(e, window) || self.tabs.keyboard(&mut self.ui, e)) {
+            self.layout_ui();
+            return;
+        }
+        if self.file_input(e, window) {
+            return;
+        }
+        if !self.modal() && self.authoring_input(e, scale, window) {
             return;
         }
         if !self.modal()
@@ -840,9 +1229,18 @@ impl Studio {
             } = e
         {
             let at = position.logical.0.map(|v| (v / scale) as f32);
+            if let Some(i) = (0..8).find(|&i| self.ui.hit(at) == Some(self.ids[&Row(i)])) {
+                self.focus_row(self.page * 8 + i, false);
+                self.open_tools(at);
+                return;
+            }
             if self.ui.hit(at) == Some(self.ids[&Viewport])
                 && let Some(id) = self.scene.pick(self.projection().world(at))
             {
+                if id != self.scene.selected && self.scene.has_draft() {
+                    self.scene.status = "Apply or cancel the object draft first".into();
+                    return;
+                }
                 if id != self.scene.selected {
                     self.scene.select(id);
                     self.field.reset(&self.scene.draft.name);
@@ -917,7 +1315,8 @@ impl Studio {
             return;
         }
 
-        if self.ui.focus() == Some(self.ids[&NumericAngle]) && !self.modal() {
+        if self.scene.editing() && self.ui.focus() == Some(self.ids[&NumericAngle]) && !self.modal()
+        {
             if let InputEvent::Key {
                 key,
                 transition: KeyTransition::Pressed,
@@ -958,10 +1357,22 @@ impl Studio {
                 _ => {}
             }
         }
-        if self.ui.focus() == Some(self.ids[&Name]) && !self.modal() {
+        if self.scene.editing() && self.ui.focus() == Some(self.ids[&Name]) && !self.modal() {
+            if matches!(
+                e,
+                InputEvent::Key {
+                    key: Key::Enter,
+                    transition: KeyTransition::Pressed,
+                    ..
+                }
+            ) {
+                self.activate(Apply, window);
+                return;
+            }
             match self.field.handle(e, window) {
                 Ok(true) => {
                     self.scene.draft.name = self.field.text().into();
+                    self.scene.status = "Name draft - Enter to commit".into();
                     self.log("name");
                     return;
                 }
@@ -973,7 +1384,7 @@ impl Studio {
             }
         }
         if !self.modal()
-            && !matches!(self.ui.focus(),Some(id) if id==self.ids[&Name] || id==self.ids[&NumericAngle])
+            && !self.text_focus()
             && let InputEvent::Key {
                 key,
                 transition: KeyTransition::Pressed,
@@ -1026,7 +1437,8 @@ impl Studio {
                 _ => {}
             }
         }
-        if self.ui.focus() == Some(self.ids[&Angle])
+        if !self.modal()
+            && self.ui.focus() == Some(self.ids[&Angle])
             && let InputEvent::Key {
                 key: key @ (Key::ArrowLeft | Key::ArrowRight),
                 transition,
@@ -1064,6 +1476,12 @@ impl Studio {
             return;
         };
         match action {
+            Action::Press(_, _) if matches!(id, Row(_)) => {
+                if let Row(i) = id {
+                    self.row_selection
+                        .press(self.row_keys().get(self.page * 8 + i).copied());
+                }
+            }
             Action::Press(_, p) if id == Splitter => {
                 if let Some(panel) = self.workspace().inspector {
                     self.gesture = Some(Gesture::Splitter {
@@ -1073,22 +1491,61 @@ impl Studio {
                 }
             }
             Action::Press(_, p) if id == Viewport => {
-                if let Some(i) = self.scene.pick(self.projection().world(p)) {
-                    if i != self.scene.selected {
+                let extend = matches!(e,InputEvent::Button{modifiers,..} if modifiers.shift||modifiers.control);
+                let at = self.projection().world(p);
+                if self.scene.has_draft()
+                    && (extend
+                        || self.scene.pick(at) != Some(self.scene.selected)
+                        || matches!(self.mode, ToolMode::Select))
+                {
+                    self.scene.status = "Apply or cancel the object draft first".into();
+                    return;
+                }
+                if self.placement.is_some() {
+                    self.place_at(at);
+                    self.gesture = Some(Gesture::Place);
+                } else if let Some(i) = self.scene.pick(at) {
+                    if extend {
+                        self.scene.toggle(i);
+                    } else if !self.scene.selection.contains(&i)
+                        || matches!(self.mode, ToolMode::Select)
+                    {
                         self.scene.select(i);
-                        self.field.reset(&self.scene.draft.name);
                     }
-                    self.scene.begin_manipulation(self.mode);
-                    self.gesture = Some(Gesture::Viewport(p));
+                    self.field.reset(&self.scene.draft.name);
+                    self.scene.status = format!("{} selected", self.scene.selection.len());
+                    if !self.scene.editing() {
+                        self.log("runtime-pick");
+                        return;
+                    }
+                    if !extend && !matches!(self.mode, ToolMode::Select) {
+                        if matches!(self.mode, ToolMode::Resize) && self.scene.selection.len() > 1 {
+                            self.scene.status = "Resize one object at a time".into();
+                            return;
+                        }
+                        self.axis = None;
+                        self.scene.begin_manipulation(self.mode);
+                        self.gesture = Some(Gesture::Viewport(p));
+                    }
                     self.log("pick");
+                } else {
+                    self.gesture = Some(Gesture::Marquee(p, p, extend));
                 }
             }
             Action::Press(_, p) if id == Angle => {
                 self.gesture = Some(Gesture::Angle(self.scene.draft.pose.angle));
                 self.change(p);
             }
-            Action::Press(_, p) | Action::Drag(_, p) if matches!(id, Name | NumericAngle) => {
-                let buffer = if id == Name {
+            Action::Press(_, p) | Action::Drag(_, p)
+                if matches!(id, Number(_) | Name | NumericAngle | Filter | FilePath) =>
+            {
+                let buffer = if let Number(prop) = id {
+                    self.numbers.get_mut(&prop).unwrap()
+                } else if id == FilePath {
+                    &mut self.path_field
+                } else if id == Filter {
+                    &mut self.filter
+                } else if id == Name {
                     &mut self.field
                 } else {
                     &mut self.numeric_angle
@@ -1105,7 +1562,25 @@ impl Studio {
                 } = e
                 {
                     self.change(position.logical.0.map(|v| (v / scale) as f32));
-                    self.gesture = None;
+                    match self.gesture.take() {
+                        Some(Gesture::Marquee(a, b, extend)) => {
+                            let cam = self.projection();
+                            self.scene.marquee(cam.world(a), cam.world(b), extend);
+                            self.log("marquee");
+                        }
+                        Some(Gesture::Place) => {
+                            if let Some(o) = self.pending_object() {
+                                let rev = self.scene.revision;
+                                self.scene.insert(vec![o]);
+                                if self.scene.revision != rev {
+                                    self.placement = None;
+                                }
+                                self.log("place");
+                            }
+                        }
+                        _ => {}
+                    }
+                    self.field.reset(&self.scene.draft.name);
                     if let Some(outcome) = self.scene.finish_manipulation() {
                         self.log(outcome);
                     }
@@ -1113,7 +1588,20 @@ impl Studio {
             }
             Action::Activate(_) => {
                 self.gesture = None;
-                self.activate(id, window);
+                if let Row(i) = id {
+                    let Some(&key) = self.row_keys().get(self.page * 8 + i) else {
+                        return;
+                    };
+                    if !self
+                        .row_selection
+                        .activate(key, matches!(e, InputEvent::Key { .. }))
+                    {
+                        return;
+                    }
+                    self.focus_row(self.page*8+i,matches!(e,InputEvent::Button{modifiers,..}if modifiers.control||modifiers.shift));
+                } else {
+                    self.activate(id, window);
+                }
             }
             Action::Release(_) | Action::Cancel(_) => {
                 self.cancel_gesture();
@@ -1128,39 +1616,149 @@ impl Studio {
         }
     }
     fn update_labels(&mut self) {
+        self.refresh_numbers();
+        if self.tabs.selected() == Some(self.ids[&Tab(3)]) {
+            self.ui.set_label(self.stats, &self.diagnostics());
+        }
         if self.ui.focus() != Some(self.ids[&NumericAngle]) {
             self.reset_numeric();
         }
+        let keys = self.row_keys();
+        let pages = keys.len().div_ceil(8).max(1);
+        self.page = self.page.min(pages - 1);
         let s = &self.scene;
+        self.ui.set_label(
+            self.title,
+            &format!(
+                "Studio   /   {}{}    {}",
+                self.files
+                    .current
+                    .as_ref()
+                    .and_then(|p| p.file_name())
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(&s.doc.title),
+                if s.doc != s.initial { " *" } else { "" },
+                if s.has_draft() { "(draft)" } else { "" }
+            ),
+        );
         for (&id, &wid) in &self.ids {
+            let disabled = match id {
+                Impulse => {
+                    s.editing()
+                        || s.selection.is_empty()
+                        || s.draft.kind != physics::BodyKind::Dynamic
+                }
+                Horizon => !s.editing(),
+                Number(p) => p.disabled(s),
+                Kind => !s.editing() || s.selection.is_empty(),
+                Ccd => {
+                    !s.editing()
+                        || s.selection.is_empty()
+                        || s.draft.kind != physics::BodyKind::Dynamic
+                }
+                Combine | Budget | Detailed | Parallel | Islands | Warm => !s.editing(),
+                Overlay(3 | 4) => !s.doc.detailed,
+                Overlay(6) => !s.doc.detailed || !s.doc.execution.velocity_islands,
+                Stop | Launch => s.editing(),
+                Name | NumericAngle | Angle | Sensor | Surface | Apply | Revert | Delete => {
+                    !s.editing() || !s.doc.objects.contains_key(&s.selected)
+                }
+                Duplicate => !s.editing() || s.selection.is_empty(),
+                Previous => self.page == 0,
+                Page => self.page + 1 >= pages,
+                Row(i) => self.page * 8 + i >= keys.len(),
+                Add | Undo | Redo | New | Open | Save | SaveAs => !s.editing(),
+                _ => false,
+            };
+            if self.ui.widget(wid).unwrap().disabled != disabled {
+                self.ui.edit(wid, |w| w.disabled = disabled);
+            }
             let title = match id {
-                Play => {
-                    if self.clock.is_paused() {
-                        "Play"
+                Tab(i) => ["Scene", "Object", "World", "Debug"][i],
+                Number(p) => self.numbers[&p].text(),
+                Kind => &format!("{:?}", s.draft.kind),
+                Ccd => {
+                    if s.draft.ccd {
+                        "CCD on"
                     } else {
-                        "Pause"
+                        "CCD off"
                     }
                 }
+                Combine => &format!("Restitution   {:?}", s.doc.combine),
+                Budget => &format!("CCD   {:?}", s.doc.ccd.advancement),
+                Detailed => &format!("Detail   {}", s.doc.detailed),
+                Parallel => &format!("Parallel geometry   {}", s.doc.execution.angular_geometry),
+                Islands => &format!("Parallel islands   {}", s.doc.execution.velocity_islands),
+                Warm => &format!("Warm start   {}", s.doc.step.warm_start),
+                Overlay(i) => &format!(
+                    "{} {}",
+                    if self.overlays[i] { "[x]" } else { "[ ]" },
+                    [
+                        "Centers +",
+                        "Velocity x 0.2 s",
+                        "Collider outlines",
+                        "Contact points + normals",
+                        "Normal impulse (1 m/Ns)",
+                        "CCD impacts (X)",
+                        "Island connections"
+                    ][i]
+                ),
+                Play => match s.mode {
+                    Mode::Edit => "Play",
+                    Mode::Paused => "Resume",
+                    Mode::Playing => "Pause",
+                },
                 Step => "Step",
-                Launch => "Relaunch",
+                Launch => "Restart",
+                Stop => "Stop",
                 Undo => "Undo",
                 Redo => "Redo",
-                Upper | Lower => &s.page()[usize::from(id == Lower)]
-                    .map(|key| {
+                Row(i) => &keys
+                    .get(self.page * 8 + i)
+                    .map(|id| {
+                        let o = &s.doc.objects[id];
                         format!(
-                            "{}{}",
-                            if key == s.selected { "[x]  " } else { "[ ]  " },
-                            s.pegs[&key].name
+                            "{} {} {} {}  {}",
+                            if s.selection.contains(id) {
+                                "[x]"
+                            } else {
+                                "[ ]"
+                            },
+                            if o.circle { "Circle" } else { "Box" },
+                            match o.kind {
+                                physics::BodyKind::Dynamic => "D",
+                                physics::BodyKind::Static => "S",
+                                physics::BodyKind::Kinematic => "K",
+                            },
+                            if o.sensor { "sensor" } else { "" },
+                            o.name
                         )
                     })
                     .unwrap_or_default(),
-                Surface => {
-                    if s.draft.material.restitution > 0. {
-                        "Bounce   0.8"
+                Hierarchy => &format!(
+                    "{} Scene   {}/{} selected",
+                    if self.expanded { "-" } else { "+" },
+                    s.selection.len(),
+                    s.doc.objects.len()
+                ),
+                Filter => self.filter.text(),
+                Previous => "Previous",
+                Page => &format!("Next {}/{}", self.page + 1, pages),
+                Duplicate => "Copy",
+                Snap => {
+                    if self.snapping {
+                        "Snap on"
                     } else {
-                        "Bounce   0.0"
+                        "Snap off"
                     }
                 }
+                Grid => &format!("{} m", self.grid),
+                Degrees => &format!("{} deg", self.degrees),
+                Frame => "Frame (F)",
+                Fit => "Fit all",
+                Impulse => "Runtime: +3 N s upward",
+                Horizon => &format!("Prediction   {} ticks", s.horizon),
+                Surface => &format!("Bounce {}", s.draft.material.restitution),
                 Sensor => {
                     if s.draft.sensor {
                         "Sensor   on"
@@ -1170,14 +1768,24 @@ impl Studio {
                 }
                 Add => "Add",
                 Delete => "Remove",
-                Page => "Next pair",
+
                 Name => &s.draft.name,
                 NumericAngle => self.numeric_angle.text(),
                 Angle => &format!("{:.1} deg", s.draft.pose.angle.to_degrees()),
                 Apply => "Apply",
                 Revert => "Cancel edit",
-                Keep => "Keep editing",
-                Leave => "Discard and exit",
+                Keep => "Cancel",
+                Leave => "Discard",
+                Confirm => match self.files.prompt {
+                    files::Prompt::OpenPath => "Open",
+                    files::Prompt::Overwrite => "Replace",
+                    _ => "Save",
+                },
+                New => "New",
+                Open => "Open",
+                Save => "Save",
+                SaveAs => "Save as",
+                FilePath => self.path_field.text(),
                 Viewport => "",
                 Splitter => "|",
                 Panel => {
@@ -1217,18 +1825,20 @@ impl Studio {
             } else if s.actual().angle != s.draft.pose.angle {
                 "Committed angle".into()
             } else {
-                String::new()
+                if s.selection.is_empty() {
+                    "Select an object".into()
+                } else {
+                    format!("Primary #{}   {} selected", s.selected, s.selection.len())
+                }
             },
         );
         self.ui.set_label(
             self.status,
             &format!(
-                "240 Hz    |    {}    |    {}    |    History {}",
-                if self.clock.is_paused() {
-                    "Paused"
-                } else {
-                    "Running"
-                },
+                "{} Hz  |  {:?}  |  tick {}  |  {}  |  History {}",
+                s.doc.step.frequency_hz,
+                s.mode,
+                s.active().world.completed_ticks(),
                 if self.error.is_empty() {
                     &s.status
                 } else {
@@ -1254,14 +1864,38 @@ impl Studio {
                     })
                 })
                 .unwrap_or_default()
-        } else {
+        } else if !s.editing() {
+            "Runtime - see Debug".into()
+        } else if let Some(id) = s.target() {
             format!(
-                "{}\n{} samples   |   2.5 s",
+                "{}: {}\nv {:?}   {:.2} s",
                 s.prediction_status(),
-                s.path.len()
+                s.doc.objects[&id].name,
+                s.predicted_object(id).velocity.linear,
+                s.horizon as f64 / s.doc.step.frequency_hz as f64
             )
+        } else {
+            "No dynamic target".into()
         };
         self.ui.set_label(self.detail, &desc);
+        let label = if self.placement.is_some() {
+            "Place with click   /   Esc cancels".into()
+        } else if !s.editing() {
+            format!(
+                "Runtime   /   {} bodies   /   {} contacts",
+                s.doc.objects.len(),
+                s.stats.last.detected.physical_manifolds
+            )
+        } else if let Some(id) = s.target() {
+            let o = s.predicted_object(id);
+            format!(
+                "Path #{id}  {:.16}   /   {:.2}, {:.2} m/s   /   {} ticks",
+                o.name, o.velocity.linear[0], o.velocity.linear[1], s.horizon
+            )
+        } else {
+            "No dynamic target".into()
+        };
+        self.ui.set_label(self.legend, &label);
     }
     fn canvas(&self, mut d: DrawLayer2d<'_>) {
         let cam = self.projection();
@@ -1274,9 +1908,11 @@ impl Studio {
         d.fill_rectangle(x, y, w, h, rgb(0.049, 0.072, 0.091));
         let min = cam.world([x, y + h]);
         let max = cam.world([x + w, y]);
-        let step = ((max[0] - min[0]).max(max[1] - min[1]) / 160.)
-            .ceil()
-            .max(1.);
+        let unit = if self.snapping { self.grid } else { 1. };
+        let step = unit
+            * ((max[0] - min[0]).max(max[1] - min[1]) / (160. * unit))
+                .ceil()
+                .max(1.);
         for axis in 0..2 {
             let first = (min[axis] / step).ceil();
             let last = (max[axis] / step).floor();
@@ -1291,47 +1927,85 @@ impl Studio {
                 }
             }
         }
-        for (p, half) in WALLS {
-            geom(
-                &mut d,
-                cam,
-                Pose2d {
-                    position: p,
-                    angle: 0.,
-                },
-                half,
-                slate(),
-                true,
-            );
-        }
-        for (&i, peg) in &self.scene.pegs {
-            geom(
-                &mut d,
-                cam,
-                peg.pose,
-                peg.half,
-                if i == self.scene.selected {
-                    paper()
-                } else {
-                    rgb(0.39, 0.58, 0.64)
-                },
-                true,
-            );
-        }
         let s = &self.scene;
+        for (&i, o) in &s.doc.objects {
+            let state = s.state(i);
+            let color = if s.selection.contains(&i) {
+                paper()
+            } else if o.sensor {
+                rgb(0.28, 0.85, 0.53)
+            } else if o.kind == physics::BodyKind::Dynamic {
+                gold()
+            } else {
+                rgb(0.39, 0.58, 0.64)
+            };
+            if o.circle {
+                disc(
+                    &mut d,
+                    clip,
+                    cam.project(state.pose.position),
+                    (o.half[0] * self.camera.zoom / self.ui_scale) as f32,
+                    color,
+                );
+            } else {
+                geom(&mut d, cam, state.pose, o.half, color, !o.sensor);
+            }
+        }
         for p in s.path.iter().step_by(7) {
             let [x, y] = cam.project(p.position);
             disc(&mut d, clip, [x, y], 1.7 / self.ui_scale as f32, gold());
         }
-        geom(&mut d, cam, s.draft.pose, s.draft.half, gold(), false);
-        let point = cam.project(s.world.body(s.marble).unwrap().pose.position);
-        disc(
-            &mut d,
-            clip,
-            point,
-            (0.13 * self.camera.zoom / self.ui_scale) as f32,
-            paper(),
-        );
+        self.draw_diagnostics(&mut d);
+        let mut outline = |o: &scene::Object| {
+            if o.circle {
+                let r = o.half[0];
+                let point = |n: usize| {
+                    let (sy, cx) = (std::f64::consts::TAU * n as f64 / 32.).sin_cos();
+                    cam.project([o.pose.position[0] + cx * r, o.pose.position[1] + sy * r])
+                };
+                for n in (0..32).step_by(2) {
+                    line(&mut d, clip, point(n), point(n + 1), 2., gold());
+                }
+            } else {
+                geom(&mut d, cam, o.pose, o.half, gold(), false);
+            }
+        };
+        if let Some(o) = self.pending_object() {
+            outline(&o);
+        }
+        if s.editing() && s.has_draft() {
+            for &id in &s.selection {
+                outline(&s.proposal(id));
+            }
+        }
+        if let Some(Gesture::Marquee([a, b], [c, e], _)) = self.gesture {
+            let pts = [[a, b], [a, e], [c, e], [c, b]];
+            for i in 0..4 {
+                line(&mut d, clip, pts[i], pts[(i + 1) % 4], 2., gold());
+            }
+        }
+        if s.editing() && s.selection.contains(&s.selected) {
+            let o = &s.doc.objects[&s.selected];
+            let p = o.pose;
+            let (sy, cx) = p.angle.sin_cos();
+            let start = cam.project(p.position);
+            let [u, v] = match self.mode {
+                ToolMode::Translate => [0., 0.],
+                ToolMode::Rotate => [o.half[0] * 0.85, 0.],
+                ToolMode::Resize => [
+                    o.half[0] * 0.95,
+                    if o.circle { 0. } else { o.half[1] * 0.95 },
+                ],
+                ToolMode::Select => return,
+            };
+            let end = cam.project([
+                p.position[0] + cx * u - sy * v,
+                p.position[1] + sy * u + cx * v,
+            ]);
+            line(&mut d, clip, start, end, 2., slate());
+            disc(&mut d, clip, end, 5., slate());
+            disc(&mut d, clip, end, 3., gold());
+        }
     }
 }
 pub fn launch(
@@ -1341,8 +2015,13 @@ pub fn launch(
 ) -> ExitCode {
     let mut trace = false;
     let mut watch = false;
-    let mut window_start = WindowStart::Maximized;
-    let mut ui_scale = 1.;
+    let mut prefs = preferences::Preferences::read();
+    let mut window_start = if prefs.maximized {
+        WindowStart::Maximized
+    } else {
+        WindowStart::Windowed
+    };
+    let mut ui_scale = prefs.scale;
     for arg in args {
         if arg == "--trace" {
             trace = true;
@@ -1371,9 +2050,9 @@ pub fn launch(
         return self::lab::run(window, watch, trace);
     }
     window.title = "Gamorama Studio".into();
-    window.width = 1280;
-    window.height = 720;
+    [window.width, window.height] = prefs.size;
     let mut a = Studio::new(trace, watch, ui_scale);
+    prefs.apply(&mut a);
     let mut metrics_before = None;
     let mut presented_metrics = None;
     let mut previous = std::time::Instant::now();
@@ -1385,6 +2064,7 @@ pub fn launch(
             let start = std::time::Instant::now();
             let interval = start.duration_since(previous);
             previous = start;
+            a.callback_ms = interval.as_secs_f64() * 1000.;
             if trace && let Some(presented) = frame.last_presented() {
                 let metrics = presented.mapping.metrics();
                 if presented_metrics != Some(metrics) {
@@ -1458,7 +2138,9 @@ pub fn launch(
                         a.inspector_visible(),
                         a.ui.scroll_offset(a.inspector),
                         a.modal(),
+                        a.tabs.selected(),
                     );
+                    prefs.observe(e, &a);
                     a.input(e, scale, dpi, control);
                     if trace
                         && let Some(metrics) = metrics_before
@@ -1468,6 +2150,7 @@ pub fn launch(
                                 a.inspector_visible(),
                                 a.ui.scroll_offset(a.inspector),
                                 a.modal(),
+                                a.tabs.selected(),
                             )
                     {
                         a.log_layout(metrics.physical_size(), dpi);
@@ -1477,19 +2160,16 @@ pub fn launch(
             if a.gesture.is_some() && a.ui.capture().is_none() {
                 a.cancel_gesture();
             }
-            control.set_text_input_enabled(
-                matches!(a.ui.focus(),Some(id) if id==a.ids[&Name] || id==a.ids[&NumericAngle])
-                    && a.ui.modal().is_none(),
-            );
+            control.set_text_input_enabled(a.text_focus());
             let routed = std::time::Instant::now();
             a.scene.predict();
             let predicted = std::time::Instant::now();
+            a.clock.set_paused(a.scene.mode != Mode::Playing);
             let (report, failure) = a
                 .clock
-                .execute(elapsed, std::mem::take(&mut a.manual), || {
-                    a.scene.world.step().map(|_| ())
-                })
+                .execute(elapsed, false, || a.scene.tick().map(|_| ()))
                 .unwrap();
+            let completed = usize::from(report.completed) + std::mem::take(&mut a.stepped);
             if trace
                 && input
                     .events()
@@ -1498,13 +2178,14 @@ pub fn launch(
             {
                 println!(
                     "studio,schedule,ticks={},applies={},history={}",
-                    report.completed,
+                    completed,
                     a.scene.applies,
                     a.scene.history()
                 );
             }
             if let Some(e) = failure {
-                a.scene.status = e.to_string();
+                a.scene.mode = Mode::Paused;
+                a.scene.status = format!("Tick rejected: {e}");
                 a.clock.set_paused(true);
             }
             let stepped = std::time::Instant::now();
@@ -1513,7 +2194,15 @@ pub fn launch(
             let tooltip_target = if a.gesture.is_none() && a.ui.modal().is_none() {
                 a.ui.hover().and_then(|id| {
                     [
-                        (a.ids[&Tool], "Choose Move (1), Rotate (2), or Resize (3)."),
+                        (
+                            a.ids[&Tool],
+                            "Select (0), Move (1), Rotate (2), Resize (3).",
+                        ),
+                        (a.ids[&Add], "Choose a preset, then click the viewport."),
+                        (a.ids[&Play], "Run or pause a temporary simulation."),
+                        (a.ids[&Save], "Save scene (Ctrl+S)."),
+                        (a.ids[&Snap], "Snap (G). Hold Alt to bypass."),
+                        (a.ids[&Duplicate], "Duplicate selected objects (Ctrl+D)."),
                         (a.ids[&Undo], "Undo the last scene edit (Ctrl+Z)."),
                         (a.ids[&Redo], "Redo the last undone edit (Ctrl+Y)."),
                     ]
@@ -1531,11 +2220,29 @@ pub fn launch(
             let drawn = std::time::Instant::now();
             for &id in a.ui.order() {
                 if id == a.ids[&Viewport] {
+                    let before = std::time::Instant::now();
                     a.canvas(frame.overlay());
+                    if trace {
+                        println!(
+                            "studio-canvas,{},{},{},{}",
+                            a.scene.doc.objects.len(),
+                            a.overlays.iter().filter(|&&v| v).count(),
+                            before.elapsed().as_nanos(),
+                            interval.as_nanos()
+                        );
+                    }
                 } else {
                     let mut d = frame.overlay();
                     d.set_transform(Transform2d::new([0.; 2], 0., scale).unwrap());
-                    if id == a.ids[&Name] {
+                    if let Some((_, buf)) =
+                        a.numbers.iter().find(|(p, _)| a.ids[&Number(**p)] == id)
+                    {
+                        a.painter.paint_field(&a.ui, id, &mut d, buf);
+                    } else if id == a.ids[&FilePath] {
+                        a.painter.paint_field(&a.ui, id, &mut d, &a.path_field);
+                    } else if id == a.ids[&Filter] {
+                        a.painter.paint_field(&a.ui, id, &mut d, &a.filter);
+                    } else if id == a.ids[&Name] {
                         a.painter.paint_field(&a.ui, id, &mut d, &a.field);
                     } else if id == a.ids[&NumericAngle] {
                         a.painter.paint_field(&a.ui, id, &mut d, &a.numeric_angle);
@@ -1567,7 +2274,7 @@ pub fn launch(
             if trace {
                 println!(
                     "studio-time,{},{},{},{},{},{},{}",
-                    report.completed,
+                    completed,
                     interval.as_nanos(),
                     routed.duration_since(start).as_nanos(),
                     predicted.duration_since(routed).as_nanos(),
@@ -1585,6 +2292,36 @@ mod workspace_tests {
     use super::*;
 
     #[test]
+    fn transport_runs_once_per_action() {
+        let mut a = Studio::new(false, false, 1.);
+        a.size = [1200., 720.];
+        a.arrange();
+        for count in [0, 1, 4, 5] {
+            a.transport(Play);
+            assert_eq!(a.scene.mode, Mode::Playing);
+            let active = a.scene.state(0).collider;
+            a.clock
+                .execute(
+                    std::time::Duration::from_secs_f64((count as f64 + 0.1) / 240.),
+                    false,
+                    || a.scene.tick().map(|_| ()),
+                )
+                .unwrap();
+            assert_eq!(a.scene.active().world.completed_ticks(), count);
+            assert_eq!(active, a.scene.state(0).collider);
+            a.transport(Play);
+            a.transport(Step);
+            a.transport(Step);
+            assert_eq!(a.scene.mode, Mode::Paused);
+            assert_eq!(a.scene.active().world.completed_ticks(), count + 2);
+            a.transport(Play);
+            a.transport(Stop);
+            assert_eq!(a.scene.mode, Mode::Edit);
+            assert_eq!(a.scene.active().world.completed_ticks(), 0);
+            assert!(!a.scene.dirty());
+        }
+    }
+    #[test]
     fn inspector_controls_keep_their_height_and_scroll_at_small_sizes() {
         let mut studio = Studio::new(false, false, 1.);
         studio.update_labels();
@@ -1592,7 +2329,7 @@ mod workspace_tests {
         for (width, height) in [(800., 600.), (1280., 720.), (640., 900.), (3840., 2160.)] {
             studio.size = [width, height];
             studio.arrange();
-            let rows = [Play, Upper, Lower, Name, NumericAngle, Apply]
+            let rows = [Play, Row(0), Row(1), Name, NumericAngle, Apply]
                 .map(|control| studio.ui.bounds(studio.ids[&control]).unwrap().bounds()[3]);
             if let Some(previous) = heights {
                 assert_eq!(rows, previous);

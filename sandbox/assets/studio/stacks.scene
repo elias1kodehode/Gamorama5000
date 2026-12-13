@@ -1,0 +1,23 @@
+GamoramaStudio 1
+Independent stacks
+world 240 0 -9.81 8 3 true Maximum Global 16 0 true false false 1 19
+object 0 Static box 0 -3 0 5 0.1 1 0 0 0 0.6 0 false false	Floor
+object 1 Dynamic box -3 -2.5 0 0.4 0.4 1 0 0 0 0.6 0 false false	Tower 1 - level 1
+object 2 Dynamic box -3 -1.69 0 0.4 0.4 1 0 0 0 0.6 0 false false	Tower 1 - level 2
+object 3 Dynamic box -3 -0.8799999999999999 0 0.4 0.4 1 0 0 0 0.6 0 false false	Tower 1 - level 3
+object 4 Dynamic box -3 -0.06999999999999984 0 0.4 0.4 1 0 0 0 0.6 0 false false	Tower 1 - level 4
+object 5 Dynamic box -3 0.7400000000000002 0 0.4 0.4 1 0 0 0 0.6 0 false false	Tower 1 - level 5
+object 6 Dynamic box -3 1.5500000000000007 0 0.4 0.4 1 0 0 0 0.6 0 false false	Tower 1 - level 6
+object 7 Dynamic box 0 -2.5 0 0.4 0.4 1 0 0 0 0.6 0 false false	Tower 2 - level 1
+object 8 Dynamic box 0 -1.69 0 0.4 0.4 1 0 0 0 0.6 0 false false	Tower 2 - level 2
+object 9 Dynamic box 0 -0.8799999999999999 0 0.4 0.4 1 0 0 0 0.6 0 false false	Tower 2 - level 3
+object 10 Dynamic box 0 -0.06999999999999984 0 0.4 0.4 1 0 0 0 0.6 0 false false	Tower 2 - level 4
+object 11 Dynamic box 0 0.7400000000000002 0 0.4 0.4 1 0 0 0 0.6 0 false false	Tower 2 - level 5
+object 12 Dynamic box 0 1.5500000000000007 0 0.4 0.4 1 0 0 0 0.6 0 false false	Tower 2 - level 6
+object 13 Dynamic box 3 -2.5 0 0.4 0.4 1 0 0 0 0.6 0 false false	Tower 3 - level 1
+object 14 Dynamic box 3 -1.69 0 0.4 0.4 1 0 0 0 0.6 0 false false	Tower 3 - level 2
+object 15 Dynamic box 3 -0.8799999999999999 0 0.4 0.4 1 0 0 0 0.6 0 false false	Tower 3 - level 3
+object 16 Dynamic box 3 -0.06999999999999984 0 0.4 0.4 1 0 0 0 0.6 0 false false	Tower 3 - level 4
+object 17 Dynamic box 3 0.7400000000000002 0 0.4 0.4 1 0 0 0 0.6 0 false false	Tower 3 - level 5
+object 18 Dynamic box 3 1.5500000000000007 0 0.4 0.4 1 0 0 0 0.6 0 false false	Tower 3 - level 6
+end

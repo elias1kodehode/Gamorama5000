@@ -751,7 +751,7 @@ unsafe operations inside the Windows module.
 
 STUDIO-001 keeps the immediate region API for existing applications. The editor and component lab use an application-owned retained tree for stable field identity, capture, inherited style and focus restoration. Both reuse the configured overlay and text pipeline. A declarative reconciliation layer would require keys and rules for retaining selection during replacement. The document IDs and explicitly created controls already provide stable identity. An immediate UI can store interaction state by ID. A retained hierarchy supplies parentage for ancestor selectors and modal containment. The first playable editor and retained migration exercise the same authoritative workflow. Release experiments measure construction, full replacement, interaction and idle passes separately. [egui architecture](https://docs.rs/egui/latest/egui/) and [GTK widget hierarchy](https://docs.gtk.org/gtk4/class.Widget.html)
 
-The stylesheet loader computes a complete candidate before publication. The text editor stores UTF-8 byte indices constrained to extended grapheme boundaries. The owner approved the existing locked unicode-segmentation crate as a direct optional text dependency. The Studio document uses inverse physics transactions and independent snapshot predictions so history preserves live time. [Studio integration](STUDIO.md) and [GCSS](GCSS.md)
+The stylesheet loader computes a complete candidate before publication. The text editor stores UTF-8 byte indices constrained to extended grapheme boundaries. The owner approved the existing locked unicode-segmentation crate as a direct optional text dependency. The STUDIO-001 document used inverse physics transactions and independent snapshot predictions so history preserves live time. [Studio integration](STUDIO.md) and [GCSS](GCSS.md)
 
 ## Studio manipulation sessions and measured UI
 
@@ -766,6 +766,16 @@ Scrollbars, tabs, tooltips and flat popups share the retained tree and existing 
 Studio opts into maximized startup through the existing native window attributes. The default runner and public WindowConfig fields remain usable by existing callers. Studio delegates restore placement to the operating system. Cross-session placement would need a validated work-area record on current monitors.
 
 Studio derives its root rectangles from the client metrics and uses retained UI for inspector contents, scrolling, focus and capture. The camera stores world-space centre and logical pixels per metre. The viewport centre supplies the pixel anchor. UI scaling changes layout space and the overlay transform, with a matching inverse factor in projection. Rendering and pointer routing share the projection and viewport bounds. Resizing keeps the scene, camera, painter and native window alive. [Studio guide](STUDIO.md)
+
+## STUDIO-003 scene authoring
+
+The owner requested a temporary simulation, stable object identity and persistence. These decisions implement that scope within the sandbox. No engine protocol or dependency changes were needed.
+
+- Keep a typed, ordered Studio document. The same public engine constructors validate authoring and runtime representations. Building from definitions in ID order excludes evolved solver state and gives each world its own handles. A fork of an authoring snapshot could avoid reconstruction but would retain any historical caches and require remapping all handles. The measured 1,000-object Play build took about 0.19 ms at the median here. Stop drops the runtime and its executor.
+- Reuse the STUDIO-002 capture and automatic release workflow. Check a group using one engine patch on an isolated fork. For properties outside that patch API, such as body classification, build a complete candidate world before replacing the document. A failed probe or reconstruction leaves authoring handles intact. Probing and rebuilding cost more than in-place mutation. See the 1,000-object group measurement before extending this approach to interactive stress workloads.
+- Bounded history stores document values and selected IDs. A successful edit publishes a new representation. Restoration rebuilds handles and cannot rewind a simulation because edits and history are disabled there. Prediction uses a bounded worker-owned fork of an empty world configured from the document, with all objects constructed in order. The returned path represents one explicit dynamic body.
+- Keep [versioned Studio files](STUDIO_SCENES.md) separate from ECS scene-json, whose public parser produces an ECS document. The sandbox has no direct serialization crate. The small closed grammar has a count, end marker and bounded input. Numeric conversions and shape validation use Rust and the public engine constructors. Save stages pending properties and file bytes before changing history.
+- Preferences contain logical window size and maximization, theme, scale, inspector and snap settings. The OS owns monitor choice and placement. The native runner has no public work-area validation and positioning pair for a safe saved rectangle. No absolute desktop coordinates are restored.
 
 ## Future proposals
 

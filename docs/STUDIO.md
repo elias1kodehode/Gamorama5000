@@ -7,36 +7,71 @@ cargo run --locked --release -p gamorama5000-sandbox --features text -- --studio
 cargo run --locked --release -p gamorama5000-sandbox --features text -- --ui-lab --watch
 ```
 
-Studio starts maximized. Use `--studio --windowed` to start at a 1280 × 720 logical restore size, or `--studio --ui-scale=1.25` to increase control and text size. The accepted UI scale range is 0.75–2.0. Both modes accept `--watch` for external GCSS and `--trace` for verification. The editor trace includes typed scene names, counters, tick counts and callback stage times. Use fixture documents when collecting trace files. Set `GAMORAMA_STUDIO_STYLES` to a directory containing the supplied palette and component files to work on disposable copies.
+The first launch is maximized. Use `--windowed` for a restored window and `--ui-scale=1.25` to adjust controls independently of the camera. The scale range is 0.75 to 2.0. Both programs accept `--watch` and `--trace`. Tracing includes document data, input and timing. Use fixtures when sharing logs. Set `GAMORAMA_STUDIO_STYLES` to a copy of the palette and component directory for GCSS experiments.
 
-## Workspace and window placement
+## A first scene
 
-The editor lays out the toolbar, viewport, inspector and status strip against the current client dimensions. The toolbar wraps on narrow clients. Drag the divider to resize the inspector or focus it and use Left and Right. Scroll within the inspector to reach controls below the fold. Hide or reopen it from the toolbar or with `I` when a text field is out of focus. At narrow widths the inspector opens as a drawer over the viewport. Hiding it reveals the entire viewport again.
+1. In Edit, drag either ramp with Move. Release in the viewport to commit. A dashed outline shows the preview. Select **Scene > Add > Dynamic circle**, then click in clear space above a ramp. Escape cancels placement.
+2. Choose **Object**, edit the name and press Enter. Change mass or radius with Enter. Switch on CCD and click Apply. Use **Save as** and enter a writable file such as `target/example.scene` from the repository root.
+3. Choose **Play**. Debug opens with live measurements. Click a moving body, pause and step. Try the upward impulse on a selected dynamic body. Resume, restart and stop. The modified scene is back at its authored start. Undo reverses the last authoring operation, even if it was saved.
+4. Open your file, or try `sandbox/assets/studio/rotor.scene`, `stacks.scene`, `passage.scene`, `bounce.scene` or `pile.scene` from the same folder. New starts with an empty world. Add a static platform and a dynamic box above it for a small independent experiment.
 
-The workspace uses three independent quantities. Native DPI converts physical pixels to client-logical pixels. The optional UI scale sets control and text sizes within those logical pixels. Camera zoom sets logical pixels per world metre in both axes. Ordinary resizing moves the pixel anchor of the camera to the new viewport centre while preserving the world point at that centre and zoom. The world therefore shows more or less area without distortion. Cursor-centred zoom preserves the world point under the pointer. Resizing during a captured gesture abandons the preview while leaving the live world and history intact.
-
-Startup and restore placement are owned by the native window manager. Studio stores no window rectangle across launches. On each launch, Windows chooses the display and maximized work area. A future saved-placement implementation should retain logical restore dimensions separately from maximized state, use a monitor-relative location, and revalidate the full title bar and a useful portion of the client against the current work areas before applying a saved rectangle. If a previous display disappears, the window should fall back to a current work area. There is no saved absolute coordinate in the current launch path that can strand Studio on a disconnected display.
-
-## Editing a physics scene
-
-Select a peg in the scene list or viewport. Drag the peg with Move, Rotate or Resize selected. While held, the solid shape shows the committed geometry and a dashed outline shows the proposed geometry. The status shows clearance feedback. Release inside the viewport to validate and commit the final geometry. An accepted gesture creates one undo entry and reports the applied operation. A rejected edit retains the committed geometry and identifies the blocking object when available. A click without movement creates no edit.
+## Controls
 
 | Input | Action |
 | --- | --- |
-| Tool dropdown or `1`, `2`, `3` | Move, Rotate, Resize |
-| Right-click a peg, or Shift+F10 on the focused viewport | Open the tool context menu |
-| Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z | Undo or redo scene changes. A focused text field handles its own editing shortcuts. |
-| Escape | Cancel a held gesture, dismiss an open menu, or cancel a numerical-field draft |
-| Wheel over viewport | Zoom around the pointer |
-| Arrows or Home in the viewport | Pan or restore the camera |
-| Enter in the numerical angle field | Validate and commit a complete angle between −180° and 180° |
-| Apply / Cancel edit | Commit or discard explicit inspector drafts such as names and material settings |
+| 0, 1, 2, 3 | Select, Move, Rotate, Resize. Use the tool button or right-click an object for a menu. Shift+F10 works in the focused viewport. |
+| Click, Shift-click or Ctrl-click | Select or toggle a member. The last added member is primary. Drag an already selected member to keep the group. Use Select to isolate one. |
+| Drag from empty space | Select objects whose complete world-aligned bounds fit in the rectangle. Shift or Ctrl extends selection. Empty click clears it. |
+| Ctrl+A, Escape | Select all, clear selection or cancel the current gesture, placement or modal action |
+| Scene rows, Up and Down | Select, move between rows and pages. Shift toggles membership. Find filters by name without changing the selection. D, S and K mean dynamic, static and kinematic. |
+| F2, Ctrl+D, Delete | Rename the primary, duplicate the group above its bounds or delete selected objects |
+| Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z | Undo or redo. Focused fields own text shortcuts. |
+| G, grid and angle buttons | Toggle snapping, cycle through 0.125, 0.25, 0.5 and 1 metre grids or 5, 15, 30 and 45 degree increments. Hold Alt to bypass snapping. |
+| X or Y during Move | Toggle an axis lock. Move the pointer or release to see the new constraint. |
+| Wheel, middle drag, arrows, Home | Zoom around the cursor, pan or restore the camera. Arrows and Home require viewport focus. |
+| F, Shift+F | Frame selection or all visible scene geometry with margin. Empty bounds reset the camera. |
+| I, divider | Toggle the shared inspector, drag the divider or focus it and use Left and Right. The narrow layout opens it as a drawer. |
+| Ctrl+N, Ctrl+O, Ctrl+S, Ctrl+Shift+S | New, Open, Save, Save As. Use the path field and Enter, or Cancel. |
 
-The angle field keeps incomplete or invalid input while focused. Escape or departure from the field restores the committed value. Changes to the name remain explicit drafts so a close request preserves them. A viewport gesture commits geometry independently of those property drafts. Focus or capture loss, cancellation, minimize, resize, accepted GCSS reload during a drag, and release outside the viewport abandon the draft. A synthetic release cannot commit a gesture. Preview clearance is advisory. The final public physics transaction reruns clearance against the current live world.
+A gesture computes world-space changes from the original pose. The gold handle marks the center for translation, the long axis for rotation or a corner for resize. The shape is also draggable. Group movement snaps the primary and preserves offsets. Rotation uses the primary center as pivot. Resize changes local half extents symmetrically, with grid steps on full dimensions. Circle radius follows radial motion. Snapping rounds ties away from zero. The group can move or rotate. Resize one member at a time. Inspector properties affect the primary, except numerical rotation uses the rotation session.
 
-The editor owns stable document IDs. Its lookup table maps each surviving peg to live body and collider handles. Add and Remove update the world and history together. Next pair navigates larger scenes. The last peg is protected. Undo and Redo restore definitions through inverse edits, preserving the simulation clock and marble. A clearance rejection keeps the history cursor in place. History holds 128 accepted edits. An undone deletion creates fresh physics handles for the same document ID.
+The editor accepts one history entry per changed gesture. Release outside, synthetic release, resize, lost capture, minimize, Escape or a valid style reload cancels the gesture. Preview overlap is advisory. The final geometry transaction permits surface touching and ignores sensor blockers. A rejected group keeps every original member. Initial placement conservatively requires clear space against solid objects, including touching. Sensors can be placed across solids. File loading supports intentional contacts and overlaps.
 
-Run, pause, single-step and relaunch operate independently of editing. The scheduler advances the live world at 240 Hz. Each ordered input batch is routed once per application callback before physics stepping. Predictions start from a fixed launch snapshot in a worker-owned fork. Workers rebuild the draft peg definitions, remap the marble, and sample 600 steps (2.5 s). Scene revision, draft revision and horizon determine which result the editor may display. The editor clears obsolete paths and reports calculation, draft or committed results, and failures independently of edit feedback. Closing with unsaved definitions or a draft opens a modal confirmation. Keep editing preserves the current draft.
+## Authored and runtime state
+
+The persistent value is a title, world settings and a Rust `BTreeMap` of ID to object definition. Iteration visits IDs in deterministic order. Selection holds IDs, with no physics handles. IDs increase within one document activation. Deletion and Undo never make an allocated ID available to a different new object in that activation. New and Open start a new identity scope. Loaded definitions retain their IDs. Allocation resumes above the highest loaded ID. Each world maps IDs to body and collider handles and maps bodies back to IDs.
+
+Edit never advances the authoring world. Play and Restart build fresh temporary worlds from the saved or unsaved committed values. Pause preserves runtime state. Step from Edit starts a paused run and advances once. Each Step is consumed in event order, including multiple actions in a callback. A rejected tick pauses the simulation and reports the engine error. Stop drops that world and any execution pool. There is no runtime bake-back. While playing or paused, use selection, the camera, diagnostics and a runtime-only upward impulse of 3 N s. Stop to edit or use the file toolbar.
+
+The fixed scheduler defaults to 240 Hz, with at most 12 scheduled ticks in one presentation callback. Presentation depends on desktop pacing. Ordinary input runs once per callback batch. Predictions use the independent two-worker, two-queued executor. The header identifies the primary dynamic body or the first dynamic ID, its initial velocity and horizon. The Scene tab cycles 120, 600 and 1,200 ticks. Draft definitions replace committed geometry in the worker fork. Predictions use serial stepping with the same physical settings. No dynamic body means no path. An obsolete ticket is cancelled and results require matching document revision, draft revision and horizon. Replacement, undo, redo and mode changes invalidate prior paths.
+
+## Inspector reference
+
+On Object, Enter commits a name or number. Escape or leaving a numeric field reverts unsubmitted text. The angle slider, material preset, sensor, body type and CCD create drafts. Apply commits them, Cancel edit reverts. A property commit includes other pending primary properties. Apply or cancel before Play or changing selection. World changes commit separately. Unsupported controls are disabled. Static and kinematic mass placeholders have no physical effect.
+
+| Property | Limits and meaning |
+| --- | --- |
+| Position and rotation | Center coordinates within +/-100,000 m. Numerical rotation in degrees within +/-180. Files store radians within +/- one turn. |
+| Circle or box | Radius 0.005 to 100 m. Full box width and height 0.01 to 200 m. Orientation follows the body. |
+| Motion | Static, dynamic or kinematic. Linear components within +/-10,000 m/s and angular velocity within +/-10,000 rad/s on moving bodies. |
+| Dynamic mass | 0.01 to 10,000 kg subject to engine inertia validation. Debug reports computed inertia. |
+| Material | Friction 0 to 4 and restitution 0 to 1. The Bounce button cycles a preset. |
+| Sensor and CCD | Sensors observe passages continuously. Physical CCD applies only to dynamic bodies. |
+| Gravity, rate | Each component within +/-10,000 m/s2. Frequency 30 to 240 Hz. |
+| Solver | 1 to 16 velocity passes, 0 to 3 position passes, warm start switch and four restitution combination policies |
+| CCD | Global or causal group advancement, 1 to 32 advances and 0 to 1,000 m minimum travel. Large participation can still reject ticks. |
+| Execution | Optional parallel angular geometry and velocity islands. 1 to 24 workers with one using the caller. Threads and extra diagnostics can cost more than serial execution on small scenes. |
+
+Debug shows the current pose, motion, object type, material, inertia, last observed event, most recent successful contact count, last attempted step time, callback interval and run totals. Crosses mark centers. Velocity lines project 0.2 s. Other switches show collider outlines, observed contact witnesses with 0.35 m normal markers, normal impulse at 1 m per N s, CCD impact crosses and connections between dynamic bodies in inspected solver contacts. Contact and impulse overlays require World > Detail. Island links additionally require parallel velocity islands. A tick with no corresponding observations draws no marks. Sensor rectangles use dashed outlines. The engine exposes no Studio sleep indicator. Observation windows can be shorter than one displayed frame.
+
+## Files, history and preferences
+
+A star indicates committed changes compared with the saved document. An inspector draft is tracked separately. Preview geometry is cancelled on close. Runtime changes, selection and workspace preferences stay outside dirty tracking. Save includes a valid pending object draft and keeps history. New, Open and Close offer Save, Discard and Cancel on dirty state. A failed save blocks the pending action. The active file survives failed Open. New and successful Open clear history. History stores up to 128 earlier document values with a combined undo limit of 65,536 object records. Undoing back to saved values clears the star. See the [versioned scene grammar and replacement guarantees](STUDIO_SCENES.md).
+
+The retained inspector has Scene, Object, World and Debug tabs. Scroll inside it to reach later fields. Native DPI converts physical to logical pixels. UI scale changes the controls. Camera zoom is independent and ranges from 0.001 to 2,000 logical pixels per metre. Resizing maintains the world point at viewport center. The OS chooses the monitor and location.
+
+Preferences are written on a close request under `Gamorama5000/studio.prefs` in `LOCALAPPDATA` or `XDG_CONFIG_HOME` when available. Override with `GAMORAMA_STUDIO_PREFS`. They track restore size, maximization, UI scale, theme, panel width and visibility, snapping and increments. Missing or malformed settings fall back to defaults. No absolute desktop position is saved. Preferences are best-effort, independent of scene files.
 
 ## Building a tool window
 
@@ -92,17 +127,6 @@ Call `route_scaled` once for each ordered event and consume the resulting action
 
 The approved optional text dependency is `unicode-segmentation = 1.13.3`, MIT OR Apache-2.0, with default features disabled. Cursor movement, replacement and deletion use extended grapheme boundaries. IME preedit stays separate from committed text. Ctrl/Cmd+A selects all. C/X/V use the existing platform clipboard and Z/Y use field history. Ctrl/Cmd+Left or Right moves by Unicode word boundaries, and adding Shift extends selection. Ctrl/Cmd+Backspace or Delete removes to the adjacent boundary. Word boundaries use default Unicode segmentation without language dictionaries or custom identifier conventions. A buffer admits up to 64 KiB and 32 undo states. The painter keeps at most 512 measured layouts and uses the existing engine font catalog and glyph atlas. Unsupported script clusters display a question mark while retaining their original UTF-8 in the buffer. Font shaping follows the engine's Latin left-to-right contract. Bidirectional visual cursor movement, full complex-script shaping, OS accessibility exposure, word navigation and IME candidate-window positioning remain open. [Unicode text segmentation](https://www.unicode.org/reports/tr29/)
 
-## Owner smoke test
+## Verification and boundaries
 
-1. Rotate both pegs in the viewport. Watch the solid geometry stay fixed under the dashed preview until release. Check successful feedback, then use Ctrl+Z and Ctrl+Y while the live clock runs.
-2. Move one peg into the other and release. Check the overlap reason and unchanged history. Cancel with Escape, release outside the viewport and switch focus away during a drag. Resize successfully with the Resize tool.
-3. Enter a complete numerical angle, commit with Enter, and exercise incomplete input and Escape. Rename a peg with combining text and emoji. Close twice, Keep editing, and check the retained name. Reopen and discard to exit.
-4. Pause, Step, Relaunch, zoom and pick the same object. Move rapidly while predictions run and check that the displayed path matches the current revision.
-5. Use an explicitly authorized fixture clipboard to test copy, cut, paste, Unicode and multiline editing. Check IME preedit and candidate selection on physical hardware.
-6. Change tools through dropdown, context menu and keyboard. Open Layout in the lab, inspect a widget, use the scrollbar and return to Controls. Check row selection, numbers, notes and scroll state. Drag outside the scrollbar track.
-7. Resize and maximize both applications at different native DPI scales. In Studio, shrink the viewport, drag the inspector divider, reveal its last controls by scrolling, and hide/reopen it. Confirm the world-space point at the viewport centre and the zoom survive the resize. Launch with `--ui-scale=1.25` and compare control sizes. Add a 16px radius and 2px border to the button styles and increase the font to 20px. Inspect the border and content boxes of Add, Remove and Next pair.
-8. Save valid and malformed external GCSS with Watch enabled. Check selection, text and history. Save a valid layout change during capture and verify the gesture cancels.
-
-## Current boundaries
-
-The editor authors static rectangular pegs in one in-memory scene with a dynamic marble. It has no scene-file save/load, general asset hierarchy or multi-object selection. The lab exercises retained rows, sorting, a disclosure, split, tabs, draggable scrollbar and a widget hierarchy. The popup API supports flat menus and reusable context invocation. General hierarchical data/tree-grid widgets, nested menus, searchable commands, temporary inspector style overrides and accessibility adapters require further work. Studio and the lab reflow their panels. Studio uses a drawer in narrow windows. The native window manager owns restore placement and cross-session placement is deferred. Intrinsic sizing covers labels at their natural unwrapped size. Width-dependent wrapped sizing and container intrinsic aggregation are deferred. Hardware IME, physical trackpad and mixed-monitor checks require owner testing. Reproduction commands, measured stage costs and machine-specific limitations are recorded in the review archive. [STUDIO-002 acceptance audit](STUDIO_002_ACCEPTANCE.md) and [STUDIO-001 baseline audit](STUDIO_ACCEPTANCE.md)
+See [STUDIO-003 verification and smoke test](STUDIO_003_ACCEPTANCE.md) for release measurements, owner checks and limitations. Historical reports cover the [STUDIO-002 baseline](STUDIO_002_ACCEPTANCE.md) and [STUDIO-001 framework](STUDIO_ACCEPTANCE.md). Their old peg-only workflow and live editing semantics have been superseded.

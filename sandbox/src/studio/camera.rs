@@ -30,7 +30,7 @@ impl Camera {
             return;
         }
         let before = self.projection(clip, ui_scale).world(at);
-        self.zoom = (self.zoom * 1.14_f64.powf(delta.clamp(-8., 8.))).clamp(32., 188.);
+        self.zoom = (self.zoom * 1.14_f64.powf(delta.clamp(-8., 8.))).clamp(0.001, 2000.);
         let after = self.projection(clip, ui_scale).world(at);
         for i in 0..2 {
             self.center[i] += before[i] - after[i];

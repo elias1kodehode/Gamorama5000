@@ -1,0 +1,9 @@
+GamoramaStudio 1
+Untitled
+world 240 0 -9.81 8 3 true Maximum Global 16 0 false false false 1 5
+object 0 Static box 0.6044776119402986 -4.738805970149254 0 11.002985074626865 0.08507462686567227 1 0 0 0 0.6 0 false false	Static platform
+object 1 Kinematic circle -2.8134328358208953 3.082089552238806 0 0.23 0.23 1 0.5 0 0 0.6 0 false false	Kinematic circle
+object 2 Kinematic box -2.291044776119403 1.9477611940298507 0 0.6 0.1 1 0 0 1 0.6 0 false false	Kinematic rotor
+object 3 Kinematic circle -2.2313432835820897 3.216417910447761 0 0.23 0.23 1 0.5 0 0 0.6 0 false false	Kinematic circle
+object 4 Dynamic circle -2.020341713078076 2.361381462691036 0 0.23 0.23 1 0 0 0 0.6 0 false false	Kinematic circle
+end
