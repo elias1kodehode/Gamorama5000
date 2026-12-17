@@ -613,15 +613,14 @@ impl Scene {
         let Some(session) = self.manipulation.take() else {
             return false;
         };
-        self.restore_draft(session.previous_draft);
+        if session.scene_revision == self.revision && session.object == self.selected {
+            self.restore_draft(session.previous_draft);
+        }
         self.status = "Manipulation cancelled".into();
         true
     }
 
-    fn restore_draft(&mut self, mut previous: Object) {
-        let committed = &self.doc.objects[&self.selected];
-        previous.pose = committed.pose;
-        previous.half = committed.half;
+    fn restore_draft(&mut self, previous: Object) {
         if self.draft != previous {
             self.draft = previous;
             self.invalidate();
@@ -630,26 +629,40 @@ impl Scene {
 
     /// Consume the session before attempting any authoritative edit.
     pub fn finish_manipulation(&mut self) -> Option<&'static str> {
-        self.manipulation.as_ref()?;
+        let active = self.manipulation.as_ref()?;
+        if active.scene_revision != self.revision || active.object != self.selected {
+            self.manipulation = None;
+            self.status = "Manipulation cancelled: scene changed".into();
+            return Some("cancel-gesture");
+        }
         let proposals: BTreeMap<_, _> = self
             .selection
             .iter()
             .map(|&id| (id, self.proposal(id)))
             .collect();
         let session = self.manipulation.take()?;
-        if session.scene_revision != self.revision || session.object != self.selected {
-            self.select(self.selected);
-            self.status = "Manipulation cancelled: scene changed".into();
-            return Some("cancel-gesture");
-        }
-        let mut proposal = session.committed;
-        proposal.pose = self.draft.pose;
-        proposal.half = self.draft.half;
-        let original = &self.doc.objects[&session.object];
-        let outcome = if &proposal == original {
-            self.status = format!("Selected {}", original.name);
+        let before = session.committed;
+        let mut draft = session.previous_draft;
+        let changed_position = self.draft.pose.position != before.pose.position;
+        let changed_angle = self.draft.pose.angle != before.pose.angle;
+        let changed_size = self.draft.half != before.half;
+        let outcome = if !changed_position && !changed_angle && !changed_size {
+            self.status = format!("Selected {}", before.name);
             "unchanged-gesture"
         } else if self.commit_group(proposals) {
+            // Keep prior edits to fields outside this committed gesture.
+            let committed = &self.doc.objects[&session.object];
+            for axis in 0..2 {
+                if committed.pose.position[axis] != before.pose.position[axis] {
+                    draft.pose.position[axis] = committed.pose.position[axis];
+                }
+                if committed.half[axis] != before.half[axis] {
+                    draft.half[axis] = committed.half[axis];
+                }
+            }
+            if committed.pose.angle != before.pose.angle {
+                draft.pose.angle = committed.pose.angle;
+            }
             self.status = match session.kind {
                 ToolMode::Rotate => format!(
                     "Rotation applied: {:.1} deg",
@@ -665,7 +678,7 @@ impl Scene {
         } else {
             "reject-gesture"
         };
-        self.restore_draft(session.previous_draft);
+        self.restore_draft(draft);
         Some(outcome)
     }
 
@@ -1385,6 +1398,75 @@ mod tests {
         s.begin_manipulation(ToolMode::Rotate);
         assert_eq!(s.finish_manipulation(), Some("unchanged-gesture"));
         assert_eq!((s.applies, s.history()), (1, 1));
+    }
+
+    #[test]
+    fn ineffective_gestures_restore_the_complete_prior_draft() {
+        for changes in [1, 2, 4, 8, 15] {
+            for route in ["cancel", "unchanged-gesture", "reject-gesture"] {
+                let mut scene = Scene::new();
+                let doc = scene.doc.clone();
+                let selection = scene.selection.clone();
+                let pose = scene.actual();
+                if changes & 1 != 0 {
+                    scene.draft.pose.angle = 0.3;
+                }
+                if changes & 2 != 0 {
+                    scene.draft.pose.position[0] += 0.2;
+                }
+                if changes & 4 != 0 {
+                    scene.draft.half[0] *= 0.8;
+                }
+                if changes & 8 != 0 {
+                    scene.draft.name = "Pending name".into();
+                }
+                let draft = scene.draft.clone();
+                scene.begin_manipulation(ToolMode::Translate);
+                match route {
+                    "cancel" => assert!(scene.cancel_manipulation()),
+                    "reject-gesture" => {
+                        let mut proposal = pose;
+                        proposal.position = doc.objects[&1].pose.position;
+                        scene.preview(proposal, scene.draft.half);
+                        assert_eq!(scene.finish_manipulation(), Some(route));
+                        assert!(scene.status.contains("Lower ramp"));
+                    }
+                    _ => assert_eq!(scene.finish_manipulation(), Some(route)),
+                }
+                assert_eq!(scene.doc, doc);
+                assert_eq!(scene.draft, draft);
+                assert_eq!(scene.selection, selection);
+                assert!(scene.dirty());
+                assert_eq!(scene.history(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn successful_gesture_supersedes_only_the_geometry_it_changes() {
+        let mut scene = Scene::new();
+        let initial = scene.doc.clone();
+        scene.draft.pose.position[0] -= 0.25;
+        scene.draft.pose.position[1] += 0.15;
+        scene.draft.pose.angle = 0.3;
+        scene.draft.name = "Pending name".into();
+        let draft = scene.draft.clone();
+        scene.begin_manipulation(ToolMode::Translate);
+        let mut position = scene.actual();
+        position.position[0] += 0.5;
+        scene.preview(position, scene.draft.half);
+        assert_eq!(scene.finish_manipulation(), Some("commit-gesture"));
+        assert_eq!(scene.history(), 1);
+        let mut expected = draft;
+        expected.pose.position[0] = position.position[0];
+        assert_eq!(scene.draft, expected);
+        assert_eq!(scene.doc.objects[&0].pose, position);
+        assert_eq!(scene.doc.objects[&0].name, initial.objects[&0].name);
+        scene.select(1);
+        scene.begin_manipulation(ToolMode::Resize);
+        scene.replace(initial.clone()).unwrap();
+        assert_eq!(scene.finish_manipulation(), None);
+        assert_eq!(scene.draft, initial.objects[&0]);
     }
 
     #[test]

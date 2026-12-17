@@ -1323,19 +1323,7 @@ impl Studio {
             {
                 match key {
                     Key::Enter => {
-                        match self.numeric_angle.number(-180.0..=180.0) {
-                            Ok(angle) => {
-                                let mut pose = self.scene.actual();
-                                pose.angle = angle.to_radians();
-                                self.scene.begin_manipulation(ToolMode::Rotate);
-                                self.scene.preview(pose, self.scene.draft.half);
-                                if let Some(outcome) = self.scene.finish_manipulation() {
-                                    self.log(outcome);
-                                }
-                                self.reset_numeric();
-                            }
-                            Err(error) => self.scene.status = format!("Rotation draft: {error}"),
-                        }
+                        self.submit_numeric_angle();
                         return;
                     }
                     Key::Escape => {
@@ -1624,8 +1612,37 @@ impl Studio {
             _ => {}
         }
     }
+    fn submit_numeric_angle(&mut self) {
+        let angle = match self.numeric_angle.number(-180.0..=180.0) {
+            Ok(angle) => angle.to_radians(),
+            Err(error) => {
+                self.scene.status = format!("Rotation draft: {error}");
+                return;
+            }
+        };
+        if self.scene.has_draft() {
+            self.scene.draft.pose.angle = angle;
+            self.scene.invalidate();
+            self.scene.status = "Primary rotation staged - Apply to commit together".into();
+        } else {
+            let mut pose = self.scene.actual();
+            pose.angle = angle;
+            self.scene.begin_manipulation(ToolMode::Rotate);
+            self.scene.preview(pose, self.scene.draft.half);
+            if let Some(outcome) = self.scene.finish_manipulation() {
+                self.log(outcome);
+            }
+        }
+        self.reset_numeric();
+    }
+
     fn reset_numeric(&mut self) {
-        let text = format!("{:.1}", self.scene.actual().angle.to_degrees());
+        let angle = if self.scene.editing() {
+            self.scene.draft.pose.angle
+        } else {
+            self.scene.actual().angle
+        };
+        let text = format!("{:.1}", angle.to_degrees());
         if self.numeric_angle.text() != text {
             self.numeric_angle.reset(&text);
         }
@@ -2391,6 +2408,99 @@ pub fn launch(
 #[cfg(test)]
 mod workspace_tests {
     use super::*;
+
+    #[test]
+    fn viewport_cancel_clears_capture_and_restores_prior_draft() {
+        let mut studio = Studio::new(false, false, 1.);
+        let document = studio.scene.doc.clone();
+        studio.scene.draft.pose.angle = 0.3;
+        let prior = studio.scene.draft.clone();
+        studio.scene.begin_manipulation(ToolMode::Translate);
+        studio.gesture = Some(Gesture::Viewport([0., 0.]));
+        assert!(studio.cancel_gesture());
+        assert!(studio.gesture.is_none());
+        assert!(studio.ui.capture().is_none());
+        assert_eq!(studio.scene.draft, prior);
+        assert_eq!(studio.scene.doc, document);
+        assert_eq!(studio.scene.history(), 0);
+    }
+
+    #[test]
+    fn numeric_angle_stages_with_sensor_for_apply_cancel_and_save() {
+        let mut studio = Studio::new(false, false, 1.);
+        let original = studio.scene.doc.clone();
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../target")
+            .join(format!("studio-angle-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for route in ["apply", "cancel", "save"] {
+            studio.scene.draft.sensor = true;
+            studio.numeric_angle.reset("12");
+            studio.submit_numeric_angle();
+            assert_eq!(studio.scene.doc, original);
+            assert_eq!(studio.scene.history(), 0);
+            assert_eq!(studio.numeric_angle.text(), "12.0");
+            assert_eq!(studio.scene.draft.pose.angle, 12_f64.to_radians());
+            assert!(studio.scene.draft.sensor);
+            match route {
+                "apply" => studio.scene.apply(),
+                "cancel" => {
+                    studio.scene.select(0);
+                    assert_eq!(studio.scene.draft, original.objects[&0]);
+                    assert_eq!(studio.scene.doc, original);
+                    assert_eq!(studio.scene.history(), 0);
+                    continue;
+                }
+                _ => {
+                    let pending = studio.scene.draft.clone();
+                    let invalid = dir.join("missing-parent/take.scene");
+                    assert!(storage::save(&mut studio.scene, &invalid, false).is_err());
+                    assert_eq!(studio.scene.draft, pending);
+                    assert_eq!(studio.scene.doc, original);
+                    assert_eq!(studio.scene.history(), 0);
+                    let path = dir.join("take.scene");
+                    storage::save(&mut studio.scene, &path, false).unwrap();
+                    let mut loaded = Scene::new();
+                    storage::load(&mut loaded, &path).unwrap();
+                    assert_eq!(loaded.doc, studio.scene.doc);
+                    std::fs::remove_file(&path).unwrap();
+                }
+            }
+            assert!(studio.scene.doc.objects[&0].sensor);
+            assert_eq!(studio.scene.doc.objects[&0].pose.angle, 12_f64.to_radians());
+            assert_eq!(studio.scene.history(), 1);
+            studio.scene.undo();
+            assert_eq!(studio.scene.doc, original);
+        }
+        std::fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn clean_numeric_angle_keeps_group_pivot_and_rejects_invalid_changes() {
+        let mut studio = Studio::new(false, false, 1.);
+        let mut document = scene::Document::empty();
+        for (id, position) in [[0., 0.], [3., 0.], [-3., 0.]].into_iter().enumerate() {
+            let mut object = scene::Object::platform("Box", position);
+            object.half = [0.1; 2];
+            document.objects.insert(id, object);
+        }
+        studio.scene.replace(document.clone()).unwrap();
+        studio.scene.choose([0, 1].into_iter().collect(), 0);
+        for value in ["NaN", "181", "abc", "180"] {
+            studio.numeric_angle.reset(value);
+            studio.submit_numeric_angle();
+            assert_eq!(studio.scene.doc, document, "{value}");
+            assert_eq!(studio.scene.history(), 0);
+        }
+        studio.numeric_angle.reset("90");
+        studio.submit_numeric_angle();
+        assert_eq!(studio.scene.history(), 1);
+        assert_eq!(studio.scene.actual().position, [0., 0.]);
+        let [x, y] = studio.scene.state(1).pose.position;
+        assert!(x.abs() < 1e-9 && (y - 3.).abs() < 1e-9);
+        studio.scene.undo();
+        assert_eq!(studio.scene.doc, document);
+    }
 
     #[test]
     fn transport_runs_once_per_action() {
