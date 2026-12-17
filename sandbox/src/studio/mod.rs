@@ -2411,12 +2411,45 @@ mod workspace_tests {
 
     #[test]
     fn viewport_cancel_clears_capture_and_restores_prior_draft() {
+        use gamorama5000_engine::{
+            PointerLocation,
+            viewport::{PhysicalPoint, WindowMetrics},
+        };
+
         let mut studio = Studio::new(false, false, 1.);
+        studio.size = [1200., 720.];
+        studio.arrange();
+        let viewport = studio.ids[&Viewport];
+        let [x, y, width, height] = studio.ui.bounds(viewport).unwrap().bounds();
+        let at = [x + width / 2., y + height / 2.];
+        let position = PointerLocation::from_physical(
+            PhysicalPoint(at.map(f64::from)),
+            WindowMetrics::new([1200, 720], 1.).unwrap(),
+        );
+        assert!(matches!(
+            studio.ui.route_scaled(
+                &InputEvent::Button {
+                    button: MouseButton::Left,
+                    pressed: true,
+                    position,
+                    modifiers: Default::default(),
+                    origin: InputOrigin::Native,
+                },
+                1.,
+                1.,
+            ),
+            Some(Action::Press(id, _)) if id == viewport
+        ));
+        assert_eq!(studio.ui.capture(), Some(viewport));
         let document = studio.scene.doc.clone();
         studio.scene.draft.pose.angle = 0.3;
         let prior = studio.scene.draft.clone();
         studio.scene.begin_manipulation(ToolMode::Translate);
-        studio.gesture = Some(Gesture::Viewport([0., 0.]));
+        studio.gesture = Some(Gesture::Viewport(at));
+        assert!(matches!(
+            studio.ui.route_scaled(&InputEvent::CaptureChanged(gamorama5000_engine::CaptureChange::Lost), 1., 1.),
+            Some(Action::Cancel(id)) if id == viewport
+        ));
         assert!(studio.cancel_gesture());
         assert!(studio.gesture.is_none());
         assert!(studio.ui.capture().is_none());
