@@ -604,13 +604,6 @@ impl Studio {
         self.cancel_gesture();
         self.ui.cancel_capture();
         let open = self.files.prompt == files::Prompt::OpenPath;
-        let kind = if folder {
-            FileDialog::Directory
-        } else if open {
-            FileDialog::Open("scene")
-        } else {
-            FileDialog::SaveAs("scene")
-        };
         let initial = if folder {
             self.browser.dir.clone()
         } else {
@@ -620,7 +613,13 @@ impl Studio {
                     .unwrap_or_default(),
             )
         };
-        let result = window.choose_path(kind, &initial);
+        let result = if folder {
+            window.choose_path(FileDialog::Directory, &initial)
+        } else if open {
+            window.choose_path(FileDialog::Open("scene"), &initial)
+        } else {
+            window.choose_save_path("scene", &initial)
+        };
         self.ui.set_focus(Some(self.ids[&FilePath]), true);
         match result {
             Ok(None) => {
@@ -632,13 +631,12 @@ impl Studio {
             }
             Ok(Some(path)) if open => self.request(files::After::Load(path), window),
             Ok(Some(path)) => {
-                // The picker confirms existing destinations. Keep create-only
-                // publication for new names if another writer races the save.
-                let overwrite = path.exists();
                 if let Some(text) = path.to_str() {
                     self.path_field.reset(text);
                 }
-                self.write_scene(path, overwrite, window);
+                if self.save_as(path) {
+                    window.request_exit();
+                }
             }
             Err(e) => {
                 self.ui

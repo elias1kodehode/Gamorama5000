@@ -783,6 +783,17 @@ The owner approved independent interaction capabilities, performance work with u
 
 The owner explicitly approved Windows-only unsafe Rust for owned Open, Save As and folder dialogs with additional features of the existing windows-sys 0.52 only. The safe window control owns the call boundary. The Windows module confines the SDK declarations, COM lifetime and returned allocation. A bounded browser worker handles directory reads. The sandbox owns the browser, file associations and preferences. Path entry, confirmation and scene transactions remain available independently of native support. No general unsafe approval follows from this decision.
 
+## FINAL-001 Studio Save As authorization
+
+The owner approved the additive `WindowControl::choose_save_path` method
+for selection without an OS overwrite prompt. Existing
+`choose_path(FileDialog::SaveAs(..))` callers keep the system confirmation.
+Studio uses one replacement decision for typed and selected paths. A
+create-only publication conflict opens Studio's confirmation for the
+exact destination. Permission and validation errors stay separate from
+conflicts. The approval is path-specific and file publication stays
+within the existing staged write and rename protocol.
+
 ## Future proposals
 
 Procedural audio extensions and explicit backend replacement remain

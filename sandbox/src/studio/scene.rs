@@ -782,16 +782,16 @@ impl Scene {
     }
     // Stage an explicit Save that includes an inspector draft. The candidate
     // stays private until both validation and file replacement succeed.
-    pub fn save_document(
+    pub fn save_document<E: From<String>>(
         &mut self,
-        write: impl FnOnce(&Document) -> Result<(), String>,
-    ) -> Result<(), String> {
+        write: impl FnOnce(&Document) -> Result<(), E>,
+    ) -> Result<(), E> {
         if self.manipulation.is_some() {
-            return Err("Finish the current gesture first".into());
+            return Err(E::from("Finish the current gesture first".into()));
         }
         if self.has_draft() {
             if !self.editing() {
-                return Err("Stop before editing".into());
+                return Err(E::from("Stop before editing".into()));
             }
             let doc = self.probe(BTreeMap::from([(self.selected, self.draft.clone())]))?;
             let author = Representation::build(&doc)?;
@@ -1257,12 +1257,15 @@ mod tests {
         s.draft.name = "Edited".into();
         let original = s.doc.clone();
         let old = s.state(0);
-        assert!(s.save_document(|_| Err("storage full".into())).is_err());
+        assert!(
+            s.save_document::<String>(|_| Err("storage full".into()))
+                .is_err()
+        );
         assert_eq!(s.doc, original);
         assert_eq!(s.state(0), old);
         assert!(s.has_draft());
         assert_eq!(s.history(), 0);
-        s.save_document(|d| {
+        s.save_document::<String>(|d| {
             assert_eq!(d.objects[&0].name, "Edited");
             Ok(())
         })

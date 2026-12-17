@@ -11,7 +11,7 @@ The first launch is maximized. Use `--windowed` for a restored window and `--ui-
 
 ## Finding scenes
 
-In Edit, press Ctrl+O or Ctrl+Shift+S outside a field. On Windows, **System...** launches Open or Save As and **Folder...** chooses a directory. Cancelling the system dialog returns to the browser. Escape closes the browser. For manual entry, type a relative or absolute .scene path in the bottom field and press Enter. Save As asks before replacing a file. Choosing a file to open still prompts for unsaved edits.
+In Edit, press Ctrl+O or Ctrl+Shift+S outside a field. On Windows, **System...** launches Open or Save As and **Folder...** chooses a directory. Cancelling the system dialog returns to the browser. Escape closes the browser. For manual entry, type a relative or absolute .scene path in the bottom field and press Enter. Studio shows one **Replace** confirmation when the selected Save As destination already exists. Choosing a file to open still prompts for unsaved edits.
 
 Choose **Samples** and double-click a scene to try it without typing a path. A single click selects a row. Use Up for the parent, Find for filename or title, arrows to move between rows and Enter to activate. Backspace on a row goes up. Use the page buttons or wheel. On narrow layouts the wheel scrolls the panel when needed. **+ Star** saves the current folder under Favorites. Recent lists successful file operations. To save a copy, enter a new filename in the path or system dialog.
 

@@ -90,16 +90,36 @@ impl WindowControl<'_> {
         kind: FileDialog<'_>,
         initial: &std::path::Path,
     ) -> std::io::Result<Option<std::path::PathBuf>> {
+        self.choose_path_with_confirmation(kind, initial, true)
+    }
+
+    /// Select an output path without confirming replacement in the picker.
+    /// The caller must obtain consent before replacing an existing file.
+    /// Cancellation and platform support follow `choose_path`.
+    pub fn choose_save_path(
+        &mut self,
+        extension: &str,
+        initial: &std::path::Path,
+    ) -> std::io::Result<Option<std::path::PathBuf>> {
+        self.choose_path_with_confirmation(FileDialog::SaveAs(extension), initial, false)
+    }
+
+    fn choose_path_with_confirmation(
+        &mut self,
+        kind: FileDialog<'_>,
+        initial: &std::path::Path,
+        confirm_overwrite: bool,
+    ) -> std::io::Result<Option<std::path::PathBuf>> {
         self.cancel_pointer_drag();
         #[cfg(windows)]
         {
             self.native
                 .ok_or_else(|| std::io::Error::other("Window unavailable"))?
-                .choose_path(kind, initial)
+                .choose_path(kind, initial, confirm_overwrite)
         }
         #[cfg(not(windows))]
         {
-            let _ = (kind, initial);
+            let _ = (kind, initial, confirm_overwrite);
             Err(std::io::ErrorKind::Unsupported.into())
         }
     }

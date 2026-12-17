@@ -217,14 +217,66 @@ pub fn load(scene: &mut Scene, path: &Path) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     scene.replace(parse(&text)?)
 }
-pub fn save(scene: &mut Scene, path: &Path, overwrite: bool) -> Result<(), String> {
-    check_path(path)?;
-    scene.save_document(|doc| write_file(doc, path, overwrite))
+#[derive(Debug)]
+pub(super) enum SaveError {
+    DestinationExists,
+    Other(String),
 }
-fn write_file(doc: &Document, path: &Path, overwrite: bool) -> Result<(), String> {
+
+impl From<String> for SaveError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+impl std::fmt::Display for SaveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::DestinationExists => f.write_str("The destination already exists"),
+            Self::Other(message) => f.write_str(message),
+        }
+    }
+}
+
+pub(super) fn save(scene: &mut Scene, path: &Path, overwrite: bool) -> Result<(), SaveError> {
+    check_path(path)?;
+    if overwrite {
+        scene.save_document(|doc| {
+            write_file(doc, path, |temp, path| {
+                fs::rename(temp, path)
+                    .map(|()| Published::Moved)
+                    .map_err(|e| e.to_string().into())
+            })
+        })
+    } else {
+        scene.save_document(|doc| write_file(doc, path, publish_new))
+    }
+}
+
+enum Published {
+    Linked,
+    Moved,
+}
+
+fn publish_new(temp: &Path, path: &Path) -> Result<Published, SaveError> {
+    match fs::hard_link(temp, path) {
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            Err(SaveError::DestinationExists)
+        }
+        result => result
+            .map(|()| Published::Linked)
+            .map_err(|e| e.to_string().into()),
+    }
+}
+
+fn write_file(
+    doc: &Document,
+    path: &Path,
+    publish: impl FnOnce(&Path, &Path) -> Result<Published, SaveError>,
+) -> Result<(), SaveError> {
     let data = encode(doc);
     if data.len() > MAX_BYTES {
-        return Err("Scene exceeds 4 MiB".into());
+        return Err("Scene exceeds 4 MiB".to_owned().into());
     }
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -237,26 +289,50 @@ fn write_file(doc: &Document, path: &Path, overwrite: bool) -> Result<(), String
         .open(&temp)
         .map_err(|e| e.to_string())?;
     let result = (|| {
-        file.write_all(data.as_bytes())?;
-        file.sync_all()?;
+        file.write_all(data.as_bytes()).map_err(|e| e.to_string())?;
+        file.sync_all().map_err(|e| e.to_string())?;
         drop(file);
-        if overwrite {
-            fs::rename(&temp, path)
-        } else {
-            fs::hard_link(&temp, path)
-        }
+        publish(&temp, path)
     })();
-    if result.is_err() || !overwrite {
+    if !matches!(result, Ok(Published::Moved)) {
         let _ = fs::remove_file(&temp);
     }
-    result.map_err(|e| e.to_string())?;
-
-    Ok(())
+    result.map(|_| ())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn competing_creation_during_publication_preserves_file_and_draft() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../target")
+            .join(format!("studio-create-race-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let destination = root.join("new.scene");
+        let mut scene = Scene::new();
+        scene.draft.name = "Pending rename".into();
+        let original = scene.doc.clone();
+        let draft = scene.draft.clone();
+        assert!(!destination.exists());
+        let result = scene.save_document(|doc| {
+            write_file(doc, &destination, |temp, path| {
+                assert!(temp.is_file());
+                fs::write(path, b"competing creation").unwrap();
+                publish_new(temp, path)
+            })
+        });
+        assert!(matches!(result, Err(SaveError::DestinationExists)));
+        assert_eq!(fs::read(&destination).unwrap(), b"competing creation");
+        assert_eq!(scene.doc, original);
+        assert_eq!(scene.draft, draft);
+        assert_eq!(scene.history(), 0);
+        assert!(scene.dirty());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        fs::remove_file(destination).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
     #[test]
     fn laboratories_use_the_production_loader() {
         let mut s = Scene::new();

@@ -57,6 +57,7 @@ impl NativeWindow {
         &self,
         kind: FileDialog<'_>,
         initial: &Path,
+        confirm_overwrite: bool,
     ) -> io::Result<Option<PathBuf>> {
         let wide: Vec<_> = initial.as_os_str().encode_wide().collect();
         if wide.len() >= UNITS || wide.contains(&0) {
@@ -118,11 +119,7 @@ impl NativeWindow {
             | OFN_PATHMUSTEXIST
             | OFN_HIDEREADONLY
             | OFN_DONTADDTORECENT
-            | if save {
-                OFN_OVERWRITEPROMPT | OFN_NOTESTFILECREATE
-            } else {
-                OFN_FILEMUSTEXIST
-            };
+            | file_dialog_mode_flags(save, confirm_overwrite);
         // SAFETY: registered owner borrowed for this synchronous call. All
         // strings live through return, filter is double terminated, exclusive
         // output capacity is in UTF-16 units. No native state borrow across dispatch.
@@ -143,6 +140,19 @@ impl NativeWindow {
             };
         }
         path(&buffer)
+    }
+}
+
+fn file_dialog_mode_flags(save: bool, confirm_overwrite: bool) -> u32 {
+    if save {
+        OFN_NOTESTFILECREATE
+            | if confirm_overwrite {
+                OFN_OVERWRITEPROMPT
+            } else {
+                0
+            }
+    } else {
+        OFN_FILEMUSTEXIST
     }
 }
 
@@ -227,5 +237,16 @@ mod tests {
                 .collect::<Vec<_>>(),
             units[..3]
         );
+    }
+
+    #[test]
+    fn legacy_save_prompts_and_selection_only_save_leaves_consent_to_caller() {
+        assert_eq!(
+            file_dialog_mode_flags(true, true),
+            OFN_OVERWRITEPROMPT | OFN_NOTESTFILECREATE
+        );
+        assert_eq!(file_dialog_mode_flags(true, false), OFN_NOTESTFILECREATE);
+        assert_eq!(file_dialog_mode_flags(false, true), OFN_FILEMUSTEXIST);
+        assert_eq!(file_dialog_mode_flags(false, false), OFN_FILEMUSTEXIST);
     }
 }

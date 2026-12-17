@@ -1,4 +1,5 @@
 use super::*;
+use std::path::Path;
 
 #[derive(Clone, Copy, PartialEq, Default)]
 pub(super) enum Prompt {
@@ -21,6 +22,7 @@ pub(super) struct Files {
     pub current: Option<PathBuf>,
     pub prompt: Prompt,
     pub after: After,
+    overwrite_path: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,6 +85,9 @@ impl Studio {
 
     pub(super) fn prompt(&mut self, which: Prompt) {
         self.files.prompt = which;
+        if which != Prompt::Overwrite {
+            self.files.overwrite_path = None;
+        }
         let path = matches!(which, Prompt::OpenPath | Prompt::SavePath);
         show(&mut self.ui, self.browser.panel, path);
         if path {
@@ -105,8 +110,10 @@ impl Studio {
                 self.question,
                 &format!(
                     "Replace {}?",
-                    PathBuf::from(self.path_field.text())
-                        .file_name()
+                    self.files
+                        .overwrite_path
+                        .as_deref()
+                        .and_then(Path::file_name)
                         .unwrap_or_default()
                         .to_string_lossy()
                 ),
@@ -125,24 +132,24 @@ impl Studio {
         self.files.after = after;
         if self.scene.dirty() {
             self.prompt(Prompt::Unsaved);
-        } else {
-            self.proceed(window);
+        } else if self.proceed() {
+            window.request_exit();
         }
     }
     pub(super) fn cancel_file_action(&mut self) {
         self.files.after = After::Stay;
+        self.files.overwrite_path = None;
         self.modal_change(false);
         self.scene.status = "Cancelled".into();
     }
-    fn proceed(&mut self, window: &mut WindowControl<'_>) {
+    /// Complete the deferred file action. True requests exit from the runner.
+    fn proceed(&mut self) -> bool {
         let action = std::mem::take(&mut self.files.after);
+        self.files.overwrite_path = None;
         self.modal_change(false);
         let next = match action {
-            After::Stay => return,
-            After::Exit => {
-                window.request_exit();
-                return;
-            }
+            After::Stay => return false,
+            After::Exit => return true,
             After::Empty => None,
             After::Load(path) => Some(path),
         };
@@ -172,31 +179,57 @@ impl Studio {
             }
             Err(e) => self.scene.status = format!("Load failed: {e}"),
         }
+        false
     }
-    pub(super) fn write_scene(
-        &mut self,
-        path: PathBuf,
-        overwrite: bool,
-        window: &mut WindowControl<'_>,
-    ) {
+    pub(super) fn save_as(&mut self, path: PathBuf) -> bool {
+        match std::path::absolute(path) {
+            Ok(path) => self.write_scene(path, false),
+            Err(error) => {
+                self.report_save_failure(&error.to_string());
+                false
+            }
+        }
+    }
+
+    fn write_scene(&mut self, path: PathBuf, overwrite: bool) -> bool {
         match storage::save(&mut self.scene, &path, overwrite) {
             Ok(()) => {
                 self.browser.remember(&path);
                 self.files.current = Some(path);
                 self.scene.status = "Scene saved".into();
                 self.log("saved");
-                self.proceed(window);
+                self.proceed()
+            }
+            Err(storage::SaveError::DestinationExists) if !overwrite => {
+                self.files.overwrite_path = Some(path);
+                self.prompt(Prompt::Overwrite);
+                self.log("overwrite-confirmation");
+                false
             }
             Err(e) => {
-                self.scene.status = format!("Save failed: {e}");
-                self.ui.set_label(self.question, &self.scene.status);
-                self.log("save-failed");
+                self.report_save_failure(&e.to_string());
+                false
             }
         }
     }
+    fn report_save_failure(&mut self, error: &str) {
+        self.scene.status = format!("Save failed: {error}");
+        self.ui.set_label(self.question, &self.scene.status);
+        self.log("save-failed");
+    }
+    fn confirm_overwrite(&mut self) -> bool {
+        if self.files.prompt == Prompt::Overwrite
+            && let Some(path) = self.files.overwrite_path.clone()
+        {
+            return self.write_scene(path, true);
+        }
+        false
+    }
     fn save_current(&mut self, window: &mut WindowControl<'_>) {
         if let Some(path) = self.files.current.clone() {
-            self.write_scene(path, true, window);
+            if self.write_scene(path, true) {
+                window.request_exit();
+            }
         } else {
             self.prompt(Prompt::SavePath);
         }
@@ -211,19 +244,24 @@ impl Studio {
                 window.cancel_close();
                 self.cancel_file_action();
             }
-            Leave => self.proceed(window),
+            Leave => {
+                if self.proceed() {
+                    window.request_exit();
+                }
+            }
             Confirm => match self.files.prompt {
                 Prompt::Unsaved => self.save_current(window),
                 Prompt::OpenPath => {
                     self.request(After::Load(self.path_field.text().into()), window)
                 }
-                Prompt::SavePath | Prompt::Overwrite => {
-                    let path = PathBuf::from(self.path_field.text());
-                    let overwrite = self.files.prompt == Prompt::Overwrite;
-                    if !overwrite && path.exists() {
-                        self.prompt(Prompt::Overwrite);
-                    } else {
-                        self.write_scene(path, overwrite, window);
+                Prompt::SavePath => {
+                    if self.save_as(PathBuf::from(self.path_field.text())) {
+                        window.request_exit();
+                    }
+                }
+                Prompt::Overwrite => {
+                    if self.confirm_overwrite() {
+                        window.request_exit();
                     }
                 }
             },
@@ -285,6 +323,116 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn save_as_binds_consent_to_the_destination_and_defers_exit() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../target")
+            .join(format!("studio-overwrite-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let destination = root.join("competing.scene");
+        let other = root.join("other.scene");
+        let mut studio = Studio::new(false, false, 1.);
+        studio.scene.draft.name = "Pending rename".into();
+        let before = studio.scene.doc.clone();
+        let draft = studio.scene.draft.clone();
+        for path in [&destination, &other] {
+            std::fs::write(path, b"keep these bytes").unwrap();
+        }
+        for confirm in [false, true] {
+            studio.files.after = After::Exit;
+            studio.prompt(Prompt::SavePath);
+            assert!(!studio.save_as(destination.clone()));
+            assert!(studio.files.prompt == Prompt::Overwrite);
+            assert!(matches!(studio.files.after, After::Exit));
+            assert!(studio.files.current.is_none());
+            assert_eq!(studio.scene.doc, before);
+            assert_eq!(studio.scene.draft, draft);
+            assert_eq!(studio.scene.history(), 0);
+            assert_eq!(std::fs::read(&destination).unwrap(), b"keep these bytes");
+            // A text edit or stale input cannot redirect an open confirmation.
+            studio.path_field.reset(other.to_str().unwrap());
+            if confirm {
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::OpenOptionsExt;
+                    let held = std::fs::OpenOptions::new()
+                        .read(true)
+                        .share_mode(1)
+                        .open(&destination)
+                        .unwrap();
+                    assert!(!studio.confirm_overwrite());
+                    assert!(studio.scene.status.contains("Save failed"));
+                    assert!(matches!(studio.files.after, After::Exit));
+                    assert!(studio.files.current.is_none());
+                    assert_eq!(studio.scene.draft, draft);
+                    assert_eq!(studio.scene.history(), 0);
+                    assert_eq!(std::fs::read(&destination).unwrap(), b"keep these bytes");
+                    drop(held);
+                }
+                assert!(studio.confirm_overwrite());
+                assert!(!studio.confirm_overwrite());
+                assert_eq!(studio.scene.history(), 1);
+                assert!(!studio.scene.dirty());
+                let mut loaded = Scene::new();
+                storage::load(&mut loaded, &destination).unwrap();
+                assert_eq!(loaded.doc, studio.scene.doc);
+                assert_eq!(
+                    studio.files.current.as_ref(),
+                    Some(&std::path::absolute(&destination).unwrap())
+                );
+            } else {
+                studio.cancel_file_action();
+                assert!(!studio.confirm_overwrite());
+                assert_eq!(studio.scene.draft, draft);
+                assert!(studio.files.current.is_none());
+            }
+            assert!(matches!(studio.files.after, After::Stay));
+            assert_eq!(std::fs::read(&other).unwrap(), b"keep these bytes");
+        }
+        std::fs::remove_file(destination).unwrap();
+        std::fs::remove_file(other).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn deferred_exit_is_blocked_by_io_or_validation_failure_until_discard_or_save() {
+        let mut studio = Studio::new(false, false, 1.);
+        let before = studio.scene.doc.clone();
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../target")
+            .join(format!("studio-save-exit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let destination = dir.join("new.scene");
+        studio.scene.draft.name.clear();
+        studio.files.after = After::Exit;
+        studio.prompt(Prompt::SavePath);
+        assert!(!studio.save_as(destination.clone()));
+        assert!(!destination.exists());
+        assert!(studio.files.prompt == Prompt::SavePath);
+        assert!(matches!(studio.files.after, After::Exit));
+        assert!(studio.proceed()); // Explicit Discard.
+        assert!(!studio.proceed());
+        assert_eq!(studio.scene.doc, before);
+        assert_eq!(studio.scene.history(), 0);
+
+        studio.scene.draft.name = "Valid draft".into();
+        studio.files.after = After::Exit;
+        studio.prompt(Prompt::SavePath);
+        assert!(!studio.save_as(dir.join("missing/test.scene")));
+        assert!(studio.scene.status.contains("Save failed"));
+        assert!(studio.files.current.is_none());
+        assert_eq!(studio.scene.doc, before);
+        assert_eq!(studio.scene.draft.name, "Valid draft");
+        assert_eq!(studio.scene.history(), 0);
+        assert!(matches!(studio.files.after, After::Exit));
+        assert!(studio.save_as(destination.clone()));
+        assert!(!studio.proceed());
+        assert_eq!(studio.scene.history(), 1);
+        assert!(destination.is_file());
+        std::fs::remove_file(destination).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
 
     #[test]
     fn dirty_close_with_or_without_notification_prompts_once() {
