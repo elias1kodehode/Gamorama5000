@@ -1412,6 +1412,39 @@ mod tests {
     use super::*;
     use winit::dpi::Size;
 
+    #[test]
+    fn close_request_survives_lifecycle_event_eviction() {
+        for (moves, delivered) in [(0, true), (255, true), (256, false)] {
+            let mut close = CloseState::default();
+            let mut input = InputState::default();
+            let request = close.request();
+            input.record(InputEvent::CloseRequested(request));
+            for x in 0..moves {
+                input.record(InputEvent::Window {
+                    change: WindowChange::Moved([x, 0]),
+                    state: WindowState {
+                        physical_size: [800, 600],
+                        scale_factor: 1.,
+                        focused: true,
+                        active: Some(true),
+                        minimized: Some(false),
+                        maximized: false,
+                        occluded: false,
+                        drawable: true,
+                    },
+                });
+            }
+            assert_eq!(
+                input.events().iter().any(
+                    |event| matches!(event, InputEvent::CloseRequested(seen) if seen.id == request.id)
+                ),
+                delivered
+            );
+            assert_eq!(close.pending, Some(request));
+            assert!(close.finish_update());
+        }
+    }
+
     #[cfg(feature = "profiling")]
     #[test]
     fn profiling_reports_window_changes_without_interrupting_identical_snapshots() {

@@ -22,7 +22,65 @@ pub(super) struct Files {
     pub prompt: Prompt,
     pub after: After,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CloseAction {
+    Exit,
+    Cancel,
+    Defer,
+}
+
 impl Studio {
+    pub(super) fn dispatch_close(
+        &mut self,
+        event_id: Option<u64>,
+        handled: &mut Option<u64>,
+        window: &mut WindowControl<'_>,
+        prefs: &preferences::Preferences,
+    ) {
+        let pending = window
+            .close_request()
+            .map(|request| (request.id, request.deferred));
+        if let Some((action, cancelled_drag)) = self.prepare_close(event_id, handled, pending) {
+            prefs.save(self);
+            if cancelled_drag {
+                window.cancel_pointer_drag();
+            }
+            match action {
+                CloseAction::Exit => {} // The runner exits after the callback.
+                CloseAction::Cancel => window.cancel_close(),
+                CloseAction::Defer => window.defer_close(),
+            }
+        }
+    }
+
+    fn prepare_close(
+        &mut self,
+        event_id: Option<u64>,
+        handled: &mut Option<u64>,
+        pending: Option<(u64, bool)>,
+    ) -> Option<(CloseAction, bool)> {
+        let (id, deferred) = pending?;
+        if deferred || *handled == Some(id) || event_id.is_some_and(|event| event != id) {
+            return None;
+        }
+        *handled = Some(id);
+        self.placement = None;
+        self.tools.close(&mut self.ui);
+        let cancelled_drag = self.cancel_gesture();
+        let action = if self.modal() {
+            CloseAction::Cancel
+        } else if self.scene.dirty() {
+            self.files.after = After::Exit;
+            self.prompt(Prompt::Unsaved);
+            self.log("close");
+            CloseAction::Defer
+        } else {
+            CloseAction::Exit
+        };
+        Some((action, cancelled_drag))
+    }
+
     pub(super) fn prompt(&mut self, which: Prompt) {
         self.files.prompt = which;
         let path = matches!(which, Prompt::OpenPath | Prompt::SavePath);
@@ -227,6 +285,73 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dirty_close_with_or_without_notification_prompts_once() {
+        for (later_events, notification) in [(0, Some(1)), (255, Some(1)), (256, None)] {
+            let mut studio = Studio::new(false, false, 1.);
+            let original = studio.scene.doc.clone();
+            studio.scene.draft.name = "Keep this draft".into();
+            let draft = studio.scene.draft.clone();
+            let mut handled = None;
+            let pending = Some((1, false));
+            let action = notification
+                .and_then(|id| studio.prepare_close(Some(id), &mut handled, pending))
+                .or_else(|| studio.prepare_close(None, &mut handled, pending));
+            assert_eq!(action, Some((CloseAction::Defer, false)), "{later_events}");
+            assert!(studio.modal());
+            assert!(matches!(studio.files.after, After::Exit));
+            assert!(studio.prepare_close(None, &mut handled, pending).is_none());
+
+            studio.prompt(Prompt::SavePath);
+            // A repeated request in a later update must keep the Save As step.
+            let mut handled = None;
+            assert!(
+                studio
+                    .prepare_close(Some(1), &mut handled, Some((1, true)))
+                    .is_none()
+            );
+            assert!(studio.files.prompt == Prompt::SavePath);
+            studio.cancel_file_action();
+            assert!(!studio.modal());
+            assert!(studio.prepare_close(None, &mut handled, None).is_none());
+            assert!(matches!(studio.files.after, After::Stay));
+            assert_eq!(studio.scene.doc, original);
+            assert_eq!(studio.scene.draft, draft);
+            assert_eq!(studio.scene.history(), 0);
+        }
+    }
+
+    #[test]
+    fn close_respects_event_order_and_an_existing_modal() {
+        let mut studio = Studio::new(false, false, 1.);
+        let mut handled = None;
+        assert!(
+            studio
+                .prepare_close(Some(1), &mut handled, Some((2, false)))
+                .is_none()
+        );
+        assert_eq!(
+            studio.prepare_close(Some(2), &mut handled, Some((2, false))),
+            Some((CloseAction::Exit, false))
+        );
+        // A later edit cannot turn an already handled close into another prompt.
+        studio.scene.draft.name = "Later input".into();
+        assert!(
+            studio
+                .prepare_close(None, &mut handled, Some((2, false)))
+                .is_none()
+        );
+        assert!(!studio.modal());
+
+        studio.prompt(Prompt::OpenPath);
+        assert_eq!(
+            studio.prepare_close(None, &mut handled, Some((3, false))),
+            Some((CloseAction::Cancel, false))
+        );
+        assert!(studio.files.prompt == Prompt::OpenPath);
+        assert!(studio.modal());
+    }
     #[test]
     fn cancel_save_path_keeps_dirty_scene_and_pending_name() {
         let mut a = Studio::new(false, false, 1.);

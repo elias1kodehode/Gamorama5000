@@ -105,7 +105,7 @@ impl Preferences {
             }
         }
     }
-    pub fn observe(&mut self, e: &InputEvent, a: &Studio) {
+    pub fn observe(&mut self, e: &InputEvent) {
         if let InputEvent::Window { state, .. } = e
             && state.minimized != Some(true)
         {
@@ -120,7 +120,10 @@ impl Preferences {
                 ];
             }
         }
-        if matches!(e, InputEvent::CloseRequested(_)) && !self.path.as_os_str().is_empty() {
+    }
+
+    pub fn save(&self, a: &Studio) {
+        if !self.path.as_os_str().is_empty() {
             let panel = a.inspector_open.map_or("auto".into(), |v| v.to_string());
             let text = format!(
                 "v1 {} {} {} {} {} {} {} {} {} {}",

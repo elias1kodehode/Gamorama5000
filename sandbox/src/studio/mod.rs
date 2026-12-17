@@ -1163,21 +1163,6 @@ impl Studio {
             .is_some_and(|id| self.ui.widget(id).is_some_and(|w| w.kind == "field"))
     }
     fn input(&mut self, e: &InputEvent, scale: f64, dpi: f64, window: &mut WindowControl<'_>) {
-        if matches!(e, InputEvent::CloseRequested(_)) {
-            self.placement = None;
-            self.tools.close(&mut self.ui);
-            if self.cancel_gesture() {
-                window.cancel_pointer_drag();
-            }
-            if self.modal() {
-                window.cancel_close();
-            } else if self.scene.dirty() {
-                window.defer_close();
-                self.request(files::After::Exit, window);
-                self.log("close");
-            }
-            return;
-        }
         if (matches!(
             e,
             InputEvent::Window {
@@ -2162,6 +2147,7 @@ pub fn launch(
                 }
                 a.error = "Input overflow".into();
             }
+            let mut handled_close = None;
             for e in input.events() {
                 if trace
                     && let InputEvent::Key {
@@ -2195,8 +2181,12 @@ pub fn launch(
                         a.modal(),
                         a.tabs.selected(),
                     );
-                    prefs.observe(e, &a);
-                    a.input(e, scale, dpi, control);
+                    prefs.observe(e);
+                    if let InputEvent::CloseRequested(request) = e {
+                        a.dispatch_close(Some(request.id), &mut handled_close, control, &prefs);
+                    } else {
+                        a.input(e, scale, dpi, control);
+                    }
                     if trace
                         && matches!(
                             e,
@@ -2233,6 +2223,9 @@ pub fn launch(
                     }
                 }
             }
+            // The ordered notification can be lost while the runner still
+            // holds the request and will act on it after this update.
+            a.dispatch_close(None, &mut handled_close, control, &prefs);
             if a.gesture.is_some() && a.ui.capture().is_none() {
                 a.cancel_gesture();
             }
