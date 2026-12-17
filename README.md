@@ -307,6 +307,19 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
+Studio checks require the sandbox's `text` feature. With dependencies
+cached, run the editor suite or exercise the workspace with all features.
+
+```powershell
+cargo test --locked --offline -p gamorama5000-sandbox --features text studio::
+cargo test --locked --offline --workspace --all-features
+```
+
+Keep the default workspace check as well. Studio's storage, gesture,
+inspector and Play/Stop cases run in the targeted command. Native desktop
+verification and ignored performance checks have separate procedures in
+the [Studio acceptance guide](docs/STUDIO_004_ACCEPTANCE.md).
+
 The rendering tests exercise primitive geometry, stroke thickness, order and alpha preservation, invalid inputs, viewport changes, shader validation, and renderer policies without creating a window or GPU device.
 
 ## Rendering benchmark

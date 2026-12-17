@@ -46,6 +46,11 @@ A gesture computes world-space changes from the original pose. The gold handle m
 
 The editor accepts one history entry per changed gesture. Release outside, synthetic release, resize, lost capture, minimize, Escape or a valid style reload cancels the gesture. Cancellation, rejection and a release without change preserve any prior inspector draft. A successful gesture replaces staged values for the geometry fields it changed and keeps the rest of the draft. Preview overlap is advisory. The final geometry transaction permits surface touching and ignores sensor blockers. A rejected group keeps every original member. Initial placement conservatively requires clear space against solid objects, including touching. Sensors can be placed across solids. File loading supports intentional contacts and overlaps.
 
+Large edits can reach the clearance check limit even when the preview is
+clear. If the editor reports this limit, retry with fewer selected
+objects where the parts can move separately without blocking each other.
+Rejection leaves the document and history intact.
+
 ## Authored and runtime state
 
 The persistent value is a title, world settings and a Rust `BTreeMap` of ID to object definition. Iteration visits IDs in deterministic order. Selection holds IDs, with no physics handles. IDs increase within one document activation. Deletion and Undo never make an allocated ID available to a different new object in that activation. New and Open start a new identity scope. Loaded definitions retain their IDs. Allocation resumes above the highest loaded ID. Each world maps IDs to body and collider handles and maps bodies back to IDs.

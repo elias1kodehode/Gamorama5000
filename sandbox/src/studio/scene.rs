@@ -827,19 +827,23 @@ impl Scene {
                 respect_filters: true,
             },
         ) {
-            return Err(if let PhysicsEditError2d::Blocked { blocker, .. } = e {
-                let name = self
-                    .author
-                    .handles
-                    .iter()
-                    .find_map(|(id, (_, c))| {
-                        (probe.handles.collider(*c).ok() == Some(blocker))
-                            .then_some(self.doc.objects[id].name.as_str())
-                    })
-                    .unwrap_or("solid");
-                format!("Edit rejected: overlaps {name}")
-            } else {
-                format!("Edit rejected: {e}")
+            return Err(match e {
+                PhysicsEditError2d::Blocked { blocker, .. } => {
+                    let name = self
+                        .author
+                        .handles
+                        .iter()
+                        .find_map(|(id, (_, c))| {
+                            (probe.handles.collider(*c).ok() == Some(blocker))
+                                .then_some(self.doc.objects[id].name.as_str())
+                        })
+                        .unwrap_or("solid");
+                    format!("Edit rejected: overlaps {name}")
+                }
+                PhysicsEditError2d::Work(PhysicsError::SimulationLimit(
+                    "physics edit clearance checks",
+                )) => "Edit rejected: object clearance check limit reached. Select fewer objects if they can move separately.".into(),
+                _ => format!("Edit rejected: {e}"),
             });
         }
         Ok(doc)
@@ -1086,6 +1090,41 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn group_clearance_reports_budget_and_accounts_for_sensors() {
+        let mut grid = Document::empty();
+        for index in 0..LIMIT {
+            let mut object = Object::platform("Box", [(index % 64) as f64, (index / 64) as f64]);
+            object.kind = BodyKind::Dynamic;
+            object.half = [0.18; 2];
+            grid.objects.insert(index, object);
+        }
+        let mut scene = Scene::new();
+        for (count, sensor, expected) in [
+            (244, false, "commit-gesture"),
+            (245, false, "reject-gesture"),
+            (245, true, "commit-gesture"),
+        ] {
+            grid.objects.get_mut(&0).unwrap().sensor = sensor;
+            scene.replace(grid.clone()).unwrap();
+            scene.choose((0..count).collect(), 0);
+            scene.begin_manipulation(ToolMode::Translate);
+            let mut pose = scene.actual();
+            pose.position[0] += 0.15;
+            scene.preview(pose, scene.draft.half);
+            assert_eq!(scene.finish_manipulation(), Some(expected));
+            if expected == "commit-gesture" {
+                assert_eq!(scene.history(), 1);
+                scene.undo();
+            } else {
+                assert!(scene.status.contains("clearance check limit"));
+                assert!(scene.status.contains("Select fewer objects"));
+            }
+            assert_eq!(scene.history(), 0);
+            assert_eq!(scene.doc, grid);
+        }
+    }
     #[test]
     fn group_atomic_failure_and_restoration() {
         let mut s = Scene::new();
