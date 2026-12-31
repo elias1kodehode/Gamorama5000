@@ -3,9 +3,9 @@ use std::error::Error;
 use std::fmt;
 
 use crate::ecs::{EntityError, RegistrationError};
-use crate::scene::{ComponentKey, SceneEntityId};
+use crate::scene::{ComponentKey, SceneEntityId, SceneError};
 
-use super::MissingEntityReference;
+use super::{MissingEntityReference, UnmappedEntityReference};
 
 /// A codec declaration was rejected before registration.
 #[derive(Debug)]
@@ -130,6 +130,94 @@ impl Error for DecodeError {
     }
 }
 
+/// An application encoder could not serialize a runtime component into a payload.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum EncodeError {
+    InvalidValue {
+        message: String,
+        source: Option<Box<dyn Error>>,
+    },
+    UnmappedReference(UnmappedEntityReference),
+}
+
+impl EncodeError {
+    /// Report an unencodable component value with an application-specific message.
+    pub fn invalid_value(message: impl Into<String>) -> Self {
+        Self::InvalidValue {
+            message: message.into(),
+            source: None,
+        }
+    }
+
+    /// Report an unencodable component value and retain an underlying error.
+    pub fn invalid_value_with_source(
+        message: impl Into<String>,
+        source: impl Error + 'static,
+    ) -> Self {
+        Self::InvalidValue {
+            message: message.into(),
+            source: Some(Box::new(source)),
+        }
+    }
+}
+
+impl From<UnmappedEntityReference> for EncodeError {
+    fn from(error: UnmappedEntityReference) -> Self {
+        Self::UnmappedReference(error)
+    }
+}
+
+impl fmt::Display for EncodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidValue { message, source } => {
+                write!(f, "unencodable component value: {message}")?;
+                if let Some(source) = source {
+                    write!(f, ": {source}")?;
+                }
+                Ok(())
+            }
+            Self::UnmappedReference(error) => error.fmt(f),
+        }
+    }
+}
+
+impl Error for EncodeError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::InvalidValue { source, .. } => source.as_deref(),
+            Self::UnmappedReference(error) => Some(error),
+        }
+    }
+}
+
+/// Failure while capturing a runtime ECS/physics scene back into a [`SceneDocument`].
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum SceneEncodeError {
+    Codec(SceneCodecError),
+    Document(SceneError),
+}
+
+impl fmt::Display for SceneEncodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Codec(error) => write!(f, "encoding scene component: {error}"),
+            Self::Document(error) => write!(f, "assembling encoded scene document: {error}"),
+        }
+    }
+}
+
+impl Error for SceneEncodeError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Codec(error) => Some(error),
+            Self::Document(error) => Some(error),
+        }
+    }
+}
+
 /// The failed phase and reason for a scene codec operation.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -138,6 +226,7 @@ pub enum SceneCodecErrorKind {
     UnsupportedVersion { expected: u32 },
     ComponentRegistration(RegistrationError),
     Decode(DecodeError),
+    Encode(EncodeError),
     TargetAccess(EntityError),
     ReconstructionConflict,
     ComponentInsertion(EntityError),
@@ -154,6 +243,7 @@ impl fmt::Display for SceneCodecErrorKind {
                 write!(f, "ECS component registration failed: {error}")
             }
             Self::Decode(error) => write!(f, "decoding failed: {error}"),
+            Self::Encode(error) => write!(f, "encoding failed: {error}"),
             Self::TargetAccess(error) => {
                 write!(f, "could not inspect reconstruction target: {error}")
             }
@@ -197,6 +287,7 @@ impl Error for SceneCodecError {
         match &self.kind {
             SceneCodecErrorKind::ComponentRegistration(error) => Some(error),
             SceneCodecErrorKind::Decode(error) => Some(error),
+            SceneCodecErrorKind::Encode(error) => Some(error),
             SceneCodecErrorKind::TargetAccess(error)
             | SceneCodecErrorKind::ComponentInsertion(error) => Some(error),
             _ => None,

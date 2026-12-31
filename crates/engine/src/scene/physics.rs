@@ -6,18 +6,24 @@ use std::time::{Duration, Instant};
 
 use crate::ecs::Entity;
 use crate::physics::runtime::{PhysicsRuntime2d, PresentationScale2d, RuntimeError};
-use crate::physics::{BodyDesc2d, BodyId, ColliderDesc2d, StepConfig2d};
+use crate::physics::{
+    BodyDesc2d, BodyId, BodyKind, BodyMode2d, ColliderDesc2d, PhysicsError, PhysicsWorld2d,
+    StepConfig2d,
+};
 
 use super::instance::find_binding;
 use super::{
-    CodecRegistrationError, ComponentKey, DecodeError, EntityResolver, SceneCodecs, SceneDocument,
-    SceneEntityId, SceneInstantiationError, instantiate,
+    CodecRegistrationError, ComponentKey, ComponentRecord, DecodeError, EncodeError,
+    EntityResolver, SceneCodecError, SceneCodecErrorKind, SceneCodecs, SceneDocument,
+    SceneEncodeError, SceneEntityId, SceneInstantiationError, SceneLimits, instantiate,
 };
 
 #[cfg(feature = "scene-json")]
 mod json;
 #[cfg(feature = "scene-json")]
-pub use json::register_json_body_codec;
+pub use json::{
+    decode_json_body, encode_json_body, encode_physics_json_scene, register_json_body_codec,
+};
 
 #[cfg(test)]
 mod tests;
@@ -31,6 +37,56 @@ pub const BODY_VERSION: u32 = 1;
 pub struct AuthoredBody2d {
     pub body: BodyDesc2d,
     pub collider: Option<ColliderDesc2d>,
+    /// Optional application-owned body tag (defaults to `0`).
+    pub user_data: u64,
+}
+
+impl AuthoredBody2d {
+    /// Construct an authored body description with default `user_data` (`0`).
+    pub fn new(body: BodyDesc2d, collider: Option<ColliderDesc2d>) -> Self {
+        Self {
+            body,
+            collider,
+            user_data: 0,
+        }
+    }
+
+    /// Set the optional application-owned `u64` body tag.
+    pub fn with_user_data(mut self, user_data: u64) -> Self {
+        self.user_data = user_data;
+        self
+    }
+
+    /// Capture a live body (and optional attached collider) from `world` into
+    /// an authored description, preserving pose, velocity, mass, collider, and
+    /// `user_data` tags.
+    pub fn from_world(world: &PhysicsWorld2d, id: BodyId) -> Result<Self, PhysicsError> {
+        let state = world.body(id)?;
+        let mode = match state.kind {
+            BodyKind::Static => BodyMode2d::Static,
+            BodyKind::Kinematic => BodyMode2d::Kinematic {
+                velocity: state.velocity,
+            },
+            BodyKind::Dynamic => BodyMode2d::Dynamic {
+                velocity: state.velocity,
+                mass: state
+                    .mass
+                    .expect("dynamic body state carries mass properties"),
+            },
+        };
+        let collider = match state.collider {
+            Some(collider_id) => Some(world.collider(collider_id)?.desc),
+            None => None,
+        };
+        Ok(Self {
+            body: BodyDesc2d {
+                pose: state.pose,
+                mode,
+            },
+            collider,
+            user_data: state.user_data,
+        })
+    }
 }
 
 /// Register the reserved physics component for an application-owned payload format.
@@ -105,6 +161,7 @@ impl Error for PhysicsSceneError {
 /// invalidate authored bindings, but does not rebind them to replacement slots.
 pub struct PhysicsSceneInstance {
     bindings: Vec<(SceneEntityId, Entity)>,
+    last_entity_id: u32,
     runtime: PhysicsRuntime2d,
 }
 
@@ -126,6 +183,50 @@ impl PhysicsSceneInstance {
     pub fn body_for(&self, id: SceneEntityId) -> Option<BodyId> {
         self.runtime.body_for(self.resolve(id)?)
     }
+}
+
+/// Capture all live bound entities of a [`PhysicsSceneInstance`] back into a
+/// checked [`SceneDocument`], encoding both bidirectional ECS codecs and live
+/// `gamorama5000.physics_body2d` bodies (including `user_data` tags).
+pub fn encode_physics_scene<P>(
+    instance: &PhysicsSceneInstance,
+    codecs: &SceneCodecs<P>,
+    encode_body: impl Fn(&AuthoredBody2d) -> Result<P, EncodeError>,
+    limits: SceneLimits,
+) -> Result<SceneDocument<P>, SceneEncodeError> {
+    let body_key = ComponentKey::new(BODY_KEY).expect("fixed physics component key");
+    codecs.encode_world_with_extra(
+        instance.runtime.ecs(),
+        &instance.bindings,
+        instance.last_entity_id,
+        limits,
+        |id, entity, _| {
+            let Some(body_id) = instance.runtime.body_for(entity) else {
+                return Ok(None);
+            };
+            let authored = AuthoredBody2d::from_world(instance.runtime.physics(), body_id)
+                .map_err(|err| SceneCodecError {
+                    entity: Some(id),
+                    key: body_key.clone(),
+                    version: BODY_VERSION,
+                    kind: SceneCodecErrorKind::Encode(EncodeError::invalid_value_with_source(
+                        "could not inspect bound physics body",
+                        err,
+                    )),
+                })?;
+            let payload = encode_body(&authored).map_err(|err| SceneCodecError {
+                entity: Some(id),
+                key: body_key.clone(),
+                version: BODY_VERSION,
+                kind: SceneCodecErrorKind::Encode(err),
+            })?;
+            Ok(Some(ComponentRecord {
+                key: body_key.clone(),
+                version: BODY_VERSION,
+                payload,
+            }))
+        },
+    )
 }
 
 /// Instantiation timings. Generic ECS staging includes schema validation and
@@ -154,9 +255,9 @@ pub struct PhysicsSceneTimings {
 /// let mut document = SceneDocument::new();
 /// let floor = document.create_entity()?;
 /// document.add_component(floor, ComponentRecord { key: ComponentKey::new(BODY_KEY)?,
-///     version: BODY_VERSION, payload: AuthoredBody2d {
-///         body: BodyDesc2d { pose: Pose2d::default(), mode: BodyMode2d::Static }, collider: None,
-///     },
+///     version: BODY_VERSION, payload: AuthoredBody2d::new(
+///         BodyDesc2d { pose: Pose2d::default(), mode: BodyMode2d::Static }, None,
+///     ),
 /// })?;
 /// let scene = instantiate_physics(&document, &codecs, PhysicsSceneConfig::default())?;
 /// let handle = scene.body_for(floor).unwrap();
@@ -187,7 +288,7 @@ fn build<P>(
     profile: bool,
 ) -> Result<(PhysicsSceneInstance, PhysicsSceneTimings), PhysicsSceneError> {
     let start = profile.then(Instant::now);
-    let (ecs, bindings) = instantiate(document, codecs)
+    let (ecs, bindings, last_entity_id) = instantiate(document, codecs)
         .map_err(PhysicsSceneError::Scene)?
         .into_parts();
     let mut times = PhysicsSceneTimings {
@@ -216,7 +317,7 @@ fn build<P>(
         };
         let phase = profile.then(Instant::now);
         let body = runtime
-            .create_body(authored.body)
+            .create_body(authored.body.with_user_data(authored.user_data))
             .map_err(|e| at("create body", RuntimeError::Physics(e)))?;
         if let Some(collider) = authored.collider {
             runtime
@@ -231,7 +332,14 @@ fn build<P>(
         times.association += elapsed(phase);
     }
     times.total = elapsed(start);
-    Ok((PhysicsSceneInstance { bindings, runtime }, times))
+    Ok((
+        PhysicsSceneInstance {
+            bindings,
+            last_entity_id,
+            runtime,
+        },
+        times,
+    ))
 }
 
 fn elapsed(start: Option<Instant>) -> Duration {

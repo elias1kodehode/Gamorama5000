@@ -10,8 +10,8 @@ use crate::scene::ComponentRecord;
 use super::*;
 
 fn ball(p: [f64; 2]) -> AuthoredBody2d {
-    AuthoredBody2d {
-        body: BodyDesc2d {
+    AuthoredBody2d::new(
+        BodyDesc2d {
             pose: Pose2d {
                 position: p,
                 angle: 0.0,
@@ -24,23 +24,23 @@ fn ball(p: [f64; 2]) -> AuthoredBody2d {
                 },
             },
         },
-        collider: Some(ColliderDesc2d::new(Shape2d::Circle { radius: 0.5 })),
-    }
+        Some(ColliderDesc2d::new(Shape2d::Circle { radius: 0.5 })),
+    )
 }
 
 fn floor() -> AuthoredBody2d {
-    AuthoredBody2d {
-        body: BodyDesc2d {
+    AuthoredBody2d::new(
+        BodyDesc2d {
             pose: Pose2d {
                 position: [0.0, -0.5],
                 angle: 0.0,
             },
             mode: BodyMode2d::Static,
         },
-        collider: Some(ColliderDesc2d::new(Shape2d::Box {
+        Some(ColliderDesc2d::new(Shape2d::Box {
             half_extents: [8.0, 0.5],
         })),
-    }
+    )
 }
 
 fn component<P>(payload: P) -> ComponentRecord<P> {
@@ -509,6 +509,209 @@ mod json {
                     .runtime()
                     .presentation(replay.resolve(row.id).unwrap())
             );
+        }
+    }
+
+    #[test]
+    fn json_user_data_defaults_validates_and_round_trips_through_physics_world() {
+        use crate::scene::SceneLimits;
+        use crate::scene::json::encode_json_compact;
+
+        // Omitted user_data defaults to 0 on both body and collider.
+        let omitted = one(
+            r#"{"mode":"static","collider":{"shape":"circle","radius":0.5}}"#,
+            1,
+        );
+        let omitted_scene =
+            instantiate_physics(&omitted, &codecs(), PhysicsSceneConfig::default()).unwrap();
+        let e1 = SceneEntityId::new(1).unwrap();
+        let b1 = omitted_scene.body_for(e1).unwrap();
+        let w1 = omitted_scene.runtime().physics();
+        assert_eq!(w1.body_user_data(b1).unwrap(), 0);
+        let c1 = w1.body(b1).unwrap().collider.unwrap();
+        assert_eq!(w1.collider_user_data(c1).unwrap(), 0);
+
+        // Invalid user_data values on body or collider fail with contextual errors.
+        for bad in [
+            r#"{"mode":"static","user_data":-1}"#,
+            r#"{"mode":"static","user_data":"bumper"}"#,
+            r#"{"mode":"static","user_data":1.5}"#,
+            r#"{"mode":"static","collider":{"shape":"circle","radius":0.5,"user_data":-2}}"#,
+            r#"{"mode":"static","collider":{"shape":"circle","radius":0.5,"user_data":true}}"#,
+        ] {
+            let msg = instantiate_physics(&one(bad, 1), &codecs(), PhysicsSceneConfig::default())
+                .err()
+                .unwrap()
+                .to_string();
+            assert!(msg.contains("user_data"), "{msg}");
+        }
+
+        // Tagged static bumper, kinematic flipper, and dynamic ball with custom ECS component.
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        struct Label(String);
+
+        let mut full_codecs = SceneCodecs::<JsonValue>::new();
+        register_json_body_codec(&mut full_codecs).unwrap();
+        let label_key = ComponentKey::new("demo.label").unwrap();
+        full_codecs
+            .register_bidirectional::<Label>(
+                label_key.clone(),
+                1,
+                |value, _| {
+                    value
+                        .as_str()
+                        .map(|s| Label(s.to_owned()))
+                        .ok_or_else(|| DecodeError::invalid_payload("expected string label"))
+                },
+                |label, _| Ok(JsonValue::String(label.0.clone())),
+            )
+            .unwrap();
+
+        let source = br#"{
+            "format_version": 1,
+            "last_entity_id": 5,
+            "entities": [
+                {
+                    "id": 1,
+                    "components": [
+                        {"key": "demo.label", "version": 1, "data": "bumper"},
+                        {"key": "gamorama5000.physics_body2d", "version": 1, "data": {
+                            "mode": "static",
+                            "position": [1.5, 2.0],
+                            "user_data": 1001,
+                            "collider": {
+                                "shape": "circle",
+                                "radius": 0.4,
+                                "restitution": 0.95,
+                                "user_data": 9001
+                            }
+                        }}
+                    ]
+                },
+                {
+                    "id": 2,
+                    "components": [
+                        {"key": "demo.label", "version": 1, "data": "drain_sensor"},
+                        {"key": "gamorama5000.physics_body2d", "version": 1, "data": {
+                            "mode": "kinematic",
+                            "position": [0.0, -4.0],
+                            "angle": 0.25,
+                            "linear_velocity": [0.5, 0.0],
+                            "angular_velocity": -0.25,
+                            "user_data": 18446744073709551615,
+                            "collider": {
+                                "shape": "box",
+                                "half_extents": [2.0, 0.25],
+                                "sensor": true,
+                                "category": 8,
+                                "mask": 3,
+                                "user_data": 42
+                            }
+                        }}
+                    ]
+                },
+                {
+                    "id": 4,
+                    "components": [
+                        {"key": "demo.label", "version": 1, "data": "ball"},
+                        {"key": "gamorama5000.physics_body2d", "version": 1, "data": {
+                            "mode": "dynamic",
+                            "position": [0.0, 1.0],
+                            "linear_velocity": [1.0, -2.0],
+                            "mass": 0.5,
+                            "bare_inertia": 0.25,
+                            "user_data": 7,
+                            "collider": {
+                                "shape": "circle",
+                                "radius": 0.25,
+                                "friction": 0.1,
+                                "restitution": 0.8,
+                                "user_data": 77
+                            }
+                        }}
+                    ]
+                }
+            ]
+        }"#;
+
+        let limits = JsonSceneLimits::default();
+        let doc_in = parse_json(source, limits).unwrap();
+        let inst =
+            instantiate_physics(&doc_in, &full_codecs, PhysicsSceneConfig::default()).unwrap();
+        let world = inst.runtime().physics();
+
+        let id1 = SceneEntityId::new(1).unwrap();
+        let id2 = SceneEntityId::new(2).unwrap();
+        let id4 = SceneEntityId::new(4).unwrap();
+        let body1 = inst.body_for(id1).unwrap();
+        let body2 = inst.body_for(id2).unwrap();
+        let body4 = inst.body_for(id4).unwrap();
+
+        assert_eq!(world.body_user_data(body1).unwrap(), 1001);
+        assert_eq!(
+            world
+                .collider_user_data(world.body(body1).unwrap().collider.unwrap())
+                .unwrap(),
+            9001
+        );
+        assert_eq!(world.body_user_data(body2).unwrap(), u64::MAX);
+        assert_eq!(
+            world
+                .collider_user_data(world.body(body2).unwrap().collider.unwrap())
+                .unwrap(),
+            42
+        );
+        assert_eq!(world.body_user_data(body4).unwrap(), 7);
+        assert_eq!(
+            world
+                .collider_user_data(world.body(body4).unwrap().collider.unwrap())
+                .unwrap(),
+            77
+        );
+
+        // Encode live PhysicsSceneInstance back to JsonSceneDocument, then encode -> decode -> encode.
+        let captured = encode_physics_json_scene(&inst, &full_codecs, SceneLimits::default())
+            .expect("capture physics scene to document");
+        assert_eq!(captured.last_entity_id(), 5);
+
+        let pretty1 = encode_json(&captured, limits).unwrap();
+        let reparsed_pretty = parse_json(&pretty1, limits).unwrap();
+        let pretty2 = encode_json(&reparsed_pretty, limits).unwrap();
+        assert_eq!(pretty1, pretty2);
+
+        let compact1 = encode_json_compact(&captured, limits).unwrap();
+        let reparsed_compact = parse_json(&compact1, limits).unwrap();
+        let compact2 = encode_json_compact(&reparsed_compact, limits).unwrap();
+        assert_eq!(compact1, compact2);
+        assert!(!compact1.contains(&b'\n'));
+
+        // Re-instantiate from the round-tripped JSON and verify every body, collider, and user_data matches.
+        let reinst = instantiate_physics(
+            &reparsed_compact,
+            &full_codecs,
+            PhysicsSceneConfig::default(),
+        )
+        .unwrap();
+        for id in [id1, id2, id4] {
+            let e_a = inst.resolve(id).unwrap();
+            let e_b = reinst.resolve(id).unwrap();
+            assert_eq!(
+                inst.runtime().ecs().get::<Label>(e_a).unwrap(),
+                reinst.runtime().ecs().get::<Label>(e_b).unwrap()
+            );
+            let a =
+                AuthoredBody2d::from_world(inst.runtime().physics(), inst.body_for(id).unwrap())
+                    .unwrap();
+            let b = AuthoredBody2d::from_world(
+                reinst.runtime().physics(),
+                reinst.body_for(id).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(a, b);
+            let payload_a = encode_json_body(&a).unwrap();
+            let decoded_a = decode_json_body(&payload_a).unwrap();
+            assert_eq!(decoded_a, a);
+            assert_eq!(encode_json_body(&decoded_a).unwrap(), payload_a);
         }
     }
 }

@@ -51,3 +51,47 @@ impl fmt::Display for MissingEntityReference {
 }
 
 impl Error for MissingEntityReference {}
+
+/// Read-only reverse entity lookup scoped to a scene encoding pass.
+///
+/// Maps live ECS [`Entity`] handles back to their persistent authored
+/// [`SceneEntityId`]s so components referencing other entities round-trip
+/// cleanly into authored documents.
+pub struct EntityEncoder<'a> {
+    lookup: &'a dyn Fn(Entity) -> Option<SceneEntityId>,
+}
+
+impl<'a> EntityEncoder<'a> {
+    pub(in crate::scene) fn new(lookup: &'a dyn Fn(Entity) -> Option<SceneEntityId>) -> Self {
+        Self { lookup }
+    }
+
+    /// Return the persistent authored ID associated with `entity`, if present.
+    pub fn lookup(&self, entity: Entity) -> Option<SceneEntityId> {
+        (self.lookup)(entity)
+    }
+
+    /// Resolve a runtime entity handle or report an unmapped reference target.
+    pub fn require(&self, entity: Entity) -> Result<SceneEntityId, UnmappedEntityReference> {
+        self.lookup(entity)
+            .ok_or(UnmappedEntityReference { target: entity })
+    }
+}
+
+/// A runtime entity reference has no persistent scene ID in the encoding scope.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnmappedEntityReference {
+    pub target: Entity,
+}
+
+impl fmt::Display for UnmappedEntityReference {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "runtime entity {:?} has no persistent scene identity",
+            self.target
+        )
+    }
+}
+
+impl Error for UnmappedEntityReference {}

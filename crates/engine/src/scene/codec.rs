@@ -1,20 +1,31 @@
 //! Scene schema registration and typed ECS reconstruction.
 
 use std::any::TypeId;
+use std::collections::HashMap;
 use std::num::NonZeroU32;
 
 use crate::ecs::{Component, Entity, RegistrationError, World};
 
-use super::{ComponentKey, ComponentRecord, SceneDocument, SceneEntityId};
+use super::{
+    ComponentKey, ComponentRecord, SceneDocument, SceneEntity, SceneEntityId, SceneInstance,
+    SceneLimits,
+};
 
 mod error;
 mod resolver;
 
-pub use error::{CodecRegistrationError, DecodeError, SceneCodecError, SceneCodecErrorKind};
-pub use resolver::{EntityResolver, MissingEntityReference};
+pub use error::{
+    CodecRegistrationError, DecodeError, EncodeError, SceneCodecError, SceneCodecErrorKind,
+    SceneEncodeError,
+};
+pub use resolver::{
+    EntityEncoder, EntityResolver, MissingEntityReference, UnmappedEntityReference,
+};
 
 type Reconstruct<P> =
     dyn Fn(&mut World, Entity, &P, &EntityResolver<'_>) -> Result<(), SceneCodecErrorKind>;
+type Extract<P> =
+    dyn Fn(&World, Entity, &EntityEncoder<'_>) -> Result<Option<P>, SceneCodecErrorKind>;
 
 struct Codec<P> {
     key: ComponentKey,
@@ -22,6 +33,7 @@ struct Codec<P> {
     component_type: TypeId,
     register: fn(&mut World) -> Result<(), RegistrationError>,
     reconstruct: Box<Reconstruct<P>>,
+    extract: Option<Box<Extract<P>>>,
 }
 
 /// Application-defined schemas that can reconstruct concrete ECS components.
@@ -108,6 +120,30 @@ impl<P> SceneCodecs<P> {
         self.register_with_reserve(key, version, decode, 1)
     }
 
+    /// Register a bidirectional codec for component type `T`, enabling both
+    /// instantiation (`decode`) and runtime capture (`encode`) via
+    /// [`Self::encode_instance`] and [`Self::encode_world`].
+    pub fn register_bidirectional<T: Component>(
+        &mut self,
+        key: ComponentKey,
+        version: u32,
+        decode: impl Fn(&P, &EntityResolver<'_>) -> Result<T, DecodeError> + 'static,
+        encode: impl Fn(&T, &EntityEncoder<'_>) -> Result<P, EncodeError> + 'static,
+    ) -> Result<(), CodecRegistrationError> {
+        let extract: Box<Extract<P>> = Box::new(move |world, entity, encoder| {
+            let Some(value) = world
+                .get::<T>(entity)
+                .map_err(SceneCodecErrorKind::TargetAccess)?
+            else {
+                return Ok(None);
+            };
+            encode(value, encoder)
+                .map(Some)
+                .map_err(SceneCodecErrorKind::Encode)
+        });
+        self.register_schema(key, version, decode, Some(extract), 1, false)
+    }
+
     fn register_with_reserve<T: Component>(
         &mut self,
         key: ComponentKey,
@@ -115,7 +151,7 @@ impl<P> SceneCodecs<P> {
         decode: impl Fn(&P, &EntityResolver<'_>) -> Result<T, DecodeError> + 'static,
         additional: usize,
     ) -> Result<(), CodecRegistrationError> {
-        self.register_schema(key, version, decode, additional, false)
+        self.register_schema(key, version, decode, None, additional, false)
     }
 
     pub(super) fn register_engine<T: Component>(
@@ -124,7 +160,7 @@ impl<P> SceneCodecs<P> {
         version: u32,
         decode: impl Fn(&P, &EntityResolver<'_>) -> Result<T, DecodeError> + 'static,
     ) -> Result<(), CodecRegistrationError> {
-        self.register_schema(key, version, decode, 1, true)
+        self.register_schema(key, version, decode, None, 1, true)
     }
 
     fn register_schema<T: Component>(
@@ -132,6 +168,7 @@ impl<P> SceneCodecs<P> {
         key: ComponentKey,
         version: u32,
         decode: impl Fn(&P, &EntityResolver<'_>) -> Result<T, DecodeError> + 'static,
+        extract: Option<Box<Extract<P>>>,
         additional: usize,
         engine: bool,
     ) -> Result<(), CodecRegistrationError> {
@@ -181,6 +218,7 @@ impl<P> SceneCodecs<P> {
                         .map_err(SceneCodecErrorKind::ComponentInsertion)?;
                     Ok(())
                 }),
+                extract,
             },
         );
         Ok(())
@@ -211,6 +249,99 @@ impl<P> SceneCodecs<P> {
             }
         }
         Ok(())
+    }
+
+    /// Encode all live bound entities of a [`SceneInstance`] back into a
+    /// checked [`SceneDocument`] using every codec registered with
+    /// [`Self::register_bidirectional`].
+    ///
+    /// Entities and component records are emitted in canonical ID and key
+    /// order, and `last_entity_id` preserves the source document's high-water
+    /// mark.
+    pub fn encode_instance(
+        &self,
+        instance: &SceneInstance,
+        limits: SceneLimits,
+    ) -> Result<SceneDocument<P>, SceneEncodeError> {
+        self.encode_world(
+            instance.world(),
+            instance.bindings(),
+            instance.last_entity_id(),
+            limits,
+        )
+    }
+
+    /// Encode a set of `(SceneEntityId, Entity)` bindings from `world` into a
+    /// checked [`SceneDocument`] using every bidirectional codec in this
+    /// registry. Dead entities in `bindings` are skipped.
+    pub fn encode_world(
+        &self,
+        world: &World,
+        bindings: &[(SceneEntityId, Entity)],
+        last_entity_id: u32,
+        limits: SceneLimits,
+    ) -> Result<SceneDocument<P>, SceneEncodeError> {
+        self.encode_world_with_extra(world, bindings, last_entity_id, limits, |_, _, _| Ok(None))
+    }
+
+    pub(super) fn encode_world_with_extra(
+        &self,
+        world: &World,
+        bindings: &[(SceneEntityId, Entity)],
+        last_entity_id: u32,
+        limits: SceneLimits,
+        mut extra: impl FnMut(
+            SceneEntityId,
+            Entity,
+            &EntityEncoder<'_>,
+        ) -> Result<Option<ComponentRecord<P>>, SceneCodecError>,
+    ) -> Result<SceneDocument<P>, SceneEncodeError> {
+        let mut live: Vec<(SceneEntityId, Entity)> = bindings
+            .iter()
+            .copied()
+            .filter(|&(_, entity)| world.is_alive(entity))
+            .collect();
+        live.sort_unstable_by_key(|&(id, _)| id);
+
+        let mut reverse = HashMap::with_capacity(live.len());
+        for &(id, entity) in &live {
+            reverse.insert(entity, id);
+        }
+        let lookup = |entity: Entity| reverse.get(&entity).copied();
+        let encoder = EntityEncoder::new(&lookup);
+
+        let mut entities = Vec::with_capacity(live.len());
+        let mut max_id = last_entity_id;
+        for &(id, entity) in &live {
+            max_id = max_id.max(id.get());
+            let mut components = Vec::new();
+            for codec in &self.codecs {
+                let Some(extract) = &codec.extract else {
+                    continue;
+                };
+                if let Some(payload) = extract(world, entity, &encoder).map_err(|kind| {
+                    SceneEncodeError::Codec(SceneCodecError {
+                        entity: Some(id),
+                        key: codec.key.clone(),
+                        version: codec.version.get(),
+                        kind,
+                    })
+                })? {
+                    components.push(ComponentRecord {
+                        key: codec.key.clone(),
+                        version: codec.version.get(),
+                        payload,
+                    });
+                }
+            }
+            if let Some(record) = extra(id, entity, &encoder).map_err(SceneEncodeError::Codec)? {
+                components.push(record);
+            }
+            entities.push(SceneEntity { id, components });
+        }
+
+        SceneDocument::from_records(SceneDocument::<P>::FORMAT_VERSION, max_id, entities, limits)
+            .map_err(SceneEncodeError::Document)
     }
 
     pub(super) fn register_components(&self, world: &mut World) -> Result<(), SceneCodecError> {

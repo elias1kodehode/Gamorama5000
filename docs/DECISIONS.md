@@ -881,6 +881,28 @@ game development workflow:
   builds remain zero-warning and CPU-only `build_headless` / `run_headless`
   execution incurs no GPU startup cost.
 
+## 013C Bidirectional `scene/json`, physics `user_data` schema, and AI authoring guide
+
+- **Deterministic pretty & compact JSON encoding:** Retain deterministic,
+  sorted-key pretty output in `scene::json::encode_json` and add
+  `scene::json::encode_json_compact` sharing the same depth/byte validation
+  and key-sorted wire serializer.
+- **Bidirectional `SceneCodecs` and live physics capture:** Add
+  `SceneCodecs::register_bidirectional`, `EntityEncoder`, `EncodeError`,
+  `SceneEncodeError`, `encode_instance`, and `encode_world` without changing
+  existing decode-only `register` callers. Add `AuthoredBody2d::from_world`,
+  `decode_json_body`, `encode_json_body`, `encode_physics_scene`, and
+  `encode_physics_json_scene` so live ECS and physics scenes round-trip cleanly
+  into deterministic JSON documents.
+- **Authored physics `user_data`:** Add optional `user_data: u64` (defaulting
+  to `0` when omitted) to `AuthoredBody2d` and the version 1 JSON physics
+  schema on both body and collider objects, preserving tags through
+  `instantiate_physics` into `PhysicsWorld2d` and back on encode.
+- **AI authoring guide:** Publish [AI Game Authoring Guide](AI_GAME_GUIDE.md)
+  covering `AppBuilder`, `PhysicsWorld2d` + `queries()`, headless visual
+  verification (`HeadlessApp` + `HeadlessRenderer`), bidirectional `scene/json`,
+  and feature/coordinate conventions for `013D` dogfooding.
+
 ## Future proposals
 
 Procedural audio extensions and explicit backend replacement remain

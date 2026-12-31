@@ -160,10 +160,10 @@ remains frozen as a human editor during this phase.
 
 | Stage | Scope | Status |
 | --- | --- | --- |
-| 013A — API simplification | Unify the 12 `run*` entrypoints behind a composable `AppBuilder` with configurable update cadence (`013A.1`), followed by runtime texture lifecycle ergonomics and physics user-data ergonomics (`013A.2`). | `013A.1` approved & implemented; `013A.2` planned |
-| 013B — Headless & visual AI feedback loop | Headless/offscreen execution mode, deterministic frame stepping, and automated screenshot/state capture so agents can visually verify rendered games without a live desktop session. | Planned |
-| 013C — Bidirectional `scene/json` & starter kit | Round-trip runtime serialization/deserialization on `scene/json` plus a minimal, well-documented starter template demonstrating idiomatic game structure. | Planned |
-| 013D — AI dogfooding | Build and verify a complete 2D game through the public API, declarative scenes, and headless visual loop to uncover and close remaining ergonomic gaps. | Planned |
+| 013A — API simplification | Unify the 12 `run*` entrypoints behind a composable `AppBuilder` with configurable update cadence (`013A.1`), followed by physics `u64` user-data tags and unified `PhysicsQueries` facade (`013A.2`). | `013A.1` & `013A.2` implemented |
+| 013B — Headless & visual AI feedback loop | Deterministic CPU-only `HeadlessApp` + `InputScript` (`013B.1`) and opt-in `HeadlessRenderer` offscreen GPU RGBA8/PNG capture (`013B.2`) so agents can visually verify rendered games without a live desktop session. | `013B.1` & `013B.2` implemented |
+| 013C — Bidirectional `scene/json` & AI authoring guide | Round-trip `scene/json` encoding (pretty + compact), bidirectional `SceneCodecs`, authored physics `user_data`, live physics scene capture, and concise [AI Game Authoring Guide](AI_GAME_GUIDE.md). | `013C` implemented |
+| 013D — AI dogfooding | Build and verify a complete 2D game through the public API, declarative scenes, and headless visual loop to uncover and close remaining ergonomic gaps. | Next |
 
 [Windows smoke check](../README.md#manual-windows-smoke-check)
 

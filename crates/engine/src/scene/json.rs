@@ -61,7 +61,7 @@ pub use error::{JsonFileOperation, JsonParseIssue, JsonRecordLocation, JsonScene
 pub use file::{read_json, write_json, write_json_new};
 pub use parse::parse_json;
 pub use serde_json::{Number as JsonNumber, Value as JsonValue};
-pub use write::encode_json;
+pub use write::{encode_json, encode_json_compact};
 
 use super::{SceneDocument, SceneLimits};
 

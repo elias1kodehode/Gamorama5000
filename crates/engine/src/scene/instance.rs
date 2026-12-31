@@ -16,6 +16,7 @@ pub use error::SceneInstantiationError;
 pub struct SceneInstance {
     world: World,
     bindings: Vec<(SceneEntityId, Entity)>,
+    last_entity_id: u32,
 }
 
 impl fmt::Debug for SceneInstance {
@@ -27,8 +28,16 @@ impl fmt::Debug for SceneInstance {
 }
 
 impl SceneInstance {
-    pub(super) fn into_parts(self) -> (World, Vec<(SceneEntityId, Entity)>) {
-        (self.world, self.bindings)
+    pub(super) fn into_parts(self) -> (World, Vec<(SceneEntityId, Entity)>, u32) {
+        (self.world, self.bindings, self.last_entity_id)
+    }
+
+    pub(super) fn bindings(&self) -> &[(SceneEntityId, Entity)] {
+        &self.bindings
+    }
+
+    pub(super) fn last_entity_id(&self) -> u32 {
+        self.last_entity_id
     }
 
     /// Borrow the runtime world.
@@ -180,7 +189,11 @@ fn instantiate_with_binding_capacity<P>(
         }
     }
 
-    Ok(SceneInstance { world, bindings })
+    Ok(SceneInstance {
+        world,
+        bindings,
+        last_entity_id: document.last_entity_id(),
+    })
 }
 
 #[cfg(test)]

@@ -36,8 +36,9 @@ pub mod json;
 pub mod physics;
 
 pub use codec::{
-    CodecRegistrationError, DecodeError, EntityResolver, MissingEntityReference, SceneCodecError,
-    SceneCodecErrorKind, SceneCodecs,
+    CodecRegistrationError, DecodeError, EncodeError, EntityEncoder, EntityResolver,
+    MissingEntityReference, SceneCodecError, SceneCodecErrorKind, SceneCodecs, SceneEncodeError,
+    UnmappedEntityReference,
 };
 pub use document::{ComponentRecord, SceneDocument, SceneEntity, SceneLimits};
 pub use error::{SceneError, SceneLimit};

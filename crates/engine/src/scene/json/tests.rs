@@ -611,3 +611,127 @@ fn unified_arbitrary_precision_is_rejected_before_payload_deserialization() {
         assert_eq!(single_payload(&document)["x"].as_u64(), Some(1));
     }
 }
+
+#[test]
+fn compact_encoding_is_deterministic_bounded_and_round_trips() {
+    use super::encode_json_compact;
+
+    let limits = JsonSceneLimits::default();
+    let input = r#"{
+        "format_version": 1,
+        "last_entity_id": 2,
+        "entities": [
+            {"id": 2, "components": [{"key": "demo.tag", "version": 1, "data": {"b": 2, "a": 1}}]},
+            {"id": 1, "components": [{"key": "demo.tag", "version": 1, "data": {"z": true, "m": "ok"}}]}
+        ]
+    }"#;
+    let doc = parse(input).unwrap();
+    let compact1 = encode_json_compact(&doc, limits).unwrap();
+    assert!(!compact1.contains(&b'\n'));
+    let reparsed = parse_json(&compact1, limits).unwrap();
+    let compact2 = encode_json_compact(&reparsed, limits).unwrap();
+    assert_eq!(compact1, compact2);
+    assert_eq!(
+        std::str::from_utf8(&compact1).unwrap(),
+        r#"{"format_version":1,"last_entity_id":2,"entities":[{"id":1,"components":[{"key":"demo.tag","version":1,"data":{"m":"ok","z":true}}]},{"id":2,"components":[{"key":"demo.tag","version":1,"data":{"a":1,"b":2}}]}]}"#
+    );
+
+    assert!(matches!(
+        encode_json_compact(
+            &doc,
+            JsonSceneLimits {
+                max_output_bytes: compact1.len() - 1,
+                ..limits
+            }
+        ),
+        Err(JsonSceneError::OutputLimit { .. })
+    ));
+}
+
+#[test]
+fn bidirectional_scene_codecs_round_trip_entities_and_references() {
+    use crate::ecs::Entity;
+    use crate::scene::{
+        DecodeError, EncodeError, SceneCodecErrorKind, SceneCodecs, SceneEncodeError, SceneLimits,
+        instantiate,
+    };
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct Score(u64);
+    #[derive(Debug, PartialEq, Eq)]
+    struct Link(Entity);
+
+    let mut codecs = SceneCodecs::<JsonValue>::new();
+    codecs
+        .register_bidirectional::<Score>(
+            ComponentKey::new("demo.score").unwrap(),
+            1,
+            |v, _| {
+                v.as_u64()
+                    .map(Score)
+                    .ok_or_else(|| DecodeError::invalid_payload("expected u64"))
+            },
+            |s, _| Ok(JsonValue::from(s.0)),
+        )
+        .unwrap();
+    codecs
+        .register_bidirectional::<Link>(
+            ComponentKey::new("demo.link").unwrap(),
+            1,
+            |v, resolver| {
+                let raw = v
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .and_then(|n| SceneEntityId::new(n).ok())
+                    .ok_or_else(|| DecodeError::invalid_payload("expected scene entity id"))?;
+                Ok(Link(resolver.require(raw)?))
+            },
+            |link, encoder| Ok(JsonValue::from(encoder.require(link.0)?.get())),
+        )
+        .unwrap();
+
+    let source = br#"{
+        "format_version": 1,
+        "last_entity_id": 4,
+        "entities": [
+            {"id": 1, "components": [
+                {"key": "demo.link", "version": 1, "data": 3},
+                {"key": "demo.score", "version": 1, "data": 10}
+            ]},
+            {"id": 3, "components": [
+                {"key": "demo.score", "version": 1, "data": 25}
+            ]}
+        ]
+    }"#;
+    let limits = JsonSceneLimits::default();
+    let doc = parse_json(source, limits).unwrap();
+    let mut inst = instantiate(&doc, &codecs).unwrap();
+    let e1 = inst.resolve(SceneEntityId::new(1).unwrap()).unwrap();
+    inst.world_mut().get_mut::<Score>(e1).unwrap().unwrap().0 = 99;
+
+    let captured = codecs
+        .encode_instance(&inst, SceneLimits::default())
+        .unwrap();
+    assert_eq!(captured.last_entity_id(), 4);
+    let bytes1 = encode_json(&captured, limits).unwrap();
+    let reparsed = parse_json(&bytes1, limits).unwrap();
+    assert_eq!(encode_json(&reparsed, limits).unwrap(), bytes1);
+
+    let reinst = instantiate(&reparsed, &codecs).unwrap();
+    let r1 = reinst.resolve(SceneEntityId::new(1).unwrap()).unwrap();
+    let r3 = reinst.resolve(SceneEntityId::new(3).unwrap()).unwrap();
+    assert_eq!(reinst.world().get::<Score>(r1).unwrap(), Some(&Score(99)));
+    assert_eq!(reinst.world().get::<Link>(r1).unwrap(), Some(&Link(r3)));
+
+    // Despawning target makes Link point to an unmapped runtime entity and fails encoding cleanly.
+    let e3 = inst.resolve(SceneEntityId::new(3).unwrap()).unwrap();
+    inst.world_mut().despawn(e3).unwrap();
+    assert!(matches!(
+        codecs.encode_instance(&inst, SceneLimits::default()),
+        Err(SceneEncodeError::Codec(err))
+            if matches!(
+                err.kind,
+                SceneCodecErrorKind::Encode(EncodeError::UnmappedReference(_))
+            )
+    ));
+}

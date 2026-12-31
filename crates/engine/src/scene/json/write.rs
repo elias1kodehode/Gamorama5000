@@ -19,6 +19,18 @@ pub fn encode_json(
     Ok(bytes)
 }
 
+/// Encode the authored document as deterministic, compact UTF-8 JSON without
+/// extra whitespace or a trailing newline.
+pub fn encode_json_compact(
+    document: &JsonSceneDocument,
+    limits: JsonSceneLimits,
+) -> Result<Vec<u8>, JsonSceneError> {
+    validate(document, limits)?;
+    let mut bytes = Vec::new();
+    emit_compact(&mut bytes, document, limits.max_output_bytes)?;
+    Ok(bytes)
+}
+
 pub(super) fn validate(
     document: &JsonSceneDocument,
     limits: JsonSceneLimits,
@@ -118,14 +130,35 @@ pub(super) fn emit(
     document: &JsonSceneDocument,
     maximum: usize,
 ) -> Result<(), JsonSceneError> {
+    emit_with(writer, document, maximum, true)
+}
+
+fn emit_compact(
+    writer: impl Write,
+    document: &JsonSceneDocument,
+    maximum: usize,
+) -> Result<(), JsonSceneError> {
+    emit_with(writer, document, maximum, false)
+}
+
+fn emit_with(
+    writer: impl Write,
+    document: &JsonSceneDocument,
+    maximum: usize,
+    pretty: bool,
+) -> Result<(), JsonSceneError> {
     let mut writer = BoundedWriter {
         inner: writer,
         written: 0,
         maximum,
         exceeded: None,
     };
-    let result = serde_json::to_writer_pretty(&mut writer, &WireDocument(document))
-        .and_then(|()| writer.write_all(b"\n").map_err(serde_json::Error::io));
+    let result = if pretty {
+        serde_json::to_writer_pretty(&mut writer, &WireDocument(document))
+            .and_then(|()| writer.write_all(b"\n").map_err(serde_json::Error::io))
+    } else {
+        serde_json::to_writer(&mut writer, &WireDocument(document))
+    };
     if let Some(observed_at_least) = writer.exceeded {
         return Err(JsonSceneError::OutputLimit {
             maximum,
