@@ -21,7 +21,9 @@ use crate::input::{
 use crate::presentation::{PresentationConfig, PresentationDraw2d, PresentationFrame};
 #[cfg(feature = "profiling")]
 use crate::profiling::{ProfileControl, ProfileEvent, RenderSample, UpdateSample};
-use crate::rendering::{RenderFrame, Renderer, drawable_size};
+use crate::rendering::{
+    CaptureError, CapturedFrame, HeadlessRenderer, RenderFrame, Renderer, drawable_size,
+};
 use crate::timing::{
     RedrawRate, RedrawTiming, UPDATE_INTERVAL, UpdateTiming, update_interval_from_hz,
     validate_update_interval,
@@ -310,6 +312,7 @@ pub struct HeadlessApp<T, F, M = LegacyMode> {
     input: InputState,
     drawing: Draw2d,
     presentation: Option<Box<PresentationFrame>>,
+    texture_owner: Option<u64>,
     _mode: PhantomData<M>,
 }
 
@@ -339,10 +342,17 @@ impl<T, F, M> HeadlessApp<T, F, M> {
             input,
             drawing: Draw2d::default(),
             presentation,
+            texture_owner: None,
             _mode: PhantomData,
         };
         app.observe_headless_window();
         app
+    }
+
+    /// Binds the texture owner of `renderer` so sprites registered via
+    /// [`HeadlessRenderer::texture_registry`] validate during subsequent ticks.
+    pub fn bind_textures(&mut self, renderer: &HeadlessRenderer) {
+        self.texture_owner = renderer.texture_owner();
     }
 
     /// Returns a shared reference to the current application state.
@@ -445,6 +455,7 @@ where
         }
         self.drawing
             .begin_frame((self.window.width as f32, self.window.height as f32));
+        self.drawing.texture_owner = self.texture_owner;
         (self.update)(
             &mut self.state,
             self.update_interval,
@@ -458,6 +469,20 @@ where
     /// Returns the retained [`Draw2d`] frame from the latest tick.
     pub fn draw(&self) -> &Draw2d {
         &self.drawing
+    }
+
+    /// Returns a mutable reference to the retained [`Draw2d`] frame.
+    pub fn draw_mut(&mut self) -> &mut Draw2d {
+        &mut self.drawing
+    }
+
+    /// Renders the retained [`Draw2d`] frame from the latest tick into an
+    /// offscreen RGBA8 [`CapturedFrame`] using `renderer`.
+    pub fn capture_frame(
+        &mut self,
+        renderer: &mut HeadlessRenderer,
+    ) -> Result<CapturedFrame, CaptureError> {
+        renderer.render_draw2d(&mut self.drawing, self.window.width, self.window.height)
     }
 
     /// Returns the total retained command count recorded on the latest tick.
@@ -523,7 +548,7 @@ where
             .as_deref_mut()
             .expect("presented headless app owns a PresentationFrame");
         frame.observe([self.window.width, self.window.height], 1.0, drawable);
-        frame.begin_frame(None);
+        frame.begin_frame(self.texture_owner);
         (self.update)(&mut self.state, self.update_interval, &self.input, frame);
         self.input.finish_update();
         frame.finish_update();
@@ -538,6 +563,28 @@ where
         self.presentation
             .as_deref()
             .expect("presented headless app owns a PresentationFrame")
+    }
+
+    /// Returns a mutable reference to the retained [`PresentationFrame`].
+    pub fn frame_mut(&mut self) -> &mut PresentationFrame {
+        self.presentation
+            .as_deref_mut()
+            .expect("presented headless app owns a PresentationFrame")
+    }
+
+    /// Renders the retained [`PresentationFrame`] from the latest tick into an
+    /// offscreen RGBA8 [`CapturedFrame`] using `renderer`.
+    pub fn capture_frame(
+        &mut self,
+        renderer: &mut HeadlessRenderer,
+    ) -> Result<CapturedFrame, CaptureError> {
+        let width = self.window.width;
+        let height = self.window.height;
+        let frame = self
+            .presentation
+            .as_deref_mut()
+            .expect("presented headless app owns a PresentationFrame");
+        renderer.render_presentation(frame, width, height)
     }
 
     /// Returns the retained world-layer command count from the latest tick.

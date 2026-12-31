@@ -36,6 +36,7 @@ pub use input::{
     KeyTransition, Modifiers, MouseButton, PointerLocation, ScriptAction, ScrollPhase, WheelDelta,
     WheelEvent, WheelPosition,
 };
+pub use rendering::{CaptureError, CapturedFrame, HeadlessRenderer};
 pub use texture::{TextureError, TextureFilter, TextureHandle, TextureRegistry};
 pub use timing::RedrawRate;
 pub use transform::{Camera2d, Transform2d};

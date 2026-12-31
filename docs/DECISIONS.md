@@ -862,6 +862,25 @@ game development workflow:
   `--no-default-features` and `--all-features`. Offscreen GPU PNG capture is
   deferred to `013B.2`.
 
+## 013B.2 Headless offscreen GPU rendering and PNG capture
+
+- **Shared `RenderCore` and `HeadlessRenderer`:** Extract the surface-independent
+  `wgpu` device, geometry/sprite/text pipelines, vertex uploaders, and fixed-size
+  offscreen world target into an internal `RenderCore` shared by native `Renderer`
+  and the new display-free `HeadlessRenderer`. `HeadlessRenderer::new()` requests
+  a surfaceless hardware adapter with software fallback and renders retained
+  `Draw2d` (`LegacyMode`) or `PresentationFrame` (`PresentedMode`) scenes into an
+  offscreen `Rgba8UnormSrgb` color attachment without creating a native window.
+- **Frame readback and opt-in PNG encoding (`CapturedFrame`):**
+  `HeadlessApp::capture_frame(&mut renderer)` (along with
+  `HeadlessRenderer::render_draw2d` and `render_presentation`) reads back tightly
+  packed top-down RGBA8 sRGB pixels (`CapturedFrame { width, height, rgba }`),
+  stripping `wgpu::COPY_BYTES_PER_ROW_ALIGNMENT` row padding. PNG encoding
+  (`CapturedFrame::to_png_bytes` and `CapturedFrame::save_png`) is gated behind
+  the existing optional `asset-png` Cargo feature so `--no-default-features`
+  builds remain zero-warning and CPU-only `build_headless` / `run_headless`
+  execution incurs no GPU startup cost.
+
 ## Future proposals
 
 Procedural audio extensions and explicit backend replacement remain
