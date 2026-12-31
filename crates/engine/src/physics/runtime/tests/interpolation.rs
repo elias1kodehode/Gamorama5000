@@ -439,3 +439,92 @@ fn first_solver_failure_does_not_capture_a_rolled_back_pose() {
     assert_eq!(r.presentation_sampler(Interpolated).alpha(), Some(0.2));
     assert_eq!(sample(&r, entity), before);
 }
+
+#[test]
+fn unwind_during_pose_history_push_preserves_existing_rows() {
+    let mut r = runtime([0.0; 2]);
+    r.set_pose_history_enabled(true).unwrap();
+    let (e0, _) = r
+        .spawn_bound(
+            desc([1.0, 2.0], dynamic()),
+            Some(ColliderDesc2d::new(Shape2d::Circle { radius: 0.25 })),
+        )
+        .unwrap();
+    r.update(ms(16), false, |_| Ok(())).unwrap();
+    let before_pose = sample(&r, e0);
+
+    // Fill to current capacity so the next push triggers reserve_rows.
+    let cap = r.pose_history_stats().row_capacity;
+    while r.pose_history_stats().live_rows < cap {
+        r.spawn_bound(desc([0.0, 0.0], BodyMode2d::Static), None)
+            .unwrap();
+    }
+    let live_before = r.pose_history_stats().live_rows;
+
+    // Trigger an unwind inside PoseHistory::push; rows must stay Some with all prior entries intact.
+    r.pose_history.panic_next_reservation = true;
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        r.pose_history.push(Pose2d::default());
+    }));
+    assert!(unwound.is_err());
+    assert!(r.pose_history.rows.is_some());
+    assert_eq!(r.pose_history_stats().status, PoseHistoryStatus::Enabled);
+    assert_eq!(r.pose_history_stats().live_rows, live_before);
+    assert_eq!(sample(&r, e0), before_pose);
+}
+
+#[test]
+fn unwind_in_runtime_update_callback_preserves_world_and_pose_history() {
+    use crate::physics::query::{GeometryFilter2d, GeometryQuery2d, QueryMode2d};
+
+    let custom = StepConfig2d {
+        frequency_hz: 100,
+        gravity: [0.0, -4.0],
+        velocity_iterations: 6,
+        position_iterations: 2,
+        warm_start: true,
+    };
+    let mut r = PhysicsRuntime2d::new(custom, PresentationScale2d::default(), 4).unwrap();
+    r.set_contact_tracking(true);
+    r.set_detailed_contact_tracking(true);
+    r.set_pose_history_enabled(true).unwrap();
+
+    let (entity, _) = r
+        .spawn_bound(
+            desc([0.0, 1.0], dynamic()),
+            Some(ColliderDesc2d::new(Shape2d::Circle { radius: 0.5 })),
+        )
+        .unwrap();
+
+    // First update advances 1 tick (10ms at 100 Hz) cleanly.
+    let first = r.update(ms(10), false, |_| Ok(())).unwrap();
+    assert_eq!(first.schedule.completed, 1);
+    assert_eq!(r.physics().completed_ticks(), 1);
+
+    // Second update panics inside the user callback after invoking a geometry query.
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = r.update(ms(10), false, |inputs| {
+            let _ = inputs
+                .query_geometry(
+                    GeometryQuery2d::Point {
+                        position: [0.0, 1.0],
+                        mode: QueryMode2d::All,
+                    },
+                    GeometryFilter2d::default(),
+                )
+                .unwrap();
+            panic!("user input callback panic");
+        });
+    }));
+    assert!(unwound.is_err());
+    assert_eq!(r.physics().completed_ticks(), 1);
+    assert_eq!(r.physics().step_config(), custom);
+    assert!(r.physics().detailed_contact_storage().is_some());
+    assert_eq!(r.pose_history_stats().status, PoseHistoryStatus::Enabled);
+    assert!(r.presentation_sampler(Interpolated).pose(entity).is_some());
+
+    // Subsequent update continues cleanly.
+    let next = r.update(ms(10), false, |_| Ok(())).unwrap();
+    assert_eq!(next.schedule.completed, 1);
+    assert_eq!(r.physics().completed_ticks(), 2);
+}

@@ -354,7 +354,7 @@ impl PhysicsWorld2d {
         }
         .collect(
             &self.detection,
-            self.token,
+            self.state.token,
             &mut self.spatial_results,
             (&mut stats, &mut times),
             order,
@@ -417,7 +417,7 @@ impl PhysicsWorld2d {
         }
         .collect(
             &self.detection,
-            self.token,
+            self.state.token,
             &mut self.geometry_results,
             (&mut stats, &mut times),
             |a, b| {
@@ -459,17 +459,14 @@ impl PhysicsWorld2d {
         let mut times = QueryTimings::default();
         if !self.detection.spatial_current {
             let t = profile.then(Instant::now);
-            let mut detection = std::mem::take(&mut self.detection);
             let mut sync = CollisionStats::default();
-            let result = detection.synchronize(
-                self,
+            self.detection.synchronize(
+                &self.state,
                 &mut sync,
                 &mut CollisionTimings::default(),
                 false,
                 false,
-            );
-            self.detection = detection;
-            result?;
+            )?;
             stats.synchronized = true;
             stats.geometry_updates = sync.geometry_updates;
             times.synchronization = super::elapsed(t);

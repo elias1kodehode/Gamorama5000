@@ -203,6 +203,8 @@ pub(super) struct Detection {
     dirty: Vec<LocalId>,
     candidates: Vec<ColliderPair>,
     contacts: Vec<ContactManifold2d>,
+    #[cfg(test)]
+    panic_on_refresh: bool,
 }
 
 impl PhysicsWorld2d {
@@ -233,7 +235,7 @@ impl PhysicsWorld2d {
     /// Audit a synchronized index. Call after detection and before editing.
     #[cfg(feature = "profiling")]
     pub fn validate_collision_index(&self) -> Result<(), PhysicsError> {
-        self.detection.validate(self)
+        self.detection.validate(&self.state)
     }
 
     fn detect(
@@ -252,23 +254,13 @@ impl PhysicsWorld2d {
         ))
     }
 
-    pub(super) fn detect_for_step(
-        &mut self,
-        profile: bool,
-    ) -> Result<(CollisionStats, CollisionTimings), PhysicsError> {
-        self.detect_inner(profile, Limits::default())
-    }
-
     fn detect_inner(
         &mut self,
         profile: bool,
         limits: Limits,
     ) -> Result<(CollisionStats, CollisionTimings), PhysicsError> {
         let start = profile.then(Instant::now);
-        let mut detection = std::mem::take(&mut self.detection);
-        let result = detection.run(self, profile, limits);
-        self.detection = detection;
-        let (stats, mut timings) = result?;
+        let (stats, mut timings) = self.detection.run(&self.state, profile, limits)?;
         timings.total = elapsed(start);
         Ok((stats, timings))
     }
@@ -355,9 +347,20 @@ impl Detection {
         self.contacts.clear();
     }
 
+    pub(super) fn run_for_step(
+        &mut self,
+        state: &super::WorldState,
+        profile: bool,
+    ) -> Result<(CollisionStats, CollisionTimings), PhysicsError> {
+        let start = profile.then(Instant::now);
+        let (stats, mut timings) = self.run(state, profile, Limits::default())?;
+        timings.total = elapsed(start);
+        Ok((stats, timings))
+    }
+
     fn run(
         &mut self,
-        world: &PhysicsWorld2d,
+        state: &super::WorldState,
         profile: bool,
         limits: Limits,
     ) -> Result<(CollisionStats, CollisionTimings), PhysicsError> {
@@ -369,7 +372,7 @@ impl Detection {
         let result = (|| {
             // A collision pass validates the authoritative poses even when
             // no public spatial edit is pending.
-            self.synchronize(world, &mut stats, &mut timings, profile, true)?;
+            self.synchronize(state, &mut stats, &mut timings, profile, true)?;
 
             let t = profile.then(Instant::now);
             let traversal = self.tree.traverse(limits, |a, b| {
@@ -389,11 +392,11 @@ impl Detection {
                     )?;
                     self.candidates.push(ColliderPair {
                         a: ColliderId {
-                            token: world.token,
+                            token: state.token,
                             local: a,
                         },
                         b: ColliderId {
-                            token: world.token,
+                            token: state.token,
                             local: b,
                         },
                     });
@@ -419,7 +422,7 @@ impl Detection {
             stats.node_slots = self.tree.node_slots();
             stats.live_nodes = self.tree.live_nodes();
             stats.tree_height = self.tree.height();
-            stats.storage = self.storage(world.colliders.len());
+            stats.storage = self.storage(state.colliders.len());
             stats.scratch_grew = stats.storage.scratch_reserved > scratch_before;
             Ok((stats, timings))
         })();
@@ -434,7 +437,7 @@ impl Detection {
 
     fn synchronize(
         &mut self,
-        world: &PhysicsWorld2d,
+        state: &super::WorldState,
         stats: &mut CollisionStats,
         timings: &mut CollisionTimings,
         profile: bool,
@@ -442,13 +445,13 @@ impl Detection {
     ) -> Result<(), PhysicsError> {
         let t = profile.then(Instant::now);
         let full = check_all || !self.tracks_edits;
-        if let Err(error) = self.refresh(world, full) {
+        if let Err(error) = self.refresh(state, full) {
             *self = Self::default();
             return Err(error);
         }
         timings.geometry_refresh = elapsed(t);
         let t = profile.then(Instant::now);
-        if let Err(error) = self.maintain(world, stats, full) {
+        if let Err(error) = self.maintain(state, stats, full) {
             *self = Self::default();
             return Err(error);
         }
@@ -459,82 +462,35 @@ impl Detection {
         Ok(())
     }
 
-    fn refresh(&mut self, world: &PhysicsWorld2d, full: bool) -> Result<(), PhysicsError> {
-        if world.colliders.len() > MAX_COLLIDERS {
+    fn refresh(&mut self, state: &super::WorldState, full: bool) -> Result<(), PhysicsError> {
+        #[cfg(test)]
+        if self.panic_on_refresh {
+            self.panic_on_refresh = false;
+            panic!("injected detection refresh panic");
+        }
+        if state.colliders.len() > MAX_COLLIDERS {
             return Err(PhysicsError::CollisionLimit("live colliders"));
         }
         self.updates.clear();
         if full {
-            for (id, collider) in world.colliders.iter() {
-                self.refresh_proxy(world, id, collider)?;
+            for (id, collider) in state.colliders.iter() {
+                refresh_proxy(&mut self.slots, &mut self.updates, state, id, collider)?;
             }
         } else if !self.dirty.is_empty() {
-            let mut dirty = std::mem::take(&mut self.dirty);
             // Preserve the original dense refresh order when moving several leaves.
-            dirty.sort_unstable_by_key(|&id| world.colliders.index(id).unwrap_or(usize::MAX));
-            for &id in &dirty {
-                self.refresh_proxy(world, id, world.colliders.get(world.colliders.index(id)?))?;
+            self.dirty
+                .sort_unstable_by_key(|&id| state.colliders.index(id).unwrap_or(usize::MAX));
+            for &id in &self.dirty {
+                let collider = state.colliders.get(state.colliders.index(id)?);
+                refresh_proxy(&mut self.slots, &mut self.updates, state, id, collider)?;
             }
-            self.dirty = dirty;
-        }
-        Ok(())
-    }
-
-    // Keep the steady-state scan eligible for the same inlining as the
-    // original dense loop, while sharing proxy updates with explicit edits.
-    #[inline]
-    fn refresh_proxy(
-        &mut self,
-        world: &PhysicsWorld2d,
-        id: LocalId,
-        collider: &super::Collider,
-    ) -> Result<(), PhysicsError> {
-        let index = id.slot() as usize;
-        if index >= MAX_SLOTS {
-            return Err(PhysicsError::CollisionLimit("collider slot span"));
-        }
-        if self.slots.len() <= index {
-            reserve_bounded(&mut self.slots, index + 1, MAX_SLOTS, "collider slot span")?;
-            self.slots.resize_with(index + 1, || None);
-        }
-        let body = world.bodies.get(world.bodies.index(collider.body)?);
-        let policy = Policy {
-            kind: body.kind,
-            filter: collider.desc.filter,
-            sensor: collider.desc.sensor,
-        };
-        if let Some(cached) = &mut self.slots[index]
-            && cached.id == id
-            && cached.pose == body.pose
-            && cached.shape_revision == collider.shape_revision
-        {
-            cached.policy = policy;
-        } else {
-            let shape = geometry::shape(body.pose, collider.desc.shape)?;
-            let count = self.updates.len() + 1;
-            reserve_bounded(
-                &mut self.updates,
-                count,
-                MAX_COLLIDERS,
-                "geometry refresh scratch",
-            )?;
-            self.updates.push(Proxy {
-                id,
-                body: collider.body,
-                pose: body.pose,
-                shape_revision: collider.shape_revision,
-                shape,
-                bounds: shape.aabb(),
-                policy,
-                leaf: NONE,
-            });
         }
         Ok(())
     }
 
     fn maintain(
         &mut self,
-        world: &PhysicsWorld2d,
+        state: &super::WorldState,
         stats: &mut CollisionStats,
         full: bool,
     ) -> Result<(), PhysicsError> {
@@ -565,7 +521,7 @@ impl Detection {
                             "misplaced cached collider",
                         ));
                     }
-                    if world.colliders.index(old.id).is_err() {
+                    if state.colliders.index(old.id).is_err() {
                         self.tree.remove(old.leaf, old.id)?;
                         *entry = None;
                         stats.tree_removes += 1;
@@ -652,7 +608,7 @@ impl Detection {
     }
 
     #[cfg(any(test, feature = "profiling"))]
-    fn validate(&self, world: &PhysicsWorld2d) -> Result<(), PhysicsError> {
+    fn validate(&self, state: &super::WorldState) -> Result<(), PhysicsError> {
         let bad = || PhysicsError::CollisionIntegrity("stale or incomplete derived geometry");
         let mut mapped = 0;
         for (slot, p) in self
@@ -661,12 +617,12 @@ impl Detection {
             .enumerate()
             .filter_map(|(i, p)| Some((i, p.as_ref()?)))
         {
-            let collider = world
+            let collider = state
                 .colliders
-                .get(world.colliders.index(p.id).map_err(|_| bad())?);
-            let body = world
+                .get(state.colliders.index(p.id).map_err(|_| bad())?);
+            let body = state
                 .bodies
-                .get(world.bodies.index(collider.body).map_err(|_| bad())?);
+                .get(state.bodies.index(collider.body).map_err(|_| bad())?);
             let expected_shape = geometry::shape(body.pose, collider.desc.shape)?;
             if slot != p.id.slot() as usize
                 || p.body != collider.body
@@ -685,7 +641,7 @@ impl Detection {
             }
             mapped += 1;
         }
-        if mapped != world.colliders.len() {
+        if mapped != state.colliders.len() {
             return Err(bad());
         }
         self.tree.validate(mapped, |id, leaf| {
@@ -696,6 +652,54 @@ impl Detection {
             Ok(p.bounds)
         })
     }
+}
+
+// Keep the steady-state scan eligible for the same inlining as the
+// original dense loop, while sharing proxy updates with explicit edits.
+#[inline]
+fn refresh_proxy(
+    slots: &mut Vec<Option<Proxy>>,
+    updates: &mut Vec<Proxy>,
+    state: &super::WorldState,
+    id: LocalId,
+    collider: &super::Collider,
+) -> Result<(), PhysicsError> {
+    let index = id.slot() as usize;
+    if index >= MAX_SLOTS {
+        return Err(PhysicsError::CollisionLimit("collider slot span"));
+    }
+    if slots.len() <= index {
+        reserve_bounded(slots, index + 1, MAX_SLOTS, "collider slot span")?;
+        slots.resize_with(index + 1, || None);
+    }
+    let body = state.bodies.get(state.bodies.index(collider.body)?);
+    let policy = Policy {
+        kind: body.kind,
+        filter: collider.desc.filter,
+        sensor: collider.desc.sensor,
+    };
+    if let Some(cached) = &mut slots[index]
+        && cached.id == id
+        && cached.pose == body.pose
+        && cached.shape_revision == collider.shape_revision
+    {
+        cached.policy = policy;
+    } else {
+        let shape = geometry::shape(body.pose, collider.desc.shape)?;
+        let count = updates.len() + 1;
+        reserve_bounded(updates, count, MAX_COLLIDERS, "geometry refresh scratch")?;
+        updates.push(Proxy {
+            id,
+            body: collider.body,
+            pose: body.pose,
+            shape_revision: collider.shape_revision,
+            shape,
+            bounds: shape.aabb(),
+            policy,
+            leaf: NONE,
+        });
+    }
+    Ok(())
 }
 
 fn proxy(slots: &[Option<Proxy>], id: LocalId) -> Result<&Proxy, PhysicsError> {

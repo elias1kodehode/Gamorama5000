@@ -16,7 +16,7 @@ use crate::physics::simulation::constraints::Constraints;
 use crate::physics::simulation::islands::{
     IslandBatch, IslandWorkspace, ParallelSolverStats2d, ParallelSolverTimings2d,
 };
-use crate::physics::{MAX_WORKERS, PhysicsWorld2d};
+use crate::physics::{MAX_WORKERS, WorldState};
 
 const STACK_BYTES: usize = 1024 * 1024;
 pub(super) const WAVE_SIZE: usize = 256;
@@ -237,7 +237,7 @@ impl GeometryExecutor2d {
 
     pub(in crate::physics::simulation) fn solve(
         &mut self,
-        world: &mut PhysicsWorld2d,
+        state: &mut WorldState,
         constraints: &mut Constraints,
         iterations: usize,
         profile: bool,
@@ -245,7 +245,7 @@ impl GeometryExecutor2d {
         (stats, timings): (&mut ParallelSolverStats2d, &mut ParallelSolverTimings2d),
     ) -> Result<bool, PhysicsError> {
         let count = self.islands.plan(
-            world,
+            state,
             constraints,
             iterations,
             if enabled { self.workers.len() } else { 0 },
@@ -258,7 +258,7 @@ impl GeometryExecutor2d {
         let workers = &mut self.workers[..count];
         let started = profile.then(Instant::now);
         self.islands.gather(
-            world,
+            state,
             constraints,
             workers.iter_mut().map(|worker| &mut worker.island),
             iterations,
@@ -309,7 +309,7 @@ impl GeometryExecutor2d {
         }
         let started = profile.then(Instant::now);
         for worker in workers {
-            worker.island.scatter(&mut world.bodies, constraints);
+            worker.island.scatter(&mut state.bodies, constraints);
         }
         timings.scatter += elapsed(started);
         Ok(true)

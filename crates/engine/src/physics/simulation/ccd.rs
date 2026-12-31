@@ -8,10 +8,12 @@ use super::execution::ActiveExecution;
 use super::islands::{ParallelSolverStats2d, ParallelSolverTimings2d};
 use super::sensors::{Segment, Sensors};
 use super::{MAX_BODIES, StepConfig2d, elapsed, integrate_pose, reserve};
+use crate::physics::collision::Detection;
 use crate::physics::events::{ContactPointMotion2d, EffectiveContactMaterial2d, MAX_BATCHES};
 use crate::physics::storage::LocalId;
 use crate::physics::{
     BodyId, BodyKind, ContactManifold2d, PhysicsError, PhysicsWorld2d, RestitutionCombine2d,
+    WorldState,
 };
 
 pub(in crate::physics) mod angular;
@@ -285,7 +287,8 @@ impl Ccd {
 
     pub(super) fn advance(
         &mut self,
-        world: &mut PhysicsWorld2d,
+        state: &mut WorldState,
+        detection: &Detection,
         settings: (StepConfig2d, RestitutionCombine2d, CcdConfig2d),
         profile: bool,
         sensors: Option<&mut Sensors>,
@@ -294,7 +297,7 @@ impl Ccd {
         let mut stats = CcdStats::default();
         let mut timings = CcdTimings::default();
         let result = self.run_advancement(
-            world,
+            (state, detection),
             settings,
             profile,
             sensors,
@@ -311,7 +314,7 @@ impl Ccd {
 
     fn run_advancement(
         &mut self,
-        world: &mut PhysicsWorld2d,
+        (state, detection): (&mut WorldState, &Detection),
         (step, rule, config): (StepConfig2d, RestitutionCombine2d, CcdConfig2d),
         profile: bool,
         mut sensors: Option<&mut Sensors>,
@@ -320,14 +323,15 @@ impl Ccd {
     ) -> Result<(), PhysicsError> {
         let dt = step.interval_seconds();
         let t = profile.then(Instant::now);
-        self.sweeps.index_movers(world)?;
-        let moving = self.sweeps.has_motion(world);
+        self.sweeps.index_movers(state)?;
+        let moving = self.sweeps.has_motion(state);
         timings.preparation = elapsed(t);
         if !moving {
             if let Some(sensors) = sensors {
-                self.sweeps.prepare(world, &[], &[], dt)?;
+                self.sweeps.prepare(state, &[], &[], dt)?;
                 sensors.observe(
-                    world,
+                    state,
+                    detection,
                     &self.sweeps,
                     Segment {
                         start: 0.0,
@@ -338,7 +342,7 @@ impl Ccd {
                 )?;
             }
             let t = profile.then(Instant::now);
-            advance_poses(world, dt)?;
+            advance_poses(state, dt)?;
             timings.advancement = elapsed(t);
             return Ok(());
         }
@@ -348,20 +352,21 @@ impl Ccd {
         let global_limit = usize::from(config.max_advances);
         if grouped {
             let t = profile.then(Instant::now);
-            self.groups.reset(world.body_count())?;
+            self.groups.reset(state.body_count())?;
             timings.causal_budget = elapsed(t);
         }
         while left > 0.0 {
             let t = profile.then(Instant::now);
             self.sweeps
-                .prepare(world, &self.enabled, &self.solver.affected, left)?;
+                .prepare(state, &self.enabled, &self.solver.affected, left)?;
             timings.preparation += elapsed(t);
             let t = profile.then(Instant::now);
-            self.sweeps.candidates(world, stats)?;
+            self.sweeps.candidates(state, detection, stats)?;
             timings.traversal += elapsed(t);
             let t = profile.then(Instant::now);
             let next = self.sweeps.predict(
-                world,
+                state,
+                detection,
                 (left, config.minimum_travel, grouped),
                 &self.solver.manifolds,
                 stats,
@@ -382,7 +387,8 @@ impl Ccd {
                 && let Some(sensors) = sensors.as_deref_mut()
             {
                 sensors.observe(
-                    world,
+                    state,
+                    detection,
                     &self.sweeps,
                     Segment {
                         start: dt - left,
@@ -394,27 +400,28 @@ impl Ccd {
             }
             let Some(advance) = next else {
                 let t = profile.then(Instant::now);
-                advance_poses(world, left)?;
+                advance_poses(state, left)?;
                 timings.advancement += elapsed(t);
                 break;
             };
             let t = profile.then(Instant::now);
             if advance > 0.0 {
-                advance_poses(world, advance)?;
+                advance_poses(state, advance)?;
             }
             left = (left - advance).max(0.0);
             timings.advancement += elapsed(t);
             stats.advances += 1;
             let fraction = ((dt - left) / dt).clamp(0.0, 1.0);
             let t = profile.then(Instant::now);
-            self.solver.gather(world, &self.sweeps, stats)?;
+            self.solver.gather(state, detection, &self.sweeps, stats)?;
             let network = elapsed(t);
             timings.resolution += network;
             timings.touching_network += network;
             if grouped {
                 let t = profile.then(Instant::now);
                 self.solver.charge_groups(
-                    world,
+                    state,
+                    detection,
                     &self.sweeps,
                     &mut self.groups,
                     config.max_advances,
@@ -424,7 +431,7 @@ impl Ccd {
             }
             let t = profile.then(Instant::now);
             let work = self.solver.resolve(
-                world,
+                (state, detection),
                 &self.sweeps,
                 (step, rule),
                 (fraction, island_work),
@@ -449,8 +456,8 @@ impl Ccd {
     }
 }
 
-fn advance_poses(world: &mut PhysicsWorld2d, elapsed: f64) -> Result<(), PhysicsError> {
-    for body in world.bodies.values_mut() {
+fn advance_poses(state: &mut WorldState, elapsed: f64) -> Result<(), PhysicsError> {
+    for body in state.bodies.values_mut() {
         integrate_pose(body, elapsed)?;
     }
     Ok(())
@@ -483,7 +490,7 @@ impl PhysicsWorld2d {
     /// Opt a live dynamic body in or out. It may be configured before a
     /// collider is attached. Collision partners need no opt-in.
     pub fn set_body_ccd(&mut self, body: BodyId, enabled: bool) -> Result<(), PhysicsError> {
-        if self.bodies.get(self.body_index(body)?).kind != BodyKind::Dynamic {
+        if self.state.bodies.get(self.body_index(body)?).kind != BodyKind::Dynamic {
             return Err(PhysicsError::BodyKindMismatch);
         }
         if enabled {

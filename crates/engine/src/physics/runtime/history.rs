@@ -112,25 +112,48 @@ pub(super) struct PoseHistory {
     stats: PoseHistoryStats,
     #[cfg(test)]
     pub(super) fail_next_reservation: bool,
+    #[cfg(test)]
+    pub(super) panic_next_reservation: bool,
+}
+
+fn reserve_rows(
+    rows: &mut Vec<PosePair>,
+    needed: usize,
+    #[cfg(test)] fail_next_reservation: &mut bool,
+    #[cfg(test)] panic_next_reservation: &mut bool,
+) -> Result<(), PoseHistoryError> {
+    if needed > MAX_ROWS {
+        return Err(PoseHistoryError::RowLimit);
+    }
+    if needed > rows.capacity() {
+        #[cfg(test)]
+        if *panic_next_reservation {
+            *panic_next_reservation = false;
+            panic!("injected pose history reservation panic");
+        }
+        #[cfg(test)]
+        if std::mem::take(fail_next_reservation) {
+            return Err(PoseHistoryError::Reservation(
+                rows.try_reserve_exact(usize::MAX).unwrap_err(),
+            ));
+        }
+        let capacity = needed.max(rows.capacity().saturating_mul(2)).min(MAX_ROWS);
+        rows.try_reserve_exact(capacity - rows.len())
+            .map_err(PoseHistoryError::Reservation)?;
+    }
+    Ok(())
 }
 
 impl PoseHistory {
     fn reserve(&mut self, rows: &mut Vec<PosePair>, needed: usize) -> Result<(), PoseHistoryError> {
-        if needed > MAX_ROWS {
-            return Err(PoseHistoryError::RowLimit);
-        }
-        if needed > rows.capacity() {
+        reserve_rows(
+            rows,
+            needed,
             #[cfg(test)]
-            if std::mem::take(&mut self.fail_next_reservation) {
-                return Err(PoseHistoryError::Reservation(
-                    rows.try_reserve_exact(usize::MAX).unwrap_err(),
-                ));
-            }
-            let capacity = needed.max(rows.capacity().saturating_mul(2)).min(MAX_ROWS);
-            rows.try_reserve_exact(capacity - rows.len())
-                .map_err(PoseHistoryError::Reservation)?;
-        }
-        Ok(())
+            &mut self.fail_next_reservation,
+            #[cfg(test)]
+            &mut self.panic_next_reservation,
+        )
     }
 
     fn disable(&mut self, status: PoseHistoryStatus) {
@@ -141,17 +164,24 @@ impl PoseHistory {
     }
 
     pub(super) fn push(&mut self, pose: Pose2d) {
-        if let Some(mut rows) = self.rows.take() {
-            let needed = rows.len() + 1;
-            if self.reserve(&mut rows, needed).is_ok() {
-                rows.push(PosePair::seed(pose));
-                self.rows = Some(rows);
-                self.stats.reseeds = self.stats.reseeds.saturating_add(1);
-            } else {
-                self.rows = Some(rows);
-                self.stats.storage_failures = self.stats.storage_failures.saturating_add(1);
-                self.disable(PoseHistoryStatus::StorageUnavailable);
-            }
+        let Some(rows) = &mut self.rows else {
+            return;
+        };
+        let needed = rows.len() + 1;
+        let reserved = reserve_rows(
+            rows,
+            needed,
+            #[cfg(test)]
+            &mut self.fail_next_reservation,
+            #[cfg(test)]
+            &mut self.panic_next_reservation,
+        );
+        if reserved.is_ok() {
+            rows.push(PosePair::seed(pose));
+            self.stats.reseeds = self.stats.reseeds.saturating_add(1);
+        } else {
+            self.stats.storage_failures = self.stats.storage_failures.saturating_add(1);
+            self.disable(PoseHistoryStatus::StorageUnavailable);
         }
     }
 

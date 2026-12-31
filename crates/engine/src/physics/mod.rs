@@ -257,15 +257,58 @@ struct Collider {
     policy_revision: u32,
 }
 
+struct WorldState {
+    token: NonZeroU64,
+    bodies: Dense<Body>,
+    colliders: Dense<Collider>,
+}
+
+impl WorldState {
+    fn body_count(&self) -> usize {
+        self.bodies.len()
+    }
+
+    fn collider_count(&self) -> usize {
+        self.colliders.len()
+    }
+
+    fn check_token(&self, token: NonZeroU64) -> Result<(), PhysicsError> {
+        if self.token == token {
+            Ok(())
+        } else {
+            Err(PhysicsError::ForeignWorld)
+        }
+    }
+
+    fn body_index(&self, id: BodyId) -> Result<usize, PhysicsError> {
+        self.check_token(id.token)?;
+        self.bodies.index(id.local)
+    }
+
+    fn collider_index(&self, id: ColliderId) -> Result<usize, PhysicsError> {
+        self.check_token(id.token)?;
+        self.colliders.index(id.local)
+    }
+
+    fn collider(&self, id: ColliderId) -> Result<ColliderState2d, PhysicsError> {
+        let collider = self.colliders.get(self.collider_index(id)?);
+        Ok(ColliderState2d {
+            body: BodyId {
+                token: self.token,
+                local: collider.body,
+            },
+            desc: collider.desc,
+        })
+    }
+}
+
 /// Owns authoritative body and collider state for one 2D world.
 ///
 /// Holds authoritative state for fixed stepping, collision detection and
 /// lifecycle edits. Keep handles on the application side and read snapshots
 /// without exposing mutable storage.
 pub struct PhysicsWorld2d {
-    token: NonZeroU64,
-    bodies: Dense<Body>,
-    colliders: Dense<Collider>,
+    state: WorldState,
     detection: collision::Detection,
     simulation: simulation::Simulation,
     contact_history: Option<events::ContactHistory>,
@@ -284,9 +327,11 @@ impl PhysicsWorld2d {
     pub fn with_step_config(config: StepConfig2d) -> Result<Self, PhysicsError> {
         let simulation = simulation::Simulation::new(config)?;
         Ok(Self {
-            token: next_world_token()?,
-            bodies: Dense::new(),
-            colliders: Dense::new(),
+            state: WorldState {
+                token: next_world_token()?,
+                bodies: Dense::new(),
+                colliders: Dense::new(),
+            },
             detection: collision::Detection::default(),
             simulation,
             contact_history: None,
@@ -297,26 +342,26 @@ impl PhysicsWorld2d {
     }
 
     pub fn body_count(&self) -> usize {
-        self.bodies.len()
+        self.state.body_count()
     }
     pub fn collider_count(&self) -> usize {
-        self.colliders.len()
+        self.state.collider_count()
     }
     pub fn body_storage(&self) -> StorageStats {
-        self.bodies.stats()
+        self.state.bodies.stats()
     }
     pub fn collider_storage(&self) -> StorageStats {
-        self.colliders.stats()
+        self.state.colliders.stats()
     }
 
     /// Reserve space for this many additional bodies.
     pub fn reserve_bodies(&mut self, additional: usize) -> Result<(), PhysicsError> {
-        self.bodies.reserve(additional)
+        self.state.bodies.reserve(additional)
     }
 
     /// Reserve space for this many additional colliders.
     pub fn reserve_colliders(&mut self, additional: usize) -> Result<(), PhysicsError> {
-        self.colliders.reserve(additional)
+        self.state.colliders.reserve(additional)
     }
 
     pub fn create_body(&mut self, desc: BodyDesc2d) -> Result<BodyId, PhysicsError> {
@@ -330,7 +375,7 @@ impl PhysicsWorld2d {
             }
         };
         velocity.validate()?;
-        let local = self.bodies.insert(Body {
+        let local = self.state.bodies.insert(Body {
             kind,
             pose: desc.pose,
             velocity,
@@ -343,7 +388,7 @@ impl PhysicsWorld2d {
             mass_revision: 0,
         })?;
         Ok(BodyId {
-            token: self.token,
+            token: self.state.token,
             local,
         })
     }
@@ -355,47 +400,47 @@ impl PhysicsWorld2d {
         desc: ColliderDesc2d,
     ) -> Result<ColliderId, PhysicsError> {
         let row = self.body_index(body)?;
-        let owner = self.bodies.get(row);
+        let owner = self.state.bodies.get(row);
         if owner.collider.is_some() {
             return Err(PhysicsError::AlreadyAttached);
         }
         desc.validate()?;
         let inertia = effective_inertia(owner.mass, Some(desc.shape))?;
-        let local = self.colliders.insert(Collider {
+        let local = self.state.colliders.insert(Collider {
             body: body.local,
             desc,
             shape_revision: 0,
             policy_revision: 0,
         })?;
-        let owner = self.bodies.get_mut(row);
+        let owner = self.state.bodies.get_mut(row);
         owner.collider = Some(local);
         owner.inertia = inertia;
         self.detection.invalidate_spatial();
         Ok(ColliderId {
-            token: self.token,
+            token: self.state.token,
             local,
         })
     }
 
     pub fn body(&self, id: BodyId) -> Result<BodyState2d, PhysicsError> {
-        Ok(self.bodies.get(self.body_index(id)?).snapshot(self.token))
+        Ok(self
+            .state
+            .bodies
+            .get(self.body_index(id)?)
+            .snapshot(self.state.token))
     }
 
     pub fn collider(&self, id: ColliderId) -> Result<ColliderState2d, PhysicsError> {
-        let collider = self.colliders.get(self.collider_index(id)?);
-        Ok(ColliderState2d {
-            body: BodyId {
-                token: self.token,
-                local: collider.body,
-            },
-            desc: collider.desc,
-        })
+        self.state.collider(id)
     }
 
     /// Read current bounds from the same checked geometry used by the detector.
     pub fn collider_bounds(&self, id: ColliderId) -> Result<ColliderBounds2d, PhysicsError> {
-        let collider = self.colliders.get(self.collider_index(id)?);
-        let owner = self.bodies.get(self.bodies.index(collider.body)?);
+        let collider = self.state.colliders.get(self.collider_index(id)?);
+        let owner = self
+            .state
+            .bodies
+            .get(self.state.bodies.index(collider.body)?);
         let bounds = geometry::shape(owner.pose, collider.desc.shape)?.aabb();
         Ok(ColliderBounds2d {
             min: bounds.min().into(),
@@ -405,13 +450,13 @@ impl PhysicsWorld2d {
 
     /// Read current bodies in dense order. Deletion can change this order.
     pub fn bodies(&self) -> impl ExactSizeIterator<Item = (BodyId, BodyState2d)> + '_ {
-        self.bodies.iter().map(|(local, body)| {
+        self.state.bodies.iter().map(|(local, body)| {
             (
                 BodyId {
-                    token: self.token,
+                    token: self.state.token,
                     local,
                 },
-                body.snapshot(self.token),
+                body.snapshot(self.state.token),
             )
         })
     }
@@ -419,10 +464,10 @@ impl PhysicsWorld2d {
     /// Destroy a body and its collider, if attached.
     pub fn destroy_body(&mut self, id: BodyId) -> Result<(), PhysicsError> {
         let row = self.body_index(id)?;
-        if let Some(local) = self.bodies.get(row).collider {
-            let collider_row = self.colliders.index(local)?;
-            debug_assert_eq!(self.colliders.get(collider_row).body, id.local);
-            self.colliders.remove(collider_row);
+        if let Some(local) = self.state.bodies.get(row).collider {
+            let collider_row = self.state.colliders.index(local)?;
+            debug_assert_eq!(self.state.colliders.get(collider_row).body, id.local);
+            self.state.colliders.remove(collider_row);
             if let Some(sensors) = &mut self.simulation.sensors {
                 sensors.remove(local);
             }
@@ -431,19 +476,22 @@ impl PhysicsWorld2d {
         if let Some(ccd) = &mut self.simulation.ccd {
             ccd.remove_body(id.local);
         }
-        self.bodies.remove(row);
+        self.state.bodies.remove(row);
         Ok(())
     }
 
     /// Detach and destroy a collider. The body returns to its bare inertia.
     pub fn destroy_collider(&mut self, id: ColliderId) -> Result<(), PhysicsError> {
         let row = self.collider_index(id)?;
-        let owner_row = self.bodies.index(self.colliders.get(row).body)?;
-        let owner = self.bodies.get_mut(owner_row);
+        let owner_row = self
+            .state
+            .bodies
+            .index(self.state.colliders.get(row).body)?;
+        let owner = self.state.bodies.get_mut(owner_row);
         debug_assert_eq!(owner.collider, Some(id.local));
         owner.collider = None;
         owner.inertia = owner.mass.map_or(0.0, |mass| mass.bare_inertia);
-        self.colliders.remove(row);
+        self.state.colliders.remove(row);
         if let Some(sensors) = &mut self.simulation.sensors {
             sensors.remove(id.local);
         }
@@ -455,7 +503,7 @@ impl PhysicsWorld2d {
     pub fn teleport(&mut self, id: BodyId, pose: Pose2d) -> Result<(), PhysicsError> {
         let row = self.body_index(id)?;
         pose.validate()?;
-        let body = self.bodies.get_mut(row);
+        let body = self.state.bodies.get_mut(row);
         body.motion_revision = next_revision(body.motion_revision, true)?;
         body.teleport_revision = body.motion_revision;
         body.pose = pose;
@@ -469,7 +517,7 @@ impl PhysicsWorld2d {
     /// value invalidates warm-start history at this endpoint.
     pub fn set_velocity(&mut self, id: BodyId, value: Velocity2d) -> Result<(), PhysicsError> {
         let row = self.body_index(id)?;
-        let body = self.bodies.get_mut(row);
+        let body = self.state.bodies.get_mut(row);
         if body.kind == BodyKind::Static {
             return Err(PhysicsError::BodyKindMismatch);
         }
@@ -510,7 +558,7 @@ impl PhysicsWorld2d {
     /// current centered inertia.
     pub fn apply_angular_impulse(&mut self, id: BodyId, impulse: f64) -> Result<(), PhysicsError> {
         let row = self.body_index(id)?;
-        let body = self.bodies.get_mut(row);
+        let body = self.state.bodies.get_mut(row);
         if body.kind != BodyKind::Dynamic {
             return Err(PhysicsError::BodyKindMismatch);
         }
@@ -534,7 +582,7 @@ impl PhysicsWorld2d {
         use geometry::Vec2;
 
         let row = self.body_index(id)?;
-        let body = self.bodies.get_mut(row);
+        let body = self.state.bodies.get_mut(row);
         let mass = body.mass.ok_or(PhysicsError::BodyKindMismatch)?;
         let impulse = Vec2::from(impulse);
         if !impulse.finite() {
@@ -556,7 +604,7 @@ impl PhysicsWorld2d {
     /// Replace the applied force and torque on a dynamic body.
     pub fn set_force(&mut self, id: BodyId, value: Force2d) -> Result<(), PhysicsError> {
         let row = self.body_index(id)?;
-        let body = self.bodies.get_mut(row);
+        let body = self.state.bodies.get_mut(row);
         if body.kind != BodyKind::Dynamic {
             return Err(PhysicsError::BodyKindMismatch);
         }
@@ -568,17 +616,23 @@ impl PhysicsWorld2d {
     /// Replace dynamic mass and bare inertia and recompute effective inertia.
     pub fn set_mass(&mut self, id: BodyId, mass: MassProperties2d) -> Result<(), PhysicsError> {
         let row = self.body_index(id)?;
-        let body = self.bodies.get(row);
+        let body = self.state.bodies.get(row);
         let previous = body.mass.ok_or(PhysicsError::BodyKindMismatch)?;
         mass.validate()?;
         let shape = if let Some(local) = body.collider {
-            Some(self.colliders.get(self.colliders.index(local)?).desc.shape)
+            Some(
+                self.state
+                    .colliders
+                    .get(self.state.colliders.index(local)?)
+                    .desc
+                    .shape,
+            )
         } else {
             None
         };
         let inertia = effective_inertia(Some(mass), shape)?;
         let revision = next_revision(body.mass_revision, mass != previous)?;
-        let body = self.bodies.get_mut(row);
+        let body = self.state.bodies.get_mut(row);
         body.mass_revision = revision;
         body.mass = Some(mass);
         body.inertia = inertia;
@@ -593,9 +647,9 @@ impl PhysicsWorld2d {
     ) -> Result<(), PhysicsError> {
         let row = self.collider_index(id)?;
         desc.validate()?;
-        let original = *self.colliders.get(row);
-        let owner_row = self.bodies.index(original.body)?;
-        let inertia = effective_inertia(self.bodies.get(owner_row).mass, Some(desc.shape))?;
+        let original = *self.state.colliders.get(row);
+        let owner_row = self.state.bodies.index(original.body)?;
+        let inertia = effective_inertia(self.state.bodies.get(owner_row).mass, Some(desc.shape))?;
         let shape_revision =
             next_revision(original.shape_revision, desc.shape != original.desc.shape)?;
         let policy_revision = next_revision(
@@ -604,13 +658,13 @@ impl PhysicsWorld2d {
                 || desc.sensor != original.desc.sensor
                 || desc.filter != original.desc.filter,
         )?;
-        *self.colliders.get_mut(row) = Collider {
+        *self.state.colliders.get_mut(row) = Collider {
             desc,
             shape_revision,
             policy_revision,
             ..original
         };
-        self.bodies.get_mut(owner_row).inertia = inertia;
+        self.state.bodies.get_mut(owner_row).inertia = inertia;
         if !desc.sensor
             && let Some(sensors) = &mut self.simulation.sensors
         {
@@ -625,22 +679,12 @@ impl PhysicsWorld2d {
         Ok(())
     }
 
-    fn check_token(&self, token: NonZeroU64) -> Result<(), PhysicsError> {
-        if self.token == token {
-            Ok(())
-        } else {
-            Err(PhysicsError::ForeignWorld)
-        }
-    }
-
     fn body_index(&self, id: BodyId) -> Result<usize, PhysicsError> {
-        self.check_token(id.token)?;
-        self.bodies.index(id.local)
+        self.state.body_index(id)
     }
 
     fn collider_index(&self, id: ColliderId) -> Result<usize, PhysicsError> {
-        self.check_token(id.token)?;
-        self.colliders.index(id.local)
+        self.state.collider_index(id)
     }
 }
 

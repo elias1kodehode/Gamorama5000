@@ -8,7 +8,7 @@ use crate::physics::events::{MAX_BATCHES, reserve};
 use crate::physics::geometry::Vec2;
 use crate::physics::{
     Body, BodyId, Collider, ColliderId, ColliderPair, ContactKind, ContactManifold2d, PhysicsError,
-    PhysicsWorld2d, RestitutionCombine2d,
+    PhysicsWorld2d, RestitutionCombine2d, WorldState,
 };
 
 /// Maximum observations and maximum endings in a detailed delivery window.
@@ -128,9 +128,9 @@ struct Endpoint<'a> {
 }
 
 impl<'a> Endpoint<'a> {
-    fn new(world: &'a PhysicsWorld2d, id: ColliderId) -> Result<Self, PhysicsError> {
-        let collider = world.colliders.get(world.collider_index(id)?);
-        let body = world.bodies.get(world.bodies.index(collider.body)?);
+    fn new(state: &'a WorldState, id: ColliderId) -> Result<Self, PhysicsError> {
+        let collider = state.colliders.get(state.collider_index(id)?);
+        let body = state.bodies.get(state.bodies.index(collider.body)?);
         Ok(Self { collider, body })
     }
 
@@ -161,11 +161,11 @@ impl Observed {
         }
     }
 
-    fn absence(self, world: &PhysicsWorld2d) -> Result<ContactEndReason2d, PhysicsError> {
+    fn absence(self, state: &WorldState) -> Result<ContactEndReason2d, PhysicsError> {
         use ContactEndReason2d::*;
         let ends = match (
-            Endpoint::new(world, self.pair.a),
-            Endpoint::new(world, self.pair.b),
+            Endpoint::new(state, self.pair.a),
+            Endpoint::new(state, self.pair.b),
         ) {
             (Ok(a), Ok(b)) => [a, b],
             (Err(PhysicsError::StaleIdentity), _) | (_, Err(PhysicsError::StaleIdentity)) => {
@@ -209,6 +209,8 @@ pub(in crate::physics) struct DetailHistory {
     spans: Vec<Span>,
     #[cfg(test)]
     limit: Option<usize>,
+    #[cfg(test)]
+    pub(super) panic_on_stage: bool,
 }
 
 impl DetailHistory {
@@ -248,15 +250,20 @@ impl DetailHistory {
 
     pub(super) fn stage(
         &mut self,
-        world: &PhysicsWorld2d,
+        state: &WorldState,
+        contacts: &[ContactManifold2d],
         rule: RestitutionCombine2d,
         append: bool,
     ) -> Result<(), PhysicsError> {
+        #[cfg(test)]
+        if self.panic_on_stage {
+            self.panic_on_stage = false;
+            panic!("injected detailed contact stage panic");
+        }
         self.discard_staging();
         let limit = MAX_DETAILED_RECORDS;
         #[cfg(test)]
         let limit = self.limit.unwrap_or(limit);
-        let contacts = world.detection.contacts();
         let retained_contacts = if append { self.contacts.len() } else { 0 };
         let retained_ends = if append { self.ends.len() } else { 0 };
         let remaining_ends = limit
@@ -298,11 +305,11 @@ impl DetailHistory {
         for &manifold in contacts {
             while old.peek().is_some_and(|entry| entry.pair < manifold.pair) {
                 let entry = old.next().unwrap();
-                end(entry, entry.absence(world)?)?;
+                end(entry, entry.absence(state)?)?;
             }
             let endpoints = [
-                Endpoint::new(world, manifold.pair.a)?,
-                Endpoint::new(world, manifold.pair.b)?,
+                Endpoint::new(state, manifold.pair.a)?,
+                Endpoint::new(state, manifold.pair.b)?,
             ];
             let current = Observed::new(manifold, &endpoints);
             let phase = if let Some(entry) = old.next_if(|entry| entry.pair == current.pair) {
@@ -322,7 +329,7 @@ impl DetailHistory {
                 .push(observe(manifold, current, &endpoints, phase, rule));
         }
         for entry in old {
-            end(entry, entry.absence(world)?)?;
+            end(entry, entry.absence(state)?)?;
         }
         reserve(
             &mut self.ends,

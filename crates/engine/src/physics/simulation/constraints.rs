@@ -7,7 +7,7 @@ use crate::physics::geometry::{self, Manifold, Vec2};
 use crate::physics::storage::{Dense, LocalId};
 use crate::physics::{
     Body, ColliderPair, ContactFeature, ContactKind, ContactManifold2d, Material2d, PhysicsError,
-    PhysicsWorld2d, Pose2d, RestitutionCombine2d, Shape2d, Velocity2d,
+    Pose2d, RestitutionCombine2d, Shape2d, Velocity2d, WorldState,
 };
 
 pub(super) const MAX_ROWS: usize = 65_536;
@@ -139,24 +139,20 @@ pub(super) struct Constraints {
 impl Constraints {
     pub fn prepare(
         &mut self,
-        world: &PhysicsWorld2d,
+        state: &WorldState,
+        contacts: &[ContactManifold2d],
         config: StepConfig2d,
         restitution_combine: RestitutionCombine2d,
         budget: Budget,
     ) -> Result<Work, PhysicsError> {
-        self.prepare_contacts(
-            world,
-            world.detection.contacts(),
-            config,
-            restitution_combine,
-            budget,
-            |_| true,
-        )
+        self.prepare_contacts(state, contacts, config, restitution_combine, budget, |_| {
+            true
+        })
     }
 
     pub(super) fn prepare_contacts(
         &mut self,
-        world: &PhysicsWorld2d,
+        state: &WorldState,
         contacts: &[ContactManifold2d],
         config: StepConfig2d,
         restitution_combine: RestitutionCombine2d,
@@ -183,14 +179,14 @@ impl Constraints {
         reserve(&mut self.rows, rows, budget.rows, "prepared contact rows")?;
         for m in physical() {
             let ids = [m.pair.a.local, m.pair.b.local];
-            let a = world.colliders.get(world.collider_index(m.pair.a)?);
-            let b = world.colliders.get(world.collider_index(m.pair.b)?);
+            let a = state.colliders.get(state.collider_index(m.pair.a)?);
+            let b = state.colliders.get(state.collider_index(m.pair.b)?);
             let owners = [a.body, b.body];
-            let indices = [world.bodies.index(a.body)?, world.bodies.index(b.body)?];
+            let indices = [state.bodies.index(a.body)?, state.bodies.index(b.body)?];
             if indices[0] == indices[1] {
                 return Err(PhysicsError::CollisionIntegrity("solver endpoints alias"));
             }
-            let bodies = indices.map(|i| world.bodies.get(i));
+            let bodies = indices.map(|i| state.bodies.get(i));
             let inverse = bodies.map(Inverse::from_body);
             let normal = Vec2::from(m.normal);
             let (friction, restitution) =
@@ -262,19 +258,19 @@ impl Constraints {
 
     pub(super) fn solve_velocity(
         &mut self,
-        world: &mut PhysicsWorld2d,
+        state: &mut WorldState,
         iterations: usize,
         execution: Option<&mut ActiveExecution<'_>>,
         profile: bool,
         diagnostics: (&mut ParallelSolverStats2d, &mut ParallelSolverTimings2d),
     ) -> Result<(), PhysicsError> {
         if let Some((pool, enabled)) = execution.and_then(ActiveExecution::solver)
-            && pool.solve(world, self, iterations, profile, enabled, diagnostics)?
+            && pool.solve(state, self, iterations, profile, enabled, diagnostics)?
         {
             return Ok(());
         }
         for _ in 0..iterations {
-            self.sweep(&mut world.bodies)?;
+            self.sweep(&mut state.bodies)?;
         }
         Ok(())
     }

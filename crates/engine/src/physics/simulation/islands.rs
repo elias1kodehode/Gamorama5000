@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use super::constraints::{Constraints, Row, VelocityKernel};
 use super::elapsed;
 use crate::physics::storage::Dense;
-use crate::physics::{Body, BodyId, MAX_WORKERS, PhysicsError, PhysicsWorld2d, Velocity2d};
+use crate::physics::{Body, BodyId, MAX_WORKERS, PhysicsError, Velocity2d, WorldState};
 
 const NO_INDEX: usize = usize::MAX;
 const MIN_TOTAL_WORK: usize = 2048;
@@ -132,7 +132,7 @@ impl IslandWorkspace {
 
     pub(super) fn plan(
         &mut self,
-        world: &PhysicsWorld2d,
+        state: &WorldState,
         constraints: &Constraints,
         iterations: usize,
         workers: usize,
@@ -148,8 +148,8 @@ impl IslandWorkspace {
         }
         let started = profile.then(Instant::now);
         self.nodes.clear();
-        self.nodes.try_reserve(world.body_count())?;
-        self.nodes.resize(world.body_count(), Node::default());
+        self.nodes.try_reserve(state.body_count())?;
+        self.nodes.resize(state.body_count(), Node::default());
         self.islands.clear();
         self.islands.try_reserve(constraints.groups.len())?;
         for group in &constraints.groups {
@@ -193,14 +193,14 @@ impl IslandWorkspace {
         if self.inspect {
             self.records.clear();
             self.contacts.clear();
-            self.records.try_reserve(world.body_count())?;
+            self.records.try_reserve(state.body_count())?;
             self.contacts.try_reserve(constraints.groups.len())?;
-            for (row, (local, _)) in world.bodies.iter().enumerate() {
+            for (row, (local, _)) in state.bodies.iter().enumerate() {
                 if self.nodes[row].parent != NO_INDEX {
                     let root = self.root(row);
                     self.records.push(SolverIslandBody2d {
                         body: BodyId {
-                            token: world.token,
+                            token: state.token,
                             local,
                         },
                         island: self.nodes[root].island,
@@ -212,7 +212,7 @@ impl IslandWorkspace {
                 let root = self.root(group.indices[usize::from(!dynamic[0])]);
                 self.contacts.push(SolverIslandContact2d {
                     bodies: group.stamps.map(|stamp| BodyId {
-                        token: world.token,
+                        token: state.token,
                         local: stamp.owner,
                     }),
                     dynamic,
@@ -260,7 +260,7 @@ impl IslandWorkspace {
 
     pub(super) fn gather<'a>(
         &mut self,
-        world: &PhysicsWorld2d,
+        state: &WorldState,
         constraints: &Constraints,
         batches: impl Iterator<Item = &'a mut IslandBatch>,
         iterations: usize,
@@ -295,7 +295,7 @@ impl IslandWorkspace {
                         node.worker = worker;
                         node.slot = target.velocities.len();
                         target.velocities.try_reserve(1)?;
-                        target.velocities.push(world.bodies.get(row).velocity);
+                        target.velocities.push(state.bodies.get(row).velocity);
                         target.scatter_bodies.try_reserve(1)?;
                         target.scatter_bodies.push((row, node.slot));
                     }
@@ -311,7 +311,7 @@ impl IslandWorkspace {
                     if *worker_slot == NO_INDEX {
                         *worker_slot = target.velocities.len();
                         target.velocities.try_reserve(1)?;
-                        target.velocities.push(world.bodies.get(row).velocity);
+                        target.velocities.push(state.bodies.get(row).velocity);
                     }
                     slots[i] = *worker_slot;
                 }

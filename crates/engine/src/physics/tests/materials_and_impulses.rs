@@ -272,7 +272,7 @@ fn zero_and_rejected_impulses_are_atomic() {
         .apply_impulse_at_point(id, [0.0; 2], [100.0; 2])
         .unwrap();
     world.apply_angular_impulse(id, -0.0).unwrap();
-    assert_eq!(world.bodies.get(row).motion_revision, 0);
+    assert_eq!(world.state.bodies.get(row).motion_revision, 0);
     for error in [
         world.apply_impulse(id, [f64::NAN, 0.0]).unwrap_err(),
         world.apply_impulse(id, [10_000.01, 0.0]).unwrap_err(),
@@ -293,17 +293,17 @@ fn zero_and_rejected_impulses_are_atomic() {
         assert!(matches!(error, PhysicsError::InvalidNumber(_)));
     }
     assert_eq!(world.body(id).unwrap(), before);
-    assert_eq!(world.bodies.get(row).motion_revision, 0);
+    assert_eq!(world.state.bodies.get(row).motion_revision, 0);
     world.apply_impulse(id, [10_000.0, 0.0]).unwrap();
     world.apply_angular_impulse(id, -10_000.0).unwrap();
-    assert_eq!(world.bodies.get(row).motion_revision, 2);
+    assert_eq!(world.state.bodies.get(row).motion_revision, 2);
     let at_limit = world.body(id).unwrap();
     assert!(matches!(
         world.apply_impulse(id, [0.25, 0.0]),
         Err(PhysicsError::InvalidNumber("linear velocity"))
     ));
     assert_eq!(world.body(id).unwrap(), at_limit);
-    world.bodies.get_mut(row).motion_revision = u32::MAX;
+    world.state.bodies.get_mut(row).motion_revision = u32::MAX;
     assert!(matches!(
         world.apply_angular_impulse(id, 1.0),
         Err(PhysicsError::RevisionExhausted)

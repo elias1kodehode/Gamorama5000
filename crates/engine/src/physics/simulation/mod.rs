@@ -2,9 +2,11 @@ use std::f64::consts::TAU;
 use std::mem::size_of;
 use std::time::{Duration, Instant};
 
-use super::collision::{CollisionStats, CollisionTimings};
+use super::collision::{CollisionStats, CollisionTimings, Detection};
+use super::events::ContactHistory;
 use super::{
     Body, BodyKind, PhysicsError, PhysicsWorld2d, Pose2d, RestitutionCombine2d, Velocity2d,
+    WorldState,
 };
 
 mod cache;
@@ -163,6 +165,13 @@ pub struct StepTimings {
     pub ccd: CcdTimings,
     pub solver: ParallelSolverTimings2d,
     pub sensors: Duration,
+}
+
+struct StepContext<'a> {
+    state: &'a mut WorldState,
+    detection: &'a mut Detection,
+    contact_history: &'a mut Option<ContactHistory>,
+    contact_details: &'a mut Option<detail::DetailHistory>,
 }
 
 #[derive(Default)]
@@ -324,9 +333,14 @@ impl PhysicsWorld2d {
             execution.pool.islands.records.clear();
             execution.pool.islands.contacts.clear();
         }
-        let mut simulation = std::mem::take(&mut self.simulation);
-        let result = simulation.advance(
-            self,
+        let mut ctx = StepContext {
+            state: &mut self.state,
+            detection: &mut self.detection,
+            contact_history: &mut self.contact_history,
+            contact_details: &mut self.contact_details,
+        };
+        let result = self.simulation.advance(
+            &mut ctx,
             (profile, append_events, profile_events),
             budget,
             execution.as_mut().map(ActiveExecution::reborrow),
@@ -337,7 +351,6 @@ impl PhysicsWorld2d {
             execution.pool.islands.records.clear();
             execution.pool.islands.contacts.clear();
         }
-        self.simulation = simulation;
         result.map(|(report, mut timings)| {
             timings.total = elapsed(start);
             (report, timings)
@@ -386,7 +399,7 @@ impl Simulation {
 
     fn advance(
         &mut self,
-        world: &mut PhysicsWorld2d,
+        ctx: &mut StepContext<'_>,
         (profile, append_events, profile_events): (bool, bool, bool),
         budget: Budget,
         execution: Option<ActiveExecution<'_>>,
@@ -400,7 +413,7 @@ impl Simulation {
             .tick
             .checked_add(1)
             .ok_or(PhysicsError::SimulationTickExhausted)?;
-        let bodies = world.body_count();
+        let bodies = ctx.state.body_count();
         let before = self.backup.capacity();
         let constraint_before = self.constraints.reserved_bytes();
         let cache_before = self.cache.reserved_bytes();
@@ -412,7 +425,7 @@ impl Simulation {
             "live bodies and rollback records",
         )?;
         self.backup
-            .extend(world.bodies.iter().map(|(_, b)| (b.pose, b.velocity)));
+            .extend(ctx.state.bodies.iter().map(|(_, b)| (b.pose, b.velocity)));
         if let Some(sensors) = &mut self.sensors {
             sensors.begin(append_events, profile)?;
         }
@@ -420,13 +433,13 @@ impl Simulation {
         let mut report = StepReport {
             tick,
             bodies,
-            colliders: world.collider_count(),
+            colliders: ctx.state.collider_count(),
             interval_seconds: self.config.interval_seconds(),
             ..StepReport::default()
         };
         let result = self
             .run(
-                world,
+                ctx,
                 &mut report,
                 &mut timings,
                 (profile, append_events),
@@ -434,12 +447,13 @@ impl Simulation {
                 execution,
             )
             .and_then(|()| {
-                if let Some(history) = &mut world.contact_history {
+                if let Some(history) = ctx.contact_history.as_mut() {
                     let t = profile_events.then(Instant::now);
+                    let state = &*ctx.state;
                     history.prepare(
-                        world.detection.contacts(),
+                        ctx.detection.contacts(),
                         |id| {
-                            let collider = world.colliders.get(world.colliders.index(id.local)?);
+                            let collider = state.colliders.get(state.colliders.index(id.local)?);
                             Ok(super::BodyId {
                                 token: id.token,
                                 local: collider.body,
@@ -458,18 +472,18 @@ impl Simulation {
                 Ok(())
             });
         if let Err(error) = result {
-            for (body, &(pose, velocity)) in world.bodies.values_mut().zip(&self.backup) {
+            for (body, &(pose, velocity)) in ctx.state.bodies.values_mut().zip(&self.backup) {
                 body.pose = pose;
                 body.velocity = velocity;
             }
-            world.detection = super::collision::Detection::default();
-            if let Some(history) = &mut world.contact_history {
+            *ctx.detection = Detection::default();
+            if let Some(history) = ctx.contact_history.as_mut() {
                 history.discard_staging();
             }
-            if let Some(details) = &mut world.contact_details {
+            if let Some(details) = ctx.contact_details.as_mut() {
                 details.discard_staging();
             }
-            if self.sensors.as_ref().is_some_and(|s| s.failed) {
+            if self.sensors.as_ref().is_some_and(|s| s.failed()) {
                 self.cache.discard_next();
             } else {
                 self.cache.clear();
@@ -479,8 +493,8 @@ impl Simulation {
             return Err(error);
         }
         let t = profile.then(Instant::now);
-        world.detection.discard_output();
-        world.detection.invalidate_spatial();
+        ctx.detection.discard_output();
+        ctx.detection.invalidate_spatial();
         if self.config.warm_start {
             self.cache.commit_next();
         }
@@ -498,12 +512,12 @@ impl Simulation {
             || report.storage.cache_reserved > cache_before;
         self.tick = tick;
         timings.publication += elapsed(t);
-        if let Some(history) = &mut world.contact_history {
+        if let Some(history) = ctx.contact_history.as_mut() {
             let t = profile_events.then(Instant::now);
             history.commit(tick, append_events);
             timings.event_publication = elapsed(t);
         }
-        if let Some(details) = &mut world.contact_details {
+        if let Some(details) = ctx.contact_details.as_mut() {
             let t = profile.then(Instant::now);
             details.commit(tick, append_events);
             timings.detailed_contacts += elapsed(t);
@@ -514,14 +528,14 @@ impl Simulation {
         }
         if let Some(sensors) = &mut self.sensors {
             report.sensors = sensors.commit(tick, append_events);
-            timings.sensors = sensors.timing;
+            timings.sensors = sensors.timing();
         }
         Ok((report, timings))
     }
 
     fn run(
         &mut self,
-        world: &mut PhysicsWorld2d,
+        ctx: &mut StepContext<'_>,
         report: &mut StepReport,
         timings: &mut StepTimings,
         (profile, append_events): (bool, bool),
@@ -530,16 +544,20 @@ impl Simulation {
     ) -> Result<(), PhysicsError> {
         let dt = report.interval_seconds;
         let t = profile.then(Instant::now);
-        for body in world.bodies.values_mut() {
+        for body in ctx.state.bodies.values_mut() {
             apply_forces(body, self.config.gravity, dt)?;
         }
         timings.forces = elapsed(t);
-        (report.detected, timings.detection) = world.detect_for_step(profile)?;
+        (report.detected, timings.detection) = ctx.detection.run_for_step(ctx.state, profile)?;
 
         let t = profile.then(Instant::now);
-        let work =
-            self.constraints
-                .prepare(world, self.config, self.restitution_combine, budget)?;
+        let work = self.constraints.prepare(
+            ctx.state,
+            ctx.detection.contacts(),
+            self.config,
+            self.restitution_combine,
+            budget,
+        )?;
         report.prepared_points = self.constraints.rows.len();
         report.velocity_work = work.velocity;
         if self.config.warm_start {
@@ -547,37 +565,40 @@ impl Simulation {
         }
         timings.prepare = elapsed(t);
 
-        if let Some(mut details) = world.contact_details.take() {
+        if let Some(details) = ctx.contact_details.as_mut() {
             let t = profile.then(Instant::now);
-            let result = details.stage(world, self.restitution_combine, append_events);
-            world.contact_details = Some(details);
-            result?;
+            details.stage(
+                ctx.state,
+                ctx.detection.contacts(),
+                self.restitution_combine,
+                append_events,
+            )?;
             timings.detailed_contacts += elapsed(t);
         }
         if self.config.warm_start {
             let t = profile.then(Instant::now);
             self.cache.match_previous(
                 &mut self.constraints,
-                &world.bodies,
+                &ctx.state.bodies,
                 self.config.gravity.into(),
                 dt,
                 report,
             );
             timings.cache_matching = elapsed(t);
             let t = profile.then(Instant::now);
-            Cache::warm(&self.constraints, &mut world.bodies)?;
+            Cache::warm(&self.constraints, &mut ctx.state.bodies)?;
             timings.warm_start = elapsed(t);
         }
         let t = profile.then(Instant::now);
         self.constraints.solve_velocity(
-            world,
+            ctx.state,
             self.config.velocity_iterations,
             execution.as_mut(),
             profile,
             (&mut report.solver, &mut timings.solver),
         )?;
         timings.velocity = elapsed(t);
-        if let Some(details) = &mut world.contact_details {
+        if let Some(details) = ctx.contact_details.as_mut() {
             let t = profile.then(Instant::now);
             details.finish_solve(&self.constraints);
             timings.detailed_contacts += elapsed(t);
@@ -587,7 +608,8 @@ impl Simulation {
             && ccd.has_enabled()
         {
             (report.ccd, timings.ccd) = ccd.advance(
-                world,
+                ctx.state,
+                ctx.detection,
                 (self.config, self.restitution_combine, self.ccd_config),
                 profile,
                 self.sensors.as_deref_mut().filter(|s| s.needs_pass()),
@@ -596,7 +618,8 @@ impl Simulation {
         } else {
             if let Some(sensors) = &mut self.sensors {
                 sensors.observe_current(
-                    world,
+                    ctx.state,
+                    ctx.detection,
                     Segment {
                         start: 0.0,
                         duration: dt,
@@ -605,7 +628,7 @@ impl Simulation {
                     },
                 )?;
             }
-            for body in world.bodies.values_mut() {
+            for body in ctx.state.bodies.values_mut() {
                 integrate_pose(body, dt)?;
             }
         }
@@ -613,16 +636,17 @@ impl Simulation {
 
         let t = profile.then(Instant::now);
         for _ in 0..self.config.position_iterations {
-            position::sweep(&self.constraints, &mut world.bodies, report)?;
+            position::sweep(&self.constraints, &mut ctx.state.bodies, report)?;
         }
         timings.position = elapsed(t);
         if let Some(sensors) = &mut self.sensors
             && (report.correction_points != 0
-                || sensors.stats.unsupported_rotating_pairs != 0
-                || sensors.stats.inconclusive_angular_pairs != 0)
+                || sensors.stats().unsupported_rotating_pairs != 0
+                || sensors.stats().inconclusive_angular_pairs != 0)
         {
             sensors.observe_current(
-                world,
+                ctx.state,
+                ctx.detection,
                 Segment {
                     start: dt,
                     duration: 0.0,
@@ -634,7 +658,7 @@ impl Simulation {
         if self.config.warm_start {
             let t = profile.then(Instant::now);
             self.cache
-                .refresh(&self.constraints, &world.bodies, report)?;
+                .refresh(&self.constraints, &ctx.state.bodies, report)?;
             if let Some(ccd) = &self.ccd
                 && !ccd.affected().is_empty()
             {
@@ -643,7 +667,7 @@ impl Simulation {
             timings.cache_refresh = elapsed(t);
         }
         let t = profile.then(Instant::now);
-        for (_, body) in world.bodies.iter() {
+        for (_, body) in ctx.state.bodies.iter() {
             validate_velocity(body.velocity)?;
             validate_pose(body.pose)?;
         }

@@ -1,6 +1,6 @@
 //! Opt-in sensor transitions on accepted pose-integration intervals.
 
-use std::mem::{size_of, swap, take};
+use std::mem::{size_of, swap};
 use std::num::NonZeroU64;
 use std::ops::Range;
 use std::time::{Duration, Instant};
@@ -10,12 +10,13 @@ use super::ccd::{
     sweep::{Sweeps, pair, search},
 };
 use super::{elapsed, reserve};
+use crate::physics::collision::Detection;
 use crate::physics::collision::query::translation_overlap;
 use crate::physics::events::MAX_BATCHES;
 use crate::physics::geometry::Vec2;
 use crate::physics::snapshot::{copy_slice, retoken_bodies, retoken_pair};
 use crate::physics::storage::LocalId;
-use crate::physics::{BodyId, ColliderId, ColliderPair, PhysicsError, PhysicsWorld2d};
+use crate::physics::{BodyId, ColliderId, ColliderPair, PhysicsError, PhysicsWorld2d, WorldState};
 
 pub(in crate::physics) const MAX_CANDIDATES: usize = 131_072;
 const MAX_VISITS: usize = 2_000_000;
@@ -136,8 +137,8 @@ impl Segment {
 }
 
 #[derive(Default)]
-pub(in crate::physics) struct Sensors {
-    pub(in crate::physics) enabled: Vec<LocalId>,
+struct SensorState {
+    enabled: Vec<LocalId>,
     config: ContinuousSensorConfig2d,
     active: Vec<Endpoints>,
     delivered: Vec<SensorObservation2d>,
@@ -146,42 +147,83 @@ pub(in crate::physics) struct Sensors {
     next: Vec<Endpoints>,
     candidates: Vec<ColliderPair>,
     staged: Vec<SensorObservation2d>,
-    sweeps: Sweeps,
-    pub stats: ContinuousSensorStats2d,
-    pub timing: Duration,
-    pub(super) failed: bool,
+    stats: ContinuousSensorStats2d,
+    timing: Duration,
+    failed: bool,
     profile: bool,
+    #[cfg(test)]
+    panic_on_observe: bool,
+}
+
+#[derive(Default)]
+pub(in crate::physics) struct Sensors {
+    state: SensorState,
+    sweeps: Sweeps,
 }
 
 impl Sensors {
+    pub(in crate::physics) fn enabled(&self) -> &[LocalId] {
+        &self.state.enabled
+    }
+
+    pub(in crate::physics) fn set_enabled_list(&mut self, ids: Vec<LocalId>) {
+        self.state.enabled = ids;
+    }
+
     pub(in crate::physics) fn remove(&mut self, id: LocalId) {
-        if let Ok(index) = self.enabled.binary_search(&id) {
-            self.enabled.remove(index);
+        if let Ok(index) = self.state.enabled.binary_search(&id) {
+            self.state.enabled.remove(index);
         }
     }
 
     pub(super) fn needs_pass(&self) -> bool {
-        !self.enabled.is_empty() || !self.active.is_empty()
+        !self.state.enabled.is_empty() || !self.state.active.is_empty()
+    }
+
+    pub(super) fn failed(&self) -> bool {
+        self.state.failed
+    }
+
+    pub(super) fn stats(&self) -> ContinuousSensorStats2d {
+        self.state.stats
+    }
+
+    pub(super) fn timing(&self) -> Duration {
+        self.state.timing
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_panic_on_observe(&mut self, enabled: bool) {
+        self.state.panic_on_observe = enabled;
+    }
+
+    #[cfg(test)]
+    pub(super) fn sweeps_reserved_bytes(&self) -> usize {
+        self.sweeps.reserved_bytes()
     }
 
     pub(super) fn begin(&mut self, append: bool, profile: bool) -> Result<(), PhysicsError> {
-        self.work.clear();
-        self.next.clear();
-        self.staged.clear();
-        self.stats = ContinuousSensorStats2d::default();
-        self.timing = Duration::ZERO;
-        self.profile = profile;
-        self.failed = false;
+        self.state.work.clear();
+        self.state.next.clear();
+        self.state.staged.clear();
+        self.state.stats = ContinuousSensorStats2d::default();
+        self.state.timing = Duration::ZERO;
+        self.state.profile = profile;
+        self.state.failed = false;
         reserve(
-            &mut self.work,
-            self.active.len(),
+            &mut self.state.work,
+            self.state.active.len(),
             MAX_CANDIDATES,
             "active sensor pairs",
         )?;
-        self.work.extend_from_slice(&self.active);
-        let spans = if append { self.spans.len() + 1 } else { 1 };
+        self.state.work.extend_from_slice(&self.state.active);
+        let spans = if append {
+            self.state.spans.len() + 1
+        } else {
+            1
+        };
         reserve(
-            &mut self.spans,
+            &mut self.state.spans,
             spans,
             MAX_BATCHES,
             "sensor observation batches",
@@ -191,52 +233,56 @@ impl Sensors {
     pub(super) fn prepare_publication(&mut self, append: bool) -> Result<(), PhysicsError> {
         // Work was emitted in deterministic segment order. Stable ordering of a
         // pair at a cut preserves its lifecycle when transitions share a time.
-        self.staged.sort_unstable_by(|a, b| {
+        self.state.staged.sort_unstable_by(|a, b| {
             a.fraction
                 .total_cmp(&b.fraction)
                 .then(a.pair.cmp(&b.pair))
                 .then(a.sequence.cmp(&b.sequence))
         });
-        for (i, entry) in self.staged.iter_mut().enumerate() {
+        for (i, entry) in self.state.staged.iter_mut().enumerate() {
             entry.sequence = i + 1;
         }
-        let old = if append { self.delivered.len() } else { 0 };
+        let old = if append {
+            self.state.delivered.len()
+        } else {
+            0
+        };
         let result = reserve(
-            &mut self.delivered,
-            old + self.staged.len(),
+            &mut self.state.delivered,
+            old + self.state.staged.len(),
             MAX_DELIVERED,
             "delivered sensor observations",
         );
-        self.failed = result.is_err();
+        self.state.failed = result.is_err();
         result
     }
 
     pub(super) fn commit(&mut self, tick: u64, append: bool) -> ContinuousSensorStats2d {
         if !append {
-            self.delivered.clear();
-            self.spans.clear();
+            self.state.delivered.clear();
+            self.state.spans.clear();
         }
-        let start = self.delivered.len();
-        self.delivered.extend_from_slice(&self.staged);
-        self.spans.push(Span {
+        let start = self.state.delivered.len();
+        self.state.delivered.extend_from_slice(&self.state.staged);
+        self.state.spans.push(Span {
             tick,
-            records: start..self.delivered.len(),
+            records: start..self.state.delivered.len(),
         });
-        swap(&mut self.active, &mut self.work);
-        self.stats.active_pairs = self.active.len();
-        self.stats.transitions = self.staged.len();
-        self.stats.reserved_bytes = self.reserved_bytes();
-        self.stats
+        swap(&mut self.state.active, &mut self.state.work);
+        self.state.stats.active_pairs = self.state.active.len();
+        self.state.stats.transitions = self.state.staged.len();
+        self.state.stats.reserved_bytes = self.reserved_bytes();
+        self.state.stats
     }
 
     pub(super) fn copy_persistent(&self, token: NonZeroU64) -> Result<Self, PhysicsError> {
-        let mut copy = Self {
-            config: self.config,
-            enabled: copy_slice(&self.enabled)?,
-            active: copy_slice(&self.active)?,
-            delivered: copy_slice(&self.delivered)?,
-            spans: copy_slice(&self.spans)?,
-            ..Self::default()
+        let mut copy = SensorState {
+            config: self.state.config,
+            enabled: copy_slice(&self.state.enabled)?,
+            active: copy_slice(&self.state.active)?,
+            delivered: copy_slice(&self.state.delivered)?,
+            spans: copy_slice(&self.state.spans)?,
+            ..SensorState::default()
         };
         for pair in &mut copy.active {
             pair.retoken(token);
@@ -245,55 +291,74 @@ impl Sensors {
             retoken_pair(&mut entry.pair, token);
             retoken_bodies(&mut entry.bodies, token);
         }
-        Ok(copy)
+        Ok(Self {
+            state: copy,
+            sweeps: Sweeps::default(),
+        })
     }
 
     pub(super) fn persistent_bytes(&self) -> usize {
-        self.enabled.len() * size_of::<LocalId>()
-            + self.active.len() * size_of::<Endpoints>()
-            + self.delivered.len() * size_of::<SensorObservation2d>()
-            + self.spans.len() * size_of::<Span>()
+        self.state.enabled.len() * size_of::<LocalId>()
+            + self.state.active.len() * size_of::<Endpoints>()
+            + self.state.delivered.len() * size_of::<SensorObservation2d>()
+            + self.state.spans.len() * size_of::<Span>()
     }
 
     fn reserved_bytes(&self) -> usize {
-        self.enabled.capacity() * size_of::<LocalId>()
-            + (self.active.capacity() + self.work.capacity() + self.next.capacity())
+        self.state.enabled.capacity() * size_of::<LocalId>()
+            + (self.state.active.capacity()
+                + self.state.work.capacity()
+                + self.state.next.capacity())
                 * size_of::<Endpoints>()
-            + (self.delivered.capacity() + self.staged.capacity())
+            + (self.state.delivered.capacity() + self.state.staged.capacity())
                 * size_of::<SensorObservation2d>()
-            + self.spans.capacity() * size_of::<Span>()
-            + self.candidates.capacity() * size_of::<ColliderPair>()
+            + self.state.spans.capacity() * size_of::<Span>()
+            + self.state.candidates.capacity() * size_of::<ColliderPair>()
             + self.sweeps.reserved_bytes()
     }
 
     pub(super) fn observe_current(
         &mut self,
-        world: &PhysicsWorld2d,
+        world: &WorldState,
+        detection: &Detection,
         segment: Segment,
     ) -> Result<(), PhysicsError> {
         if !self.needs_pass() {
             return Ok(());
         }
-        let mut sweeps = take(&mut self.sweeps);
-        let start = self.profile.then(Instant::now);
-        let result = sweeps
+        let start = self.state.profile.then(Instant::now);
+        let result = self
+            .sweeps
             .index_movers(world)
-            .and_then(|()| sweeps.prepare(world, &[], &[], segment.duration));
-        self.timing += elapsed(start);
-        let result = result.and_then(|()| self.observe(world, &sweeps, segment));
-        self.sweeps = sweeps;
-        self.failed = result.is_err();
+            .and_then(|()| self.sweeps.prepare(world, &[], &[], segment.duration));
+        self.state.timing += elapsed(start);
+        let result =
+            result.and_then(|()| self.state.observe(world, detection, &self.sweeps, segment));
+        self.state.failed = result.is_err();
         result
     }
 
     pub(super) fn observe(
         &mut self,
-        world: &PhysicsWorld2d,
+        world: &WorldState,
+        detection: &Detection,
+        sweeps: &Sweeps,
+        segment: Segment,
+    ) -> Result<(), PhysicsError> {
+        self.state.observe(world, detection, sweeps, segment)
+    }
+}
+
+impl SensorState {
+    fn observe(
+        &mut self,
+        world: &WorldState,
+        detection: &Detection,
         sweeps: &Sweeps,
         segment: Segment,
     ) -> Result<(), PhysicsError> {
         let t = self.profile.then(Instant::now);
-        let result = self.observe_segment(world, sweeps, segment);
+        let result = self.observe_segment(world, detection, sweeps, segment);
         self.timing += elapsed(t);
         self.failed = result.is_err();
         result
@@ -301,12 +366,18 @@ impl Sensors {
 
     fn observe_segment(
         &mut self,
-        world: &PhysicsWorld2d,
+        world: &WorldState,
+        detection: &Detection,
         sweeps: &Sweeps,
         segment: Segment,
     ) -> Result<(), PhysicsError> {
+        #[cfg(test)]
+        if self.panic_on_observe {
+            self.panic_on_observe = false;
+            panic!("injected sensor observe panic");
+        }
         self.stats.segments += 1;
-        self.candidates(world, sweeps, segment.duration)?;
+        self.candidates(world, detection, sweeps, segment.duration)?;
         self.next.clear();
         let mut old = 0;
         for i in 0..self.candidates.len() {
@@ -317,7 +388,7 @@ impl Sensors {
             }
             let previous = self.work.get(old).copied().filter(|p| p.pair == pair);
             old += usize::from(previous.is_some());
-            self.observe_pair(world, sweeps, pair, previous, segment)?;
+            self.observe_pair(world, detection, sweeps, pair, previous, segment)?;
         }
         while let Some(previous) = self.work.get(old).copied() {
             self.missing(world, previous, segment)?;
@@ -329,18 +400,19 @@ impl Sensors {
 
     fn candidates(
         &mut self,
-        world: &PhysicsWorld2d,
+        world: &WorldState,
+        detection: &Detection,
         sweeps: &Sweeps,
         duration: f64,
     ) -> Result<(), PhysicsError> {
         self.candidates.clear();
         for &id in &self.enabled {
-            let sensor = sweeps.motion(world, id)?;
+            let sensor = sweeps.motion(world, detection, id)?;
             let bounds = sensor
                 .shape
                 .swept_aabb(sensor.linear * duration, sensor.angular * duration);
             let visits = search(
-                world,
+                detection,
                 &sweeps.tree,
                 bounds,
                 MAX_VISITS - self.stats.tree_visits,
@@ -349,7 +421,7 @@ impl Sensors {
                         return Err(PhysicsError::SimulationLimit("sensor leaf examinations"));
                     }
                     self.stats.leaf_examinations += 1;
-                    let other = sweeps.motion(world, id)?;
+                    let other = sweeps.motion(world, detection, id)?;
                     if !sensor.can_observe(other)
                         || (other.id < sensor.id && self.enabled.binary_search(&id).is_ok())
                     {
@@ -383,14 +455,15 @@ impl Sensors {
 
     fn observe_pair(
         &mut self,
-        world: &PhysicsWorld2d,
+        world: &WorldState,
+        detection: &Detection,
         sweeps: &Sweeps,
         pair: ColliderPair,
         previous: Option<Endpoints>,
         segment: Segment,
     ) -> Result<(), PhysicsError> {
-        let a = sweeps.motion(world, pair.a.local)?;
-        let b = sweeps.motion(world, pair.b.local)?;
+        let a = sweeps.motion(world, detection, pair.a.local)?;
+        let b = sweeps.motion(world, detection, pair.b.local)?;
         let endpoints = Endpoints {
             pair,
             bodies: [world.collider(pair.a)?.body, world.collider(pair.b)?.body],
@@ -508,7 +581,7 @@ impl Sensors {
 
     fn missing(
         &mut self,
-        world: &PhysicsWorld2d,
+        world: &WorldState,
         old: Endpoints,
         segment: Segment,
     ) -> Result<(), PhysicsError> {
@@ -571,7 +644,7 @@ impl PhysicsWorld2d {
         enabled: bool,
     ) -> Result<(), PhysicsError> {
         let row = self.collider_index(id)?;
-        if enabled && !self.colliders.get(row).desc.sensor {
+        if enabled && !self.state.colliders.get(row).desc.sensor {
             return Err(PhysicsError::BodyKindMismatch);
         }
         if enabled {
@@ -579,15 +652,15 @@ impl PhysicsWorld2d {
                 .simulation
                 .sensors
                 .get_or_insert_with(Box::<Sensors>::default);
-            if let Err(i) = tracker.enabled.binary_search(&id.local) {
-                let n = tracker.enabled.len() + 1;
+            if let Err(i) = tracker.state.enabled.binary_search(&id.local) {
+                let n = tracker.state.enabled.len() + 1;
                 reserve(
-                    &mut tracker.enabled,
+                    &mut tracker.state.enabled,
                     n,
                     MAX_CANDIDATES,
                     "continuous sensors",
                 )?;
-                tracker.enabled.insert(i, id.local);
+                tracker.state.enabled.insert(i, id.local);
             }
         } else if let Some(tracker) = &mut self.simulation.sensors {
             tracker.remove(id.local);
@@ -601,14 +674,14 @@ impl PhysicsWorld2d {
             .simulation
             .sensors
             .as_ref()
-            .is_some_and(|s| s.enabled.binary_search(&id.local).is_ok()))
+            .is_some_and(|s| s.state.enabled.binary_search(&id.local).is_ok()))
     }
 
     pub fn continuous_sensor_config(&self) -> ContinuousSensorConfig2d {
         self.simulation
             .sensors
             .as_ref()
-            .map_or_else(ContinuousSensorConfig2d::default, |s| s.config)
+            .map_or_else(ContinuousSensorConfig2d::default, |s| s.state.config)
     }
 
     pub fn set_continuous_sensor_config(
@@ -626,6 +699,7 @@ impl PhysicsWorld2d {
         self.simulation
             .sensors
             .get_or_insert_with(Box::<Sensors>::default)
+            .state
             .config = config;
         Ok(())
     }
@@ -633,9 +707,9 @@ impl PhysicsWorld2d {
     /// Observations from the last successful standalone step or runtime update.
     pub fn sensor_observation_batches(&self) -> impl Iterator<Item = SensorObservationBatch2d<'_>> {
         self.simulation.sensors.iter().flat_map(|s| {
-            s.spans.iter().map(|span| SensorObservationBatch2d {
+            s.state.spans.iter().map(|span| SensorObservationBatch2d {
                 tick: span.tick,
-                observations: &s.delivered[span.records.clone()],
+                observations: &s.state.delivered[span.records.clone()],
             })
         })
     }

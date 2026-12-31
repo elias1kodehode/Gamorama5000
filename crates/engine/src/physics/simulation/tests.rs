@@ -333,7 +333,7 @@ fn invalid_effective_mass_after_forces_restores_prior_velocities() {
     let row = world.body_index(disk).unwrap();
     // Inject invalid internal inertia with a finite reciprocal so the
     // force kick completes before the tangent effective mass is rejected.
-    world.bodies.get_mut(row).inertia = -1e-300;
+    world.state.bodies.get_mut(row).inertia = -1e-300;
     let snapshot = world.bodies().collect::<Vec<_>>();
     assert!(matches!(
         world.step(),
@@ -341,7 +341,7 @@ fn invalid_effective_mass_after_forces_restores_prior_velocities() {
     ));
     assert_eq!(world.bodies().collect::<Vec<_>>(), snapshot);
     assert_eq!(world.completed_ticks(), 0);
-    world.bodies.get_mut(row).inertia = 0.125;
+    world.state.bodies.get_mut(row).inertia = 0.125;
     assert_eq!(world.step().unwrap().tick, 1);
 }
 
@@ -664,4 +664,287 @@ fn rolls_back_late_force_and_pose_errors_then_recovers() {
     assert_eq!(world.completed_ticks(), 0);
     world.set_velocity(bad, Velocity2d::default()).unwrap();
     assert_eq!(world.step().unwrap().tick, 1);
+}
+
+#[test]
+fn unwind_during_step_preserves_simulation_config_tick_details_and_sensor_sweeps() {
+    use crate::physics::ContinuousSensorConfig2d;
+    use crate::physics::ccd::{CcdAdvancement2d, CcdConfig2d};
+
+    let custom_step = StepConfig2d {
+        frequency_hz: 120,
+        gravity: [0.0, -5.0],
+        velocity_iterations: 6,
+        position_iterations: 2,
+        warm_start: true,
+    };
+    let custom_ccd = CcdConfig2d {
+        minimum_travel: 0.01,
+        max_advances: 8,
+        advancement: CcdAdvancement2d::CausalGroups,
+    };
+    let custom_sensor = ContinuousSensorConfig2d {
+        max_transitions_per_tick: 128,
+        max_angular_samples_per_tick: 256,
+    };
+
+    let mut world = PhysicsWorld2d::with_step_config(custom_step).unwrap();
+    world.set_restitution_combine(RestitutionCombine2d::Minimum);
+    world.set_ccd_config(custom_ccd).unwrap();
+    world.set_continuous_sensor_config(custom_sensor).unwrap();
+    world.set_contact_tracking(true);
+    world.set_detailed_contact_tracking(true);
+
+    let floor = body(&mut world, [0.0, -0.5], BodyMode2d::Static);
+    world
+        .attach_collider(
+            floor,
+            ColliderDesc2d::new(Shape2d::Box {
+                half_extents: [5.0, 0.5],
+            }),
+        )
+        .unwrap();
+    let ball = body(
+        &mut world,
+        [0.0, 0.5],
+        dynamic(
+            1.0,
+            Velocity2d {
+                linear: [1.0, 0.0],
+                angular: 0.0,
+            },
+        ),
+    );
+    world
+        .attach_collider(ball, ColliderDesc2d::new(Shape2d::Circle { radius: 0.5 }))
+        .unwrap();
+    world.set_body_ccd(ball, true).unwrap();
+
+    let gate = body(&mut world, [0.5, 0.5], BodyMode2d::Static);
+    let mut gate_desc = ColliderDesc2d::new(Shape2d::Box {
+        half_extents: [0.25, 1.0],
+    });
+    gate_desc.sensor = true;
+    let sensor = world.attach_collider(gate, gate_desc).unwrap();
+    world.set_sensor_continuous(sensor, true).unwrap();
+
+    for _ in 0..3 {
+        world.step().unwrap();
+    }
+    assert_eq!(world.completed_ticks(), 3);
+    assert!(world.detailed_contact_storage().is_some());
+
+    // Unwind inside DetailHistory::stage (previously moved out of both self.simulation and world.contact_details).
+    world.contact_details.as_mut().unwrap().panic_on_stage = true;
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = world.step();
+    }));
+    assert!(unwound.is_err());
+    assert_eq!(world.completed_ticks(), 3);
+    assert_eq!(world.step_config(), custom_step);
+    assert_eq!(world.restitution_combine(), RestitutionCombine2d::Minimum);
+    assert_eq!(world.ccd_config(), custom_ccd);
+    assert_eq!(world.continuous_sensor_config(), custom_sensor);
+    assert!(world.body_ccd_enabled(ball).unwrap());
+    assert!(world.sensor_continuous_enabled(sensor).unwrap());
+    assert!(world.detailed_contact_storage().is_some());
+    assert!(world.contact_event_storage().is_some());
+
+    // Now exercise Sensors::observe_current unwind (non-CCD path) and verify sweeps capacity and simulation survive.
+    world.set_body_ccd(ball, false).unwrap();
+    // Run one non-CCD step so Sensors::sweeps allocates capacity first.
+    world.step().unwrap();
+    assert_eq!(world.completed_ticks(), 4);
+    let sweeps_reserved = world
+        .simulation
+        .sensors
+        .as_ref()
+        .unwrap()
+        .sweeps_reserved_bytes();
+    assert!(sweeps_reserved > 0);
+
+    world
+        .simulation
+        .sensors
+        .as_mut()
+        .unwrap()
+        .set_panic_on_observe(true);
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = world.step();
+    }));
+    assert!(unwound.is_err());
+    assert_eq!(world.completed_ticks(), 4);
+    assert_eq!(world.step_config(), custom_step);
+    assert!(world.detailed_contact_storage().is_some());
+    assert!(world.sensor_continuous_enabled(sensor).unwrap());
+    assert!(
+        world
+            .simulation
+            .sensors
+            .as_ref()
+            .unwrap()
+            .sweeps_reserved_bytes()
+            >= sweeps_reserved
+    );
+
+    // Subsequent normal step succeeds cleanly and advances tick to 5.
+    assert_eq!(world.step().unwrap().tick, 5);
+}
+
+#[test]
+fn all_borrow_split_paths_match_deterministically_across_replay() {
+    use crate::physics::query::{
+        GeometryFilter2d, GeometryQuery2d, QueryFilter, QueryMode2d, SpatialQuery,
+    };
+
+    let build = || {
+        let mut world = PhysicsWorld2d::with_step_config(StepConfig2d {
+            frequency_hz: 60,
+            gravity: [0.0, -9.81],
+            velocity_iterations: 8,
+            position_iterations: 3,
+            warm_start: true,
+        })
+        .unwrap();
+        world.set_contact_tracking(true);
+        world.set_detailed_contact_tracking(true);
+
+        let floor = body(&mut world, [0.0, -0.5], BodyMode2d::Static);
+        world
+            .attach_collider(
+                floor,
+                ColliderDesc2d::new(Shape2d::Box {
+                    half_extents: [10.0, 0.5],
+                }),
+            )
+            .unwrap();
+        let wall = body(&mut world, [3.0, 1.5], BodyMode2d::Static);
+        world
+            .attach_collider(
+                wall,
+                ColliderDesc2d::new(Shape2d::Box {
+                    half_extents: [0.25, 2.0],
+                }),
+            )
+            .unwrap();
+        let gate = body(&mut world, [1.5, 1.0], BodyMode2d::Static);
+        let mut sensor_desc = ColliderDesc2d::new(Shape2d::Box {
+            half_extents: [0.1, 2.0],
+        });
+        sensor_desc.sensor = true;
+        let sensor = world.attach_collider(gate, sensor_desc).unwrap();
+        world.set_sensor_continuous(sensor, true).unwrap();
+
+        let crate_body = body(&mut world, [-1.5, 0.5], dynamic(2.0, Velocity2d::default()));
+        world
+            .attach_collider(
+                crate_body,
+                ColliderDesc2d::new(Shape2d::Box {
+                    half_extents: [0.5, 0.5],
+                }),
+            )
+            .unwrap();
+
+        let bullet = body(
+            &mut world,
+            [0.0, 1.0],
+            dynamic(
+                1.0,
+                Velocity2d {
+                    linear: [120.0, 0.0],
+                    angular: 0.0,
+                },
+            ),
+        );
+        let mut bullet_desc = ColliderDesc2d::new(Shape2d::Circle { radius: 0.2 });
+        bullet_desc.material.restitution = 0.8;
+        world.attach_collider(bullet, bullet_desc).unwrap();
+        world.set_body_ccd(bullet, true).unwrap();
+
+        (world, bullet, crate_body)
+    };
+
+    let (mut a, bullet_a, _) = build();
+    let (mut b, bullet_b, _) = build();
+
+    let mut total_ccd_impacts = 0usize;
+    let mut total_sensor_obs = 0usize;
+    let mut total_detailed = 0usize;
+
+    for tick in 1..=6 {
+        let det_a = a.detect_collisions().unwrap();
+        let det_b = b.detect_collisions().unwrap();
+        assert_eq!(det_a.contacts.len(), det_b.contacts.len());
+        for (ca, cb) in det_a.contacts.iter().zip(det_b.contacts) {
+            assert_eq!(ca.normal.map(f64::to_bits), cb.normal.map(f64::to_bits));
+            assert_eq!(ca.points(), cb.points());
+        }
+
+        let sp_a = a
+            .query(
+                SpatialQuery::Region {
+                    min: [-5.0, -2.0],
+                    max: [5.0, 5.0],
+                },
+                QueryFilter::default(),
+            )
+            .unwrap();
+        let sp_b = b
+            .query(
+                SpatialQuery::Region {
+                    min: [-5.0, -2.0],
+                    max: [5.0, 5.0],
+                },
+                QueryFilter::default(),
+            )
+            .unwrap();
+        assert_eq!(sp_a.hits.len(), sp_b.hits.len());
+
+        let ray = GeometryQuery2d::ray([-4.0, 1.0], [1.0, 0.0], 10.0, QueryMode2d::All).unwrap();
+        let gm_a = a.query_geometry(ray, GeometryFilter2d::default()).unwrap();
+        let gm_b = b.query_geometry(ray, GeometryFilter2d::default()).unwrap();
+        assert_eq!(gm_a.hits.len(), gm_b.hits.len());
+
+        let rep_a = a.step().unwrap();
+        let rep_b = b.step().unwrap();
+        assert_eq!(rep_a, rep_b);
+        assert_eq!(rep_a.tick, tick);
+        total_ccd_impacts += rep_a.ccd.impacts;
+        total_sensor_obs += rep_a.sensors.transitions;
+        total_detailed += a
+            .detailed_contact_batches()
+            .map(|batch| batch.contacts.len())
+            .sum::<usize>();
+
+        for ((_, sa), (_, sb)) in a.bodies().zip(b.bodies()) {
+            assert_eq!(
+                [
+                    sa.pose.position[0],
+                    sa.pose.position[1],
+                    sa.pose.angle,
+                    sa.velocity.linear[0],
+                    sa.velocity.linear[1],
+                    sa.velocity.angular,
+                ]
+                .map(f64::to_bits),
+                [
+                    sb.pose.position[0],
+                    sb.pose.position[1],
+                    sb.pose.angle,
+                    sb.velocity.linear[0],
+                    sb.velocity.linear[1],
+                    sb.velocity.angular,
+                ]
+                .map(f64::to_bits)
+            );
+        }
+    }
+
+    assert!(total_ccd_impacts > 0);
+    assert!(total_sensor_obs > 0);
+    assert!(total_detailed > 0);
+    assert_eq!(
+        a.body(bullet_a).unwrap().pose.position.map(f64::to_bits),
+        b.body(bullet_b).unwrap().pose.position.map(f64::to_bits)
+    );
 }

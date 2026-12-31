@@ -47,10 +47,11 @@ fn config() -> StepConfig2d {
 }
 
 fn prepared(world: &mut PhysicsWorld2d) -> Constraints {
-    world.detect_for_step(false).unwrap();
+    world.detection.run_for_step(&world.state, false).unwrap();
     let mut rows = Constraints::default();
     rows.prepare(
-        world,
+        &world.state,
+        world.detection.contacts(),
         world.step_config(),
         world.restitution_combine(),
         Budget::default(),
@@ -61,6 +62,7 @@ fn prepared(world: &mut PhysicsWorld2d) -> Constraints {
 
 fn classify(world: &PhysicsWorld2d, rows: &mut Constraints, gravity: [f64; 2]) -> StepReport {
     let before: Vec<_> = world
+        .state
         .bodies
         .iter()
         .map(|(_, b)| (b.pose, b.velocity))
@@ -68,13 +70,14 @@ fn classify(world: &PhysicsWorld2d, rows: &mut Constraints, gravity: [f64; 2]) -
     let mut report = StepReport::default();
     world.simulation.cache.match_previous(
         rows,
-        &world.bodies,
+        &world.state.bodies,
         gravity.into(),
         world.step_config().interval_seconds(),
         &mut report,
     );
     assert!(
         world
+            .state
             .bodies
             .iter()
             .map(|(_, b)| (b.pose, b.velocity))
@@ -84,8 +87,8 @@ fn classify(world: &PhysicsWorld2d, rows: &mut Constraints, gravity: [f64; 2]) -
 }
 
 fn set_post_force_velocity(world: &mut PhysicsWorld2d, id: BodyId, velocity: Velocity2d) {
-    let index = world.bodies.index(id.local).unwrap();
-    world.bodies.get_mut(index).velocity = velocity;
+    let index = world.state.bodies.index(id.local).unwrap();
+    world.state.bodies.get_mut(index).velocity = velocity;
 }
 
 // Exact flat witnesses with a single marginal impact after the force phase.
@@ -274,13 +277,14 @@ fn support_restitution_single_point_and_equal_gravity_keep_targets() {
 fn support_restitution_uses_revision_stamps_after_actual_edits() {
     let (mut world, _, _) = corner(1.25, 1.0, false, BodyMode2d::Static);
     let body = world
+        .state
         .bodies
         .iter()
         .find(|(_, b)| b.mass.is_some())
         .unwrap()
         .0;
     let id = BodyId {
-        token: world.token,
+        token: world.state.token,
         local: body,
     };
     let pose = world.body(id).unwrap().pose;
@@ -294,8 +298,8 @@ fn support_restitution_uses_revision_stamps_after_actual_edits() {
 
     let (mut world, _, _) = corner(1.25, 1.0, false, BodyMode2d::Static);
     let collider = ColliderId {
-        token: world.token,
-        local: world.colliders.iter().next().unwrap().0,
+        token: world.state.token,
+        local: world.state.colliders.iter().next().unwrap().0,
     };
     let mut desc = world.collider(collider).unwrap().desc;
     desc.material.friction = 0.2;
@@ -315,13 +319,14 @@ fn support_restitution_preserves_external_force_and_spin() {
     for (linear, angular, force) in [(-0.35, 1.2, -12.0), (-0.50, 1.4, 0.0)] {
         let (mut world, _, _) = corner(1.25, 1.0, false, BodyMode2d::Static);
         let local = world
+            .state
             .bodies
             .iter()
             .find(|(_, b)| b.mass.is_some())
             .unwrap()
             .0;
         let id = BodyId {
-            token: world.token,
+            token: world.state.token,
             local,
         };
         set_post_force_velocity(
@@ -342,7 +347,7 @@ fn support_restitution_preserves_external_force_and_spin() {
             )
             .unwrap();
         let dt = world.step_config().interval_seconds();
-        for b in world.bodies.values_mut() {
+        for b in world.state.bodies.values_mut() {
             apply_forces(b, config().gravity, dt).unwrap();
         }
         let mut rows = prepared(&mut world);
@@ -357,8 +362,9 @@ fn support_restitution_preserves_external_force_and_spin() {
 fn support_restitution_failed_and_separated_steps_discard_support() {
     let (mut world, _, _) = corner(1.25, 1.0, false, BodyMode2d::Static);
     let id = BodyId {
-        token: world.token,
+        token: world.state.token,
         local: world
+            .state
             .bodies
             .iter()
             .find(|(_, b)| b.mass.is_some())
@@ -519,8 +525,8 @@ fn support_restitution_replays_tick_154_and_respects_warm_start_setting() {
     }
     let gravity = world.step_config().gravity;
     let dt = world.step_config().interval_seconds();
-    let old: Vec<_> = world.bodies.iter().map(|(_, b)| b.velocity).collect();
-    for b in world.bodies.values_mut() {
+    let old: Vec<_> = world.state.bodies.iter().map(|(_, b)| b.velocity).collect();
+    for b in world.state.bodies.values_mut() {
         apply_forces(b, gravity, dt).unwrap();
     }
     let mut rows = prepared(&mut world);
@@ -534,7 +540,7 @@ fn support_restitution_replays_tick_154_and_respects_warm_start_setting() {
     assert!((rows.rows[impact].target - 0.8153804430777046).abs() < 1e-13);
     classify(&world, &mut rows, gravity);
     assert_eq!(rows.rows[impact].target, 0.0);
-    for (b, velocity) in world.bodies.values_mut().zip(old) {
+    for (b, velocity) in world.state.bodies.values_mut().zip(old) {
         b.velocity = velocity;
     }
     assert_eq!(world.step().unwrap().tick, 154);

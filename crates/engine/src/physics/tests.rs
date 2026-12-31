@@ -223,8 +223,11 @@ fn mass_shape_policy_edits_and_teleports_have_distinct_revisions() {
     assert_eq!(b.force, force);
     assert_eq!(b.velocity.linear, [2.0, 0.0]);
     assert_eq!(world.collider(collider).unwrap().desc, changed);
-    let owner = world.bodies.get(world.body_index(id).unwrap());
-    let shape = world.colliders.get(world.collider_index(collider).unwrap());
+    let owner = world.state.bodies.get(world.body_index(id).unwrap());
+    let shape = world
+        .state
+        .colliders
+        .get(world.collider_index(collider).unwrap());
     assert_eq!((owner.motion_revision, owner.mass_revision), (2, 1));
     assert_eq!((shape.shape_revision, shape.policy_revision), (1, 1));
     world.destroy_collider(collider).unwrap();
@@ -386,10 +389,10 @@ fn exhausted_revision_rejects_whole_multi_property_edit() {
     let id = world.create_body(dynamic(Pose2d::default())).unwrap();
     let c = world.attach_collider(id, circle(1.0)).unwrap();
     let row = world.body_index(id).unwrap();
-    world.bodies.get_mut(row).motion_revision = u32::MAX;
-    world.bodies.get_mut(row).mass_revision = u32::MAX;
+    world.state.bodies.get_mut(row).motion_revision = u32::MAX;
+    world.state.bodies.get_mut(row).mass_revision = u32::MAX;
     let c_row = world.collider_index(c).unwrap();
-    world.colliders.get_mut(c_row).policy_revision = u32::MAX;
+    world.state.colliders.get_mut(c_row).policy_revision = u32::MAX;
     let before = world.body(id).unwrap();
     assert!(matches!(
         world.teleport(
@@ -419,8 +422,8 @@ fn exhausted_revision_rejects_whole_multi_property_edit() {
     ));
     assert_eq!(world.body(id).unwrap(), before);
     assert_eq!(world.collider(c).unwrap().desc, circle(1.0));
-    assert_eq!(world.colliders.get(c_row).shape_revision, 0);
-    world.colliders.get_mut(c_row).shape_revision = u32::MAX;
+    assert_eq!(world.state.colliders.get(c_row).shape_revision, 0);
+    world.state.colliders.get_mut(c_row).shape_revision = u32::MAX;
     assert!(matches!(
         world.edit_collider(c, circle(2.0)),
         Err(PhysicsError::RevisionExhausted)
@@ -431,8 +434,8 @@ fn exhausted_revision_rejects_whole_multi_property_edit() {
 }
 
 fn assert_valid(world: &PhysicsWorld2d) {
-    world.bodies.assert_valid();
-    world.colliders.assert_valid();
+    world.state.bodies.assert_valid();
+    world.state.colliders.assert_valid();
     let mut linked = 0;
     for (body_id, body) in world.bodies() {
         if let Some(collider_id) = body.collider {
@@ -441,8 +444,11 @@ fn assert_valid(world: &PhysicsWorld2d) {
         }
     }
     assert_eq!(world.collider_count(), linked);
-    for (local, collider) in world.colliders.iter() {
-        let body = world.bodies.get(world.bodies.index(collider.body).unwrap());
+    for (local, collider) in world.state.colliders.iter() {
+        let body = world
+            .state
+            .bodies
+            .get(world.state.bodies.index(collider.body).unwrap());
         assert_eq!(body.collider, Some(local));
     }
 }

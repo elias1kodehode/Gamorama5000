@@ -761,14 +761,16 @@ fn candidate_limit_and_publication_limit_use_explicit_rejection() {
     w.set_body_ccd(a, true).unwrap();
     w.detect_collisions().unwrap();
     let mut sweep = Sweeps::default();
-    sweep.index_movers(&w).unwrap();
-    sweep.prepare(&w, &[a.local], &[], 1.0 / 60.0).unwrap();
+    sweep.index_movers(&w.state).unwrap();
+    sweep
+        .prepare(&w.state, &[a.local], &[], 1.0 / 60.0)
+        .unwrap();
     let mut stats = CcdStats {
         candidates: MAX_TESTS,
         ..CcdStats::default()
     };
     assert!(matches!(
-        sweep.candidates(&w, &mut stats),
+        sweep.candidates(&w.state, &w.detection, &mut stats),
         Err(PhysicsError::SimulationLimit("CCD candidate pairs"))
     ));
     w.step().unwrap();

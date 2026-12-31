@@ -117,7 +117,7 @@ fn verify(world: &mut PhysicsWorld2d) -> CollisionStats {
         out.contacts.iter().map(|c| c.points().len()).sum::<usize>()
     );
     let stats = out.stats;
-    world.detection.validate(world).unwrap();
+    world.detection.validate(&world.state).unwrap();
     stats
 }
 
@@ -298,7 +298,7 @@ fn same_live_identities_survive_dense_swaps_and_tree_history() {
     assert_eq!(world.detect_collisions().unwrap().contacts, first);
     world.detection = Detection::default();
     assert_eq!(world.detect_collisions().unwrap().contacts, first);
-    world.detection.validate(&world).unwrap();
+    world.detection.validate(&world.state).unwrap();
     for id in [a, b, d] {
         world.destroy_body(id).unwrap();
     }
@@ -409,20 +409,20 @@ fn bounded_passes_publish_nothing_on_failure_and_recover() {
         assert!(!verify(&mut world).initial_build);
     }
     let row = world.body_index(first).unwrap();
-    world.bodies.get_mut(row).pose.position[0] = f64::NAN;
+    world.state.bodies.get_mut(row).pose.position[0] = f64::NAN;
     assert!(matches!(
         world.detect_collisions(),
         Err(PhysicsError::CollisionGeometry(_))
     ));
     assert!(world.detection.slots.is_empty());
-    world.bodies.get_mut(row).pose = Pose2d::default();
+    world.state.bodies.get_mut(row).pose = Pose2d::default();
     assert!(verify(&mut world).initial_build);
 
     world.detection.slots[c.local.slot() as usize]
         .as_mut()
         .unwrap()
         .leaf = NONE;
-    assert!(world.detection.validate(&world).is_err());
+    assert!(world.detection.validate(&world.state).is_err());
     world
         .teleport(
             first,
@@ -518,4 +518,77 @@ fn dense_bulk_has_all_unordered_pairs_and_replays_across_worlds() {
         assert_eq!(a.normal, b.normal);
         assert_eq!(a.points(), b.points());
     }
+}
+
+#[test]
+fn unwind_during_detection_and_query_refresh_preserves_detection_and_dirty_state() {
+    use crate::physics::query::{
+        GeometryFilter2d, GeometryQuery2d, QueryFilter, QueryMode2d, SpatialQuery,
+    };
+
+    let mut world = PhysicsWorld2d::new().unwrap();
+    let (a, ca) = create(&mut world, BodyKind::Dynamic, [0.0, 0.0], CIRCLE);
+    let (_, cb) = create(&mut world, BodyKind::Static, [0.5, 0.0], CIRCLE);
+    assert_eq!(world.detect_collisions().unwrap().contacts.len(), 1);
+    assert!(world.detection.initialized);
+    let live_slots = world.detection.slots.iter().filter(|s| s.is_some()).count();
+    assert_eq!(live_slots, 2);
+
+    // Teleporting marks the collider dirty for incremental refresh.
+    world
+        .teleport(
+            a,
+            Pose2d {
+                position: [0.25, 0.0],
+                angle: 0.0,
+            },
+        )
+        .unwrap();
+    assert_eq!(world.detection.dirty.as_slice(), &[ca.local]);
+
+    // Unwinding inside detect_collisions() must preserve Detection and dirty entries.
+    world.detection.panic_on_refresh = true;
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = world.detect_collisions();
+    }));
+    assert!(unwound.is_err());
+    assert!(world.detection.initialized);
+    assert_eq!(
+        world.detection.slots.iter().filter(|s| s.is_some()).count(),
+        2
+    );
+    assert_eq!(world.detection.dirty.as_slice(), &[ca.local]);
+
+    // Unwinding inside query() / sync_query() must also preserve Detection and dirty entries.
+    world.detection.panic_on_refresh = true;
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = world.query(SpatialQuery::Point([0.25, 0.0]), QueryFilter::default());
+    }));
+    assert!(unwound.is_err());
+    assert!(world.detection.initialized);
+    assert_eq!(
+        world.detection.slots.iter().filter(|s| s.is_some()).count(),
+        2
+    );
+    assert_eq!(world.detection.dirty.as_slice(), &[ca.local]);
+
+    // Normal spatial query, geometry query, and collision detection recover cleanly.
+    let spatial = world
+        .query(SpatialQuery::Point([0.25, 0.0]), QueryFilter::default())
+        .unwrap();
+    assert_eq!(spatial.hits.len(), 2);
+    let geom = world
+        .query_geometry(
+            GeometryQuery2d::Point {
+                position: [0.25, 0.0],
+                mode: QueryMode2d::All,
+            },
+            GeometryFilter2d::default(),
+        )
+        .unwrap();
+    assert_eq!(geom.hits.len(), 2);
+    let detected = world.detect_collisions().unwrap();
+    assert_eq!(detected.contacts.len(), 1);
+    assert_eq!(detected.contacts[0].pair, ColliderPair { a: ca, b: cb });
+    world.detection.validate(&world.state).unwrap();
 }

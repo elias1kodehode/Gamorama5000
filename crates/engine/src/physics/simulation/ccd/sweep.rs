@@ -6,13 +6,14 @@ use super::{
     CcdStats, GeometryExecutor2d, MAX_BODIES, MAX_SCAN_LEAVES, MAX_TESTS, MAX_VISITS, MIN_CLOSING,
     ParallelGeometryTimings2d, TIME_TIE, elapsed, reserve,
 };
+use crate::physics::collision::Detection;
 use crate::physics::collision::query::{shapes_overlap, translation_entry};
 use crate::physics::collision::swept::SweptTree;
 use crate::physics::geometry::{self, Aabb, Shape, Vec2};
 use crate::physics::storage::LocalId;
 use crate::physics::{
     BodyKind, ColliderDesc2d, ColliderId, ColliderPair, CollisionFilter2d, ContactManifold2d,
-    PhysicsError, PhysicsWorld2d,
+    PhysicsError, WorldState,
 };
 use std::time::Instant;
 
@@ -46,12 +47,12 @@ impl Motion {
             && self.filter.allows_pair(other.filter)
     }
 
-    pub(super) fn current_shape(self, world: &PhysicsWorld2d) -> Result<Shape, PhysicsError> {
+    pub(super) fn current_shape(self, state: &WorldState) -> Result<Shape, PhysicsError> {
         if self.kind == BodyKind::Static {
             return Ok(self.shape);
         }
-        let collider = world.colliders.get(world.collider_index(self.id)?);
-        geometry::shape(world.bodies.get(self.row).pose, collider.desc.shape)
+        let collider = state.colliders.get(state.collider_index(self.id)?);
+        geometry::shape(state.bodies.get(self.row).pose, collider.desc.shape)
     }
 }
 
@@ -81,13 +82,13 @@ struct Mover {
 }
 
 impl Sweeps {
-    pub fn index_movers(&mut self, world: &PhysicsWorld2d) -> Result<(), PhysicsError> {
+    pub fn index_movers(&mut self, state: &WorldState) -> Result<(), PhysicsError> {
         self.movers.clear();
-        for (row, (owner, body)) in world.bodies.iter().enumerate() {
+        for (row, (owner, body)) in state.bodies.iter().enumerate() {
             if body.kind != BodyKind::Static
                 && let Some(id) = body.collider
             {
-                let desc = world.colliders.get(world.colliders.index(id)?).desc;
+                let desc = state.colliders.get(state.colliders.index(id)?).desc;
                 let needed = self.movers.len() + 1;
                 reserve(&mut self.movers, needed, MAX_BODIES, "CCD moving colliders")?;
                 self.movers.push(Mover {
@@ -102,16 +103,16 @@ impl Sweeps {
         Ok(())
     }
 
-    pub fn has_motion(&self, world: &PhysicsWorld2d) -> bool {
+    pub fn has_motion(&self, state: &WorldState) -> bool {
         self.movers.iter().any(|mover| {
-            let body = world.bodies.get(mover.row);
+            let body = state.bodies.get(mover.row);
             body.velocity.linear != [0.0; 2] || body.velocity.angular != 0.0
         })
     }
 
     pub fn prepare(
         &mut self,
-        world: &PhysicsWorld2d,
+        state: &WorldState,
         enabled: &[LocalId],
         affected: &[LocalId],
         left: f64,
@@ -130,7 +131,7 @@ impl Sweeps {
             desc,
         } in &self.movers
         {
-            let body = world.bodies.get(row);
+            let body = state.bodies.get(row);
             let shape = geometry::shape(body.pose, desc.shape)?;
             let angular = if matches!(shape, Shape::Box(_)) {
                 body.velocity.angular
@@ -140,7 +141,7 @@ impl Sweeps {
             let linear = Vec2::from(body.velocity.linear);
             self.motions.push(Motion {
                 id: ColliderId {
-                    token: world.token,
+                    token: state.token,
                     local: id,
                 },
                 row,
@@ -162,22 +163,28 @@ impl Sweeps {
         )
     }
 
-    pub fn motion(&self, world: &PhysicsWorld2d, id: LocalId) -> Result<Motion, PhysicsError> {
-        lookup(world, &self.motions, id)
+    pub fn motion(
+        &self,
+        state: &WorldState,
+        detection: &Detection,
+        id: LocalId,
+    ) -> Result<Motion, PhysicsError> {
+        lookup(state, detection, &self.motions, id)
     }
 
     pub fn candidates(
         &mut self,
-        world: &PhysicsWorld2d,
+        state: &WorldState,
+        detection: &Detection,
         stats: &mut CcdStats,
     ) -> Result<(), PhysicsError> {
         self.candidates.clear();
         self.angular_candidates.clear();
         for &moving in self.motions.iter().filter(|m| m.enabled && !m.sensor) {
             let limit = MAX_VISITS - stats.tree_visits;
-            let visits = search(world, &self.tree, moving.bounds, limit, |id| {
+            let visits = search(detection, &self.tree, moving.bounds, limit, |id| {
                 count_leaf(stats)?;
-                let other = lookup(world, &self.motions, id)?;
+                let other = lookup(state, detection, &self.motions, id)?;
                 if !moving.can_hit(other)
                     || (other.enabled && other.id < moving.id)
                     || !moving.bounds.overlaps(other.bounds)
@@ -205,7 +212,8 @@ impl Sweeps {
 
     pub fn predict(
         &mut self,
-        world: &PhysicsWorld2d,
+        state: &WorldState,
+        detection: &Detection,
         (left, minimum, prune): (f64, f64, bool),
         solved: &[ContactManifold2d],
         stats: &mut CcdStats,
@@ -219,8 +227,8 @@ impl Sweeps {
         self.selected.clear();
         let mut earliest = f64::INFINITY;
         for &pair in &self.candidates {
-            let a = self.motion(world, pair.a.local)?;
-            let b = self.motion(world, pair.b.local)?;
+            let a = self.motion(state, detection, pair.a.local)?;
+            let b = self.motion(state, detection, pair.b.local)?;
             let relative = a.linear - b.linear;
             let displacement = relative * left;
             if displacement.length() <= minimum {
@@ -275,7 +283,8 @@ impl Sweeps {
                 pool.tasks.clear();
                 pool.tasks.try_reserve_exact(block.len())?;
                 for &pair in block {
-                    pool.tasks.push(self.angular_pair(world, pair, solved)?);
+                    pool.tasks
+                        .push(self.angular_pair(state, detection, pair, solved)?);
                 }
                 timings.dispatch += elapsed(started);
                 let frozen = window(earliest);
@@ -302,7 +311,7 @@ impl Sweeps {
                     stats.parallel.unstable_ranges += 1;
                 }
                 for &pair in block {
-                    let task = self.angular_pair(world, pair, solved)?;
+                    let task = self.angular_pair(state, detection, pair, solved)?;
                     let prediction =
                         angular::predict(task, window(earliest), stats, angular::TICK_SAMPLES)?;
                     record_angular(
@@ -336,8 +345,8 @@ impl Sweeps {
                 || (angular
                     && time <= earliest + angular::MAX_TIME_ERROR
                     && angular::overlaps_at(
-                        self.motion(world, pair.a.local)?,
-                        self.motion(world, pair.b.local)?,
+                        self.motion(state, detection, pair.a.local)?,
+                        self.motion(state, detection, pair.b.local)?,
                         earliest,
                     ))
             {
@@ -353,13 +362,14 @@ impl Sweeps {
 
     fn angular_pair(
         &self,
-        world: &PhysicsWorld2d,
+        state: &WorldState,
+        detection: &Detection,
         pair: ColliderPair,
         solved: &[ContactManifold2d],
     ) -> Result<AngularPair, PhysicsError> {
         Ok(AngularPair {
-            a: self.motion(world, pair.a.local)?.into(),
-            b: self.motion(world, pair.b.local)?.into(),
+            a: self.motion(state, detection, pair.a.local)?.into(),
+            b: self.motion(state, detection, pair.b.local)?.into(),
             was_solved: solved.binary_search_by_key(&pair, |m| m.pair).is_ok(),
         })
     }
@@ -399,19 +409,24 @@ fn record_angular(
     Ok(())
 }
 
-fn lookup(world: &PhysicsWorld2d, motions: &[Motion], id: LocalId) -> Result<Motion, PhysicsError> {
+fn lookup(
+    state: &WorldState,
+    detection: &Detection,
+    motions: &[Motion],
+    id: LocalId,
+) -> Result<Motion, PhysicsError> {
     if let Ok(index) = motions.binary_search_by_key(&id, |m| m.id.local) {
         return Ok(motions[index]);
     }
-    let collider = world.colliders.get(world.colliders.index(id)?);
-    let row = world.bodies.index(collider.body)?;
-    if world.bodies.get(row).kind != BodyKind::Static {
+    let collider = state.colliders.get(state.colliders.index(id)?);
+    let row = state.bodies.index(collider.body)?;
+    if state.bodies.get(row).kind != BodyKind::Static {
         return Err(PhysicsError::CollisionIntegrity("missing CCD motion proxy"));
     }
-    let shape = world.detection.cached_shape(id)?;
+    let shape = detection.cached_shape(id)?;
     Ok(Motion {
         id: ColliderId {
-            token: world.token,
+            token: state.token,
             local: id,
         },
         row,
@@ -419,7 +434,7 @@ fn lookup(world: &PhysicsWorld2d, motions: &[Motion], id: LocalId) -> Result<Mot
         shape,
         bounds: shape.aabb(),
         linear: Vec2::ZERO,
-        angle: world.bodies.get(row).pose.angle,
+        angle: state.bodies.get(row).pose.angle,
         angular: 0.0,
         filter: collider.desc.filter,
         sensor: collider.desc.sensor,
@@ -428,21 +443,21 @@ fn lookup(world: &PhysicsWorld2d, motions: &[Motion], id: LocalId) -> Result<Mot
 }
 
 pub(in crate::physics::simulation) fn search(
-    world: &PhysicsWorld2d,
+    detection: &Detection,
     swept: &SweptTree,
     bounds: Aabb,
     limit: usize,
     mut leaf: impl FnMut(LocalId) -> Result<(), PhysicsError>,
 ) -> Result<usize, PhysicsError> {
-    let visits = world
-        .detection
-        .search_static(bounds, limit, &mut leaf)
-        .map_err(|error| match error {
-            PhysicsError::QueryLimit(_) => {
-                PhysicsError::SimulationLimit("CCD static tree traversal")
-            }
-            error => error,
-        })?;
+    let visits =
+        detection
+            .search_static(bounds, limit, &mut leaf)
+            .map_err(|error| match error {
+                PhysicsError::QueryLimit(_) => {
+                    PhysicsError::SimulationLimit("CCD static tree traversal")
+                }
+                error => error,
+            })?;
     Ok(visits + swept.search(bounds, limit - visits, leaf)?)
 }
 

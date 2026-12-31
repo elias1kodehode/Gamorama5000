@@ -2,7 +2,9 @@ use super::super::StepConfig2d;
 use super::super::constraints::Budget;
 use super::super::execution::{PhysicsExecutionConfig2d, PhysicsExecutor2d};
 use super::*;
-use crate::physics::{BodyDesc2d, BodyMode2d, ColliderDesc2d, MassProperties2d, Pose2d, Shape2d};
+use crate::physics::{
+    BodyDesc2d, BodyMode2d, ColliderDesc2d, MassProperties2d, PhysicsWorld2d, Pose2d, Shape2d,
+};
 
 const BOX: Shape2d = Shape2d::Box {
     half_extents: [0.5; 2],
@@ -256,11 +258,12 @@ fn failed_and_incomplete_batches_preserve_staged_tick_boundaries() {
 #[test]
 fn numerical_errors_use_the_first_serial_failure_before_scattering() {
     let mut world = stacks(24, 6, false);
-    world.detect_for_step(false).unwrap();
+    world.detection.run_for_step(&world.state, false).unwrap();
     let mut constraints = Constraints::default();
     constraints
         .prepare(
-            &world,
+            &world.state,
+            world.detection.contacts(),
             world.step_config(),
             world.restitution_combine(),
             Budget::default(),
@@ -276,7 +279,7 @@ fn numerical_errors_use_the_first_serial_failure_before_scattering() {
         .active()
         .pool
         .solve(
-            &mut world,
+            &mut world.state,
             &mut constraints,
             16,
             false,
@@ -290,7 +293,7 @@ fn numerical_errors_use_the_first_serial_failure_before_scattering() {
     assert_eq!(bit_state(&world), before);
     assert_eq!(
         constraints
-            .sweep(&mut serial.bodies)
+            .sweep(&mut serial.state.bodies)
             .unwrap_err()
             .to_string(),
         err.to_string()
@@ -343,11 +346,12 @@ fn shared_immovable_bodies_are_deduplicated_per_worker_and_bit_identical() {
 
         // Directly inspect gather() batch counts to prove the single shared floor
         // is pushed at most once per worker batch rather than once per alternating contact.
-        world.detect_for_step(false).unwrap();
+        world.detection.run_for_step(&world.state, false).unwrap();
         let mut constraints = Constraints::default();
         constraints
             .prepare(
-                &world,
+                &world.state,
+                world.detection.contacts(),
                 world.step_config(),
                 world.restitution_combine(),
                 Budget::default(),
@@ -358,7 +362,7 @@ fn shared_immovable_bodies_are_deduplicated_per_worker_and_bit_identical() {
         let mut timings = ParallelSolverTimings2d::default();
         let batches = workspace
             .plan(
-                &world,
+                &world.state,
                 &constraints,
                 16,
                 4,
@@ -370,7 +374,7 @@ fn shared_immovable_bodies_are_deduplicated_per_worker_and_bit_identical() {
         let mut worker_batches: Vec<IslandBatch> =
             (0..batches).map(|_| IslandBatch::default()).collect();
         workspace
-            .gather(&world, &constraints, worker_batches.iter_mut(), 16)
+            .gather(&world.state, &constraints, worker_batches.iter_mut(), 16)
             .unwrap();
         for batch in &worker_batches {
             assert!(!batch.scatter_bodies.is_empty());

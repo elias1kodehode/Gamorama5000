@@ -84,7 +84,7 @@ impl PhysicsWorld2d {
     /// Capture the committed physics world and inputs already applied to it.
     pub fn capture_snapshot(&self) -> Result<PhysicsWorldSnapshot2d, PhysicsError> {
         Ok(PhysicsWorldSnapshot2d {
-            state: self.copy_persistent(self.token)?,
+            state: self.copy_persistent(self.state.token)?,
         })
     }
 
@@ -92,17 +92,19 @@ impl PhysicsWorld2d {
     pub fn fork(&self) -> Result<PhysicsBranch2d, PhysicsError> {
         let destination = next_world_token()?;
         let mut handles = PhysicsHandleMap2d {
-            source: self.token,
+            source: self.state.token,
             destination,
             bodies: Vec::new(),
             colliders: Vec::new(),
         };
         handles.bodies.try_reserve_exact(self.body_count())?;
         handles.colliders.try_reserve_exact(self.collider_count())?;
-        handles.bodies.extend(self.bodies.iter().map(|(id, _)| id));
+        handles
+            .bodies
+            .extend(self.state.bodies.iter().map(|(id, _)| id));
         handles
             .colliders
-            .extend(self.colliders.iter().map(|(id, _)| id));
+            .extend(self.state.colliders.iter().map(|(id, _)| id));
         handles.bodies.sort_unstable();
         handles.colliders.sort_unstable();
         Ok(PhysicsBranch2d {
@@ -125,9 +127,11 @@ impl PhysicsWorld2d {
 
     fn copy_persistent(&self, token: NonZeroU64) -> Result<Self, PhysicsError> {
         Ok(Self {
-            token,
-            bodies: self.bodies.copy_live()?,
-            colliders: self.colliders.copy_live()?,
+            state: super::WorldState {
+                token,
+                bodies: self.state.bodies.copy_live()?,
+                colliders: self.state.colliders.copy_live()?,
+            },
             detection: Default::default(),
             simulation: self.simulation.copy_persistent(token)?,
             contact_history: self

@@ -158,8 +158,8 @@ impl Patches {
     }
 
     fn draft(&self, world: &PhysicsWorld2d, owner: LocalId) -> Result<Draft, PhysicsEditError2d> {
-        let body_row = world.bodies.index(owner)?;
-        let before = *world.bodies.get(body_row);
+        let body_row = world.state.bodies.index(owner)?;
+        let before = *world.state.bodies.get(body_row);
         let mut body = before;
         let mut motion_operation = 0;
         if let Some((i, pose)) = self.pose {
@@ -207,8 +207,8 @@ impl Patches {
         let mut shaped = false;
         let mut indexed_policy = false;
         let collider = if let Some(id) = body.collider {
-            let row = world.colliders.index(id)?;
-            let mut collider = *world.colliders.get(row);
+            let row = world.state.colliders.index(id)?;
+            let mut collider = *world.state.colliders.get(row);
             if let Some((i, desc)) = self.desc {
                 operation(i, desc.validate())?;
                 shaped = collider.desc.shape != desc.shape;
@@ -317,7 +317,8 @@ impl PhysicsWorld2d {
                     id.local
                 }
                 PhysicsEdit2d::Collider(id, _) => {
-                    self.colliders
+                    self.state
+                        .colliders
                         .get(operation(index, self.collider_index(id))?)
                         .body
                 }
@@ -365,7 +366,7 @@ impl PhysicsWorld2d {
                         self.simulation
                             .sensors
                             .as_ref()
-                            .map_or(&[], |s| s.enabled.as_slice()),
+                            .map_or(&[], |s| s.enabled()),
                         id,
                         enabled,
                     ),
@@ -401,13 +402,13 @@ impl PhysicsWorld2d {
             ..Default::default()
         };
         for draft in drafts {
-            let old = self.bodies.get_mut(draft.body_row);
+            let old = self.state.bodies.get_mut(draft.body_row);
             if *old != draft.body || draft.ccd_change {
                 *old = draft.body;
                 report.changed_bodies += 1;
             }
             if let Some((id, row, collider)) = draft.collider {
-                let old = self.colliders.get_mut(row);
+                let old = self.state.colliders.get_mut(row);
                 if *old != collider || draft.sensor_change {
                     *old = collider;
                     report.changed_colliders += 1;
@@ -427,7 +428,7 @@ impl PhysicsWorld2d {
             self.simulation
                 .sensors
                 .get_or_insert_with(Default::default)
-                .enabled = ids;
+                .set_enabled_list(ids);
         }
         Ok(report)
     }
@@ -453,7 +454,7 @@ impl PhysicsWorld2d {
         let indexed = self.detection.indexed_edits().filter(|_| {
             drafts
                 .len()
-                .saturating_mul(self.colliders.len().saturating_sub(1))
+                .saturating_mul(self.state.colliders.len().saturating_sub(1))
                 <= MAX_CLEARANCE_CHECKS
         });
         let draft_for = |owner| {
@@ -470,7 +471,10 @@ impl PhysicsWorld2d {
                 ))
             } else {
                 Ok((
-                    self.bodies.get(self.bodies.index(original.body)?).pose,
+                    self.state
+                        .bodies
+                        .get(self.state.bodies.index(original.body)?)
+                        .pose,
                     *original,
                 ))
             }
@@ -482,10 +486,10 @@ impl PhysicsWorld2d {
         if accelerate
             && indexed.is_none()
             && drafts.iter().filter(|d| d.geometric_change).take(8).count() == 8
-            && self.colliders.len() <= 16384
-            && cache.try_reserve_exact(self.colliders.len()).is_ok()
+            && self.state.colliders.len() <= 16384
+            && cache.try_reserve_exact(self.state.colliders.len()).is_ok()
         {
-            for (_, original) in self.colliders.iter() {
+            for (_, original) in self.state.colliders.iter() {
                 let Ok(target) =
                     proposed(original).and_then(|(pose, c)| geometry::shape(pose, c.desc.shape))
                 else {
@@ -558,8 +562,8 @@ impl PhysicsWorld2d {
                     .detection
                     .search_index(bounds, limit, |other, cached| {
                         if other != id && !dirty.contains(&other) {
-                            let row = self.colliders.index(other)?;
-                            let collider = *self.colliders.get(row);
+                            let row = self.state.colliders.index(other)?;
+                            let collider = *self.state.colliders.get(row);
                             if draft_for(collider.body).is_none() {
                                 consider(
                                     &mut checks,
@@ -573,10 +577,14 @@ impl PhysicsWorld2d {
                         Ok(())
                     })?;
                 for other in dirty.iter().copied().filter(|other| *other != id) {
-                    let row = self.colliders.index(other)?;
-                    let collider = *self.colliders.get(row);
+                    let row = self.state.colliders.index(other)?;
+                    let collider = *self.state.colliders.get(row);
                     if draft_for(collider.body).is_none() {
-                        let pose = self.bodies.get(self.bodies.index(collider.body)?).pose;
+                        let pose = self
+                            .state
+                            .bodies
+                            .get(self.state.bodies.index(collider.body)?)
+                            .pose;
                         consider(
                             &mut checks,
                             row,
@@ -602,7 +610,7 @@ impl PhysicsWorld2d {
             } else {
                 // Cold and structurally dirty worlds keep the original dense
                 // order and use authoritative poses throughout.
-                for (row, (other, original)) in self.colliders.iter().enumerate() {
+                for (row, (other, original)) in self.state.colliders.iter().enumerate() {
                     if other == id {
                         continue;
                     }
@@ -634,11 +642,11 @@ impl PhysicsWorld2d {
             if let Some((_, blocker)) = blocker {
                 return Err(PhysicsEditError2d::Blocked {
                     edited: ColliderId {
-                        token: self.token,
+                        token: self.state.token,
                         local: id,
                     },
                     blocker: ColliderId {
-                        token: self.token,
+                        token: self.state.token,
                         local: blocker,
                     },
                 });

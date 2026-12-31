@@ -145,11 +145,11 @@ impl PhysicsWorld2d {
                 }
                 let proxy = proxy(&self.detection.slots, id)?;
                 let collider = ColliderId {
-                    token: self.token,
+                    token: self.state.token,
                     local: id,
                 };
                 let body = BodyId {
-                    token: self.token,
+                    token: self.state.token,
                     local: proxy.body,
                 };
                 if !filter.accepts(collider, body, proxy.policy)

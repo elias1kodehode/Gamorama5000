@@ -11,12 +11,13 @@ use super::{
     CONTACT_SKIN, CcdImpact2d, CcdStats, CcdTimings, MAX_BODIES, MAX_IMPACTS, MAX_TESTS,
     MAX_VISITS, elapsed, reserve,
 };
+use crate::physics::collision::Detection;
 use crate::physics::events::{EffectiveContactMaterial2d, SolvedContactImpulse2d};
 use crate::physics::geometry::{self, Shape};
 use crate::physics::storage::LocalId;
 use crate::physics::{
-    BodyId, BodyKind, ColliderPair, ContactKind, ContactManifold2d, PhysicsError, PhysicsWorld2d,
-    RestitutionCombine2d,
+    BodyId, BodyKind, ColliderPair, ContactKind, ContactManifold2d, PhysicsError,
+    RestitutionCombine2d, WorldState,
 };
 
 #[derive(Default)]
@@ -41,7 +42,7 @@ enum Mark {
 impl ImpactSolver {
     pub fn resolve(
         &mut self,
-        world: &mut PhysicsWorld2d,
+        (state, detection): (&mut WorldState, &Detection),
         sweeps: &Sweeps,
         (step, rule): (StepConfig2d, RestitutionCombine2d),
         (fraction, work_left): (f64, usize),
@@ -61,7 +62,7 @@ impl ImpactSolver {
         };
         let work = self
             .constraints
-            .prepare_contacts(world, &self.manifolds, config, rule, budget, |pair| {
+            .prepare_contacts(state, &self.manifolds, config, rule, budget, |pair| {
                 sweeps.selected.binary_search(&pair).is_ok()
             })?
             .velocity;
@@ -81,11 +82,11 @@ impl ImpactSolver {
                 continue;
             }
             let bodies = std::array::from_fn(|i| BodyId {
-                token: world.token,
+                token: state.token,
                 local: group.stamps[i].owner,
             });
-            let a = world.collider(manifold.pair.a)?;
-            let b = world.collider(manifold.pair.b)?;
+            let a = state.collider(manifold.pair.a)?;
+            let b = state.collider(manifold.pair.b)?;
             let (friction, restitution) =
                 contact_coefficients(a.desc.material, b.desc.material, rule);
             records.push(CcdImpact2d {
@@ -93,22 +94,28 @@ impl ImpactSolver {
                 sequence: stats.advances,
                 manifold,
                 bodies,
-                poses: group.indices.map(|row| world.bodies.get(row).pose),
+                poses: group.indices.map(|row| state.bodies.get(row).pose),
                 material: EffectiveContactMaterial2d {
                     friction,
                     restitution,
                 },
-                rotational: sweeps.motion(world, manifold.pair.a.local)?.angular != 0.0
-                    || sweeps.motion(world, manifold.pair.b.local)?.angular != 0.0,
+                rotational: sweeps
+                    .motion(state, detection, manifold.pair.a.local)?
+                    .angular
+                    != 0.0
+                    || sweeps
+                        .motion(state, detection, manifold.pair.b.local)?
+                        .angular
+                        != 0.0,
                 recovered_geometry: self.padded.binary_search(&manifold.pair).is_ok(),
-                motion: point_motion(manifold, group.indices.map(|row| world.bodies.get(row))),
+                motion: point_motion(manifold, group.indices.map(|row| state.bodies.get(row))),
             });
         }
 
         timings.impact_observations += elapsed(started);
         let started = profile.then(Instant::now);
         self.constraints.solve_velocity(
-            world,
+            state,
             step.velocity_iterations,
             execution,
             profile,
@@ -118,9 +125,9 @@ impl ImpactSolver {
 
         let started = profile.then(Instant::now);
         for &local in &self.queue {
-            let motion = sweeps.motion(world, local)?;
+            let motion = sweeps.motion(state, detection, local)?;
             let row = motion.row;
-            validate_velocity(world.bodies.get(row).velocity)?;
+            validate_velocity(state.bodies.get(row).velocity)?;
         }
         for record in &mut records[first..] {
             let index = self
@@ -168,7 +175,7 @@ impl ImpactSolver {
             "CCD affected bodies",
         )?;
         for &local in &self.queue {
-            let collider = world.colliders.get(world.colliders.index(local)?);
+            let collider = state.colliders.get(state.colliders.index(local)?);
             self.affected.push(collider.body);
         }
         self.affected.sort_unstable();
@@ -178,25 +185,26 @@ impl ImpactSolver {
 
     pub(super) fn gather(
         &mut self,
-        world: &PhysicsWorld2d,
+        state: &WorldState,
+        detection: &Detection,
         sweeps: &Sweeps,
         stats: &mut CcdStats,
     ) -> Result<(), PhysicsError> {
         self.marks.clear();
         reserve(
             &mut self.marks,
-            world.body_count(),
+            state.body_count(),
             MAX_BODIES,
             "CCD island marks",
         )?;
-        self.marks.resize(world.body_count(), Mark::Outside);
+        self.marks.resize(state.body_count(), Mark::Outside);
         self.queue.clear();
         self.manifolds.clear();
         self.padded.clear();
         for &pair in &sweeps.selected {
-            let a = sweeps.motion(world, pair.a.local)?;
-            let b = sweeps.motion(world, pair.b.local)?;
-            let shapes = [a.current_shape(world)?, b.current_shape(world)?];
+            let a = sweeps.motion(state, detection, pair.a.local)?;
+            let b = sweeps.motion(state, detection, pair.b.local)?;
+            let shapes = [a.current_shape(state)?, b.current_shape(state)?];
             let (manifold, padded) = impact_manifold(pair, shapes)?;
             if padded {
                 let needed = self.padded.len() + 1;
@@ -215,14 +223,14 @@ impl ImpactSolver {
         let mut head = 0;
         while let Some(&id) = self.queue.get(head) {
             head += 1;
-            let a = sweeps.motion(world, id)?;
-            let shape = a.current_shape(world)?;
+            let a = sweeps.motion(state, detection, id)?;
+            let shape = a.current_shape(state)?;
             let bounds = shape.aabb();
             self.marks[a.row] = Mark::Finished;
             let limit = MAX_VISITS - stats.tree_visits;
-            let visits = search(world, &sweeps.tree, bounds, limit, |id| {
+            let visits = search(detection, &sweeps.tree, bounds, limit, |id| {
                 count_leaf(stats)?;
-                let b = sweeps.motion(world, id)?;
+                let b = sweeps.motion(state, detection, id)?;
                 if !a.can_hit(b) || matches!(self.marks[b.row], Mark::Finished) {
                     return Ok(());
                 }
@@ -230,7 +238,7 @@ impl ImpactSolver {
                 if sweeps.selected.binary_search(&pair).is_ok() {
                     return Ok(());
                 }
-                let other = b.current_shape(world)?;
+                let other = b.current_shape(state)?;
                 if !bounds.overlaps(other.aabb()) {
                     return Ok(());
                 }
@@ -263,7 +271,8 @@ impl ImpactSolver {
 
     pub(super) fn charge_groups(
         &self,
-        world: &PhysicsWorld2d,
+        state: &WorldState,
+        detection: &Detection,
         sweeps: &Sweeps,
         groups: &mut ImpactGroups,
         maximum: u8,
@@ -273,18 +282,18 @@ impl ImpactSolver {
         // Static and prescribed kinematic geometry can touch several groups
         // in the same batch without linking their degrees of freedom.
         for &local in &self.queue {
-            groups.admit(sweeps.motion(world, local)?.row);
+            groups.admit(sweeps.motion(state, detection, local)?.row);
         }
         for manifold in &self.manifolds {
-            let a = sweeps.motion(world, manifold.pair.a.local)?;
-            let b = sweeps.motion(world, manifold.pair.b.local)?;
+            let a = sweeps.motion(state, detection, manifold.pair.a.local)?;
+            let b = sweeps.motion(state, detection, manifold.pair.b.local)?;
             if a.kind == BodyKind::Dynamic && b.kind == BodyKind::Dynamic {
                 groups.link(a.row, b.row, stats);
             }
         }
         // Every link is applied before charging the current batch.
         for &local in &self.queue {
-            groups.charge(sweeps.motion(world, local)?.row, maximum, stats)?;
+            groups.charge(sweeps.motion(state, detection, local)?.row, maximum, stats)?;
         }
         Ok(())
     }
