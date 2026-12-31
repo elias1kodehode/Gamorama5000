@@ -1,5 +1,6 @@
 use std::error::Error;
 use std::fmt;
+use std::marker::PhantomData;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -12,10 +13,10 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowAttributes, WindowId};
 
-use crate::drawing::Draw2d;
+use crate::drawing::{Color, Draw2d};
 use crate::input::{
-    CaptureChange, InputEvent, InputState, Key, Modifiers, MouseButton, PointerLocation,
-    ScrollPhase, WheelDelta, WheelEvent, WheelPosition,
+    CaptureChange, InputEvent, InputScript, InputState, Key, Modifiers, MouseButton,
+    PointerLocation, ScrollPhase, WheelDelta, WheelEvent, WheelPosition,
 };
 use crate::presentation::{PresentationConfig, PresentationDraw2d, PresentationFrame};
 #[cfg(feature = "profiling")]
@@ -258,6 +259,332 @@ pub struct PresentedRedrawMode<'a, T> {
 
 type InitCallback<'a, T> = Box<dyn FnOnce(&mut Renderer) -> Result<T, TextureError> + 'a>;
 
+enum Initializer<'a, T> {
+    Ready(T),
+    WithRenderer(InitCallback<'a, T>),
+}
+
+impl<'a, T: 'a> Initializer<'a, T> {
+    fn into_callback(self) -> InitCallback<'a, T> {
+        match self {
+            Self::Ready(state) => Box::new(move |_| Ok(state)),
+            Self::WithRenderer(init) => init,
+        }
+    }
+
+    fn into_headless_state(self) -> Result<T, ApplicationError> {
+        match self {
+            Self::Ready(state) => Ok(state),
+            Self::WithRenderer(_) => Err(ApplicationError::InvalidConfig(
+                "headless execution does not support startup GPU texture registration; use with_state instead"
+                    .to_owned(),
+            )),
+        }
+    }
+}
+
+/// Summary of a completed headless run, owning the final application state.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct HeadlessRunReport<T> {
+    pub state: T,
+    pub ticks: u64,
+    pub elapsed: Duration,
+    pub command_count: usize,
+    pub world_command_count: usize,
+    pub overlay_command_count: usize,
+    pub clear_color: Color,
+}
+
+/// Deterministic, CPU-only application runner created by [`AppBuilder::build_headless`].
+///
+/// Steps the application's update callback without creating a native event loop,
+/// window, or GPU device, using fixed delta time equal to the builder's
+/// `configured_update_interval()` and optional scripted input ([`InputScript`]).
+pub struct HeadlessApp<T, F, M = LegacyMode> {
+    window: WindowConfig,
+    update_interval: Duration,
+    ticks: u64,
+    state: T,
+    update: F,
+    input: InputState,
+    drawing: Draw2d,
+    presentation: Option<Box<PresentationFrame>>,
+    _mode: PhantomData<M>,
+}
+
+impl<T, F, M> HeadlessApp<T, F, M> {
+    fn new_common(
+        window: WindowConfig,
+        update_interval: Duration,
+        state: T,
+        update: F,
+        presentation: Option<PresentationConfig>,
+    ) -> Self {
+        let mut input = InputState::default();
+        input.set_focused(true);
+        input.finish_update();
+        let drawable = window.width > 0 && window.height > 0;
+        let presentation = presentation.map(|config| {
+            let mut frame = Box::new(PresentationFrame::new(config));
+            frame.observe([window.width, window.height], 1.0, drawable);
+            frame
+        });
+        let mut app = Self {
+            window,
+            update_interval,
+            ticks: 0,
+            state,
+            update,
+            input,
+            drawing: Draw2d::default(),
+            presentation,
+            _mode: PhantomData,
+        };
+        app.observe_headless_window();
+        app
+    }
+
+    /// Returns a shared reference to the current application state.
+    pub fn state(&self) -> &T {
+        &self.state
+    }
+
+    /// Returns a mutable reference to the current application state.
+    pub fn state_mut(&mut self) -> &mut T {
+        &mut self.state
+    }
+
+    /// Consumes the headless runner and returns the final application state.
+    pub fn into_state(self) -> T {
+        self.state
+    }
+
+    /// Returns the number of completed update ticks.
+    pub fn ticks(&self) -> u64 {
+        self.ticks
+    }
+
+    /// Returns the total deterministic simulated time (`ticks * update_interval`).
+    pub fn elapsed(&self) -> Duration {
+        scaled_duration(self.update_interval, self.ticks)
+    }
+
+    /// Returns the fixed delta time delivered on each update tick.
+    pub fn update_interval(&self) -> Duration {
+        self.update_interval
+    }
+
+    /// Returns the configured logical window dimensions.
+    pub fn window_config(&self) -> &WindowConfig {
+        &self.window
+    }
+
+    /// Returns the current input state (after the most recent completed tick).
+    pub fn input(&self) -> &InputState {
+        &self.input
+    }
+
+    fn metrics(&self) -> Option<WindowMetrics> {
+        WindowMetrics::new([self.window.width, self.window.height], 1.0).ok()
+    }
+
+    fn observe_headless_window(&mut self) {
+        let drawable = self.window.width > 0 && self.window.height > 0;
+        self.input.observe_window(WindowState {
+            physical_size: [self.window.width, self.window.height],
+            scale_factor: 1.0,
+            focused: self.input.is_focused(),
+            active: Some(self.input.is_focused()),
+            minimized: Some(false),
+            maximized: false,
+            occluded: false,
+            drawable,
+        });
+    }
+
+    fn apply_script_for_current_tick(&mut self, script: &InputScript) {
+        let metrics = self.metrics();
+        for action in script.actions_at(self.ticks) {
+            self.input
+                .apply_script_action(action, metrics, self.presentation.as_deref_mut());
+        }
+        self.observe_headless_window();
+    }
+}
+
+impl<T, F> HeadlessApp<T, F, LegacyMode>
+where
+    F: FnMut(&mut T, Duration, &InputState, &mut Draw2d),
+{
+    /// Advances one fixed-delta update tick with no new scripted input.
+    pub fn step(&mut self) {
+        self.step_one(None);
+    }
+
+    /// Advances `ticks` fixed-delta update ticks with no new scripted input.
+    pub fn step_ticks(&mut self, ticks: u64) {
+        for _ in 0..ticks {
+            self.step_one(None);
+        }
+    }
+
+    /// Advances `ticks` fixed-delta update ticks, applying actions in `script`
+    /// scheduled for each 0-based tick index.
+    pub fn step_with_script(&mut self, ticks: u64, script: &InputScript) {
+        for _ in 0..ticks {
+            self.step_one(Some(script));
+        }
+    }
+
+    fn step_one(&mut self, script: Option<&InputScript>) {
+        if let Some(script) = script {
+            self.apply_script_for_current_tick(script);
+        } else {
+            self.observe_headless_window();
+        }
+        self.drawing
+            .begin_frame((self.window.width as f32, self.window.height as f32));
+        (self.update)(
+            &mut self.state,
+            self.update_interval,
+            &self.input,
+            &mut self.drawing,
+        );
+        self.input.finish_update();
+        self.ticks = self.ticks.saturating_add(1);
+    }
+
+    /// Returns the retained [`Draw2d`] frame from the latest tick.
+    pub fn draw(&self) -> &Draw2d {
+        &self.drawing
+    }
+
+    /// Returns the total retained command count recorded on the latest tick.
+    pub fn command_count(&self) -> usize {
+        self.drawing.command_count()
+    }
+
+    /// Returns the clear color recorded on the latest tick.
+    pub fn clear_color(&self) -> Color {
+        self.drawing.clear_color()
+    }
+
+    /// Consumes the runner and returns a summary report owning the final state.
+    pub fn into_report(self) -> HeadlessRunReport<T> {
+        let elapsed = self.elapsed();
+        let command_count = self.drawing.command_count();
+        let clear_color = self.drawing.clear_color();
+        HeadlessRunReport {
+            state: self.state,
+            ticks: self.ticks,
+            elapsed,
+            command_count,
+            world_command_count: 0,
+            overlay_command_count: 0,
+            clear_color,
+        }
+    }
+}
+
+impl<T, F> HeadlessApp<T, F, PresentedMode>
+where
+    F: FnMut(&mut T, Duration, &InputState, &mut PresentationFrame),
+{
+    /// Advances one fixed-delta update tick with no new scripted input.
+    pub fn step(&mut self) {
+        self.step_one(None);
+    }
+
+    /// Advances `ticks` fixed-delta update ticks with no new scripted input.
+    pub fn step_ticks(&mut self, ticks: u64) {
+        for _ in 0..ticks {
+            self.step_one(None);
+        }
+    }
+
+    /// Advances `ticks` fixed-delta update ticks, applying actions in `script`
+    /// scheduled for each 0-based tick index.
+    pub fn step_with_script(&mut self, ticks: u64, script: &InputScript) {
+        for _ in 0..ticks {
+            self.step_one(Some(script));
+        }
+    }
+
+    fn step_one(&mut self, script: Option<&InputScript>) {
+        if let Some(script) = script {
+            self.apply_script_for_current_tick(script);
+        } else {
+            self.observe_headless_window();
+        }
+        let drawable = self.window.width > 0 && self.window.height > 0;
+        let frame = self
+            .presentation
+            .as_deref_mut()
+            .expect("presented headless app owns a PresentationFrame");
+        frame.observe([self.window.width, self.window.height], 1.0, drawable);
+        frame.begin_frame(None);
+        (self.update)(&mut self.state, self.update_interval, &self.input, frame);
+        self.input.finish_update();
+        frame.finish_update();
+        if let Ok(prepared) = frame.prepare_world() {
+            frame.did_present(prepared);
+        }
+        self.ticks = self.ticks.saturating_add(1);
+    }
+
+    /// Returns the retained [`PresentationFrame`] from the latest tick.
+    pub fn frame(&self) -> &PresentationFrame {
+        self.presentation
+            .as_deref()
+            .expect("presented headless app owns a PresentationFrame")
+    }
+
+    /// Returns the retained world-layer command count from the latest tick.
+    pub fn world_command_count(&self) -> usize {
+        self.frame().world_command_count()
+    }
+
+    /// Returns the retained overlay-layer command count from the latest tick.
+    pub fn overlay_command_count(&self) -> usize {
+        self.frame().overlay_command_count()
+    }
+
+    /// Returns the combined world + overlay command count from the latest tick.
+    pub fn command_count(&self) -> usize {
+        self.world_command_count() + self.overlay_command_count()
+    }
+
+    /// Returns the configured background clear color from the latest tick.
+    pub fn background_color(&self) -> Color {
+        self.frame().background()
+    }
+
+    /// Consumes the runner and returns a summary report owning the final state.
+    pub fn into_report(self) -> HeadlessRunReport<T> {
+        let elapsed = self.elapsed();
+        let world_command_count = self.world_command_count();
+        let overlay_command_count = self.overlay_command_count();
+        let clear_color = self.background_color();
+        HeadlessRunReport {
+            state: self.state,
+            ticks: self.ticks,
+            elapsed,
+            command_count: world_command_count + overlay_command_count,
+            world_command_count,
+            overlay_command_count,
+            clear_color,
+        }
+    }
+}
+
+fn scaled_duration(interval: Duration, ticks: u64) -> Duration {
+    let nanos = interval.as_nanos().saturating_mul(u128::from(ticks));
+    let secs = (nanos / 1_000_000_000).min(u128::from(u64::MAX)) as u64;
+    let subsec = (nanos % 1_000_000_000) as u32;
+    Duration::new(secs, subsec)
+}
+
 /// Composable builder for launching a native Gamorama5000 application.
 ///
 /// Start with [`AppBuilder::new`], chain any orthogonal options (`start`,
@@ -370,7 +697,7 @@ pub struct AppBuilder<'a, T = (), M = LegacyMode> {
     window: WindowConfig,
     start: WindowStart,
     update_interval: Duration,
-    initialize: InitCallback<'a, T>,
+    initialize: Initializer<'a, T>,
     mode: M,
 }
 
@@ -381,7 +708,7 @@ impl<'a> AppBuilder<'a, (), LegacyMode> {
             window,
             start: WindowStart::Windowed,
             update_interval: UPDATE_INTERVAL,
-            initialize: Box::new(|_| Ok(())),
+            initialize: Initializer::Ready(()),
             mode: LegacyMode,
         }
     }
@@ -439,7 +766,7 @@ impl<'a, M: sealed::AcceptsState> AppBuilder<'a, (), M> {
             window: self.window,
             start: self.start,
             update_interval: self.update_interval,
-            initialize: Box::new(move |_| Ok(state)),
+            initialize: Initializer::Ready(state),
             mode: self.mode,
         }
     }
@@ -454,13 +781,15 @@ impl<'a, M: sealed::AcceptsState> AppBuilder<'a, (), M> {
             window: self.window,
             start: self.start,
             update_interval: self.update_interval,
-            initialize: Box::new(move |renderer| initialize(&mut renderer.texture_registry()?)),
+            initialize: Initializer::WithRenderer(Box::new(move |renderer| {
+                initialize(&mut renderer.texture_registry()?)
+            })),
             mode: self.mode,
         }
     }
 }
 
-impl<'a, T> AppBuilder<'a, T, LegacyMode> {
+impl<'a, T: 'a> AppBuilder<'a, T, LegacyMode> {
     /// Switches to configured world + overlay presentation.
     pub fn presentation(self, config: PresentationConfig) -> AppBuilder<'a, T, PresentedMode> {
         AppBuilder {
@@ -470,6 +799,63 @@ impl<'a, T> AppBuilder<'a, T, LegacyMode> {
             initialize: self.initialize,
             mode: PresentedMode { config },
         }
+    }
+
+    /// Builds a deterministic CPU-only [`HeadlessApp`] without opening a window
+    /// or initializing a GPU device.
+    ///
+    /// Returns [`ApplicationError::InvalidConfig`] if `with_textures` was used.
+    pub fn build_headless<F>(
+        self,
+        update: F,
+    ) -> Result<HeadlessApp<T, F, LegacyMode>, ApplicationError>
+    where
+        F: FnMut(&mut T, Duration, &InputState, &mut Draw2d),
+    {
+        let state = self.initialize.into_headless_state()?;
+        Ok(HeadlessApp::new_common(
+            self.window,
+            self.update_interval,
+            state,
+            update,
+            None,
+        ))
+    }
+
+    /// Runs `ticks` deterministic fixed-delta updates headlessly using `script`.
+    ///
+    /// ```
+    /// use gamorama5000_engine::{AppBuilder, Color, InputScript, Key, WindowConfig};
+    ///
+    /// let script = InputScript::new().key_hold(1, 4, Key::D);
+    /// let report = AppBuilder::new(WindowConfig {
+    ///     title: "Headless".into(),
+    ///     width: 640,
+    ///     height: 360,
+    /// })
+    /// .update_rate_hz(50)?
+    /// .with_state(0.0_f32)
+    /// .run_headless(5, &script, |x, delta, input, draw| {
+    ///     if input.is_key_down(Key::D) {
+    ///         *x += 100.0 * delta.as_secs_f32();
+    ///     }
+    ///     draw.set_clear_color(Color::rgba(0.1, 0.2, 0.3, 1.0));
+    ///     draw.fill_circle(*x, 180.0, 12.0, Color::WHITE);
+    /// })?;
+    /// assert_eq!(report.ticks, 5);
+    /// assert!((report.state - 6.0).abs() < 1e-4);
+    /// assert_eq!(report.command_count, 1);
+    /// # Ok::<(), gamorama5000_engine::ApplicationError>(())
+    /// ```
+    pub fn run_headless(
+        self,
+        ticks: u64,
+        script: &InputScript,
+        update: impl FnMut(&mut T, Duration, &InputState, &mut Draw2d),
+    ) -> Result<HeadlessRunReport<T>, ApplicationError> {
+        let mut app = self.build_headless(update)?;
+        app.step_with_script(ticks, script);
+        Ok(app.into_report())
     }
 
     /// Opens the window and runs `update` with immediate native close handling.
@@ -538,10 +924,44 @@ impl<'a, T> AppBuilder<'a, T, LegacyMode> {
     }
 }
 
-impl<'a, T> AppBuilder<'a, T, PresentedMode> {
+impl<'a, T: 'a> AppBuilder<'a, T, PresentedMode> {
     /// Returns the configured presentation settings.
     pub fn presentation_config(&self) -> &PresentationConfig {
         &self.mode.config
+    }
+
+    /// Builds a deterministic CPU-only [`HeadlessApp`] in configured presentation
+    /// mode without opening a window or initializing a GPU device.
+    ///
+    /// Returns [`ApplicationError::InvalidConfig`] if `with_textures` was used.
+    pub fn build_headless<F>(
+        self,
+        update: F,
+    ) -> Result<HeadlessApp<T, F, PresentedMode>, ApplicationError>
+    where
+        F: FnMut(&mut T, Duration, &InputState, &mut PresentationFrame),
+    {
+        let state = self.initialize.into_headless_state()?;
+        Ok(HeadlessApp::new_common(
+            self.window,
+            self.update_interval,
+            state,
+            update,
+            Some(self.mode.config),
+        ))
+    }
+
+    /// Runs `ticks` deterministic fixed-delta updates headlessly in configured
+    /// presentation mode using `script`.
+    pub fn run_headless(
+        self,
+        ticks: u64,
+        script: &InputScript,
+        update: impl FnMut(&mut T, Duration, &InputState, &mut PresentationFrame),
+    ) -> Result<HeadlessRunReport<T>, ApplicationError> {
+        let mut app = self.build_headless(update)?;
+        app.step_with_script(ticks, script);
+        Ok(app.into_report())
     }
 
     /// Attaches an independently paced redraw callback capped by `rate`.
@@ -641,7 +1061,7 @@ impl<'a, T> AppBuilder<'a, T, PresentedMode> {
     }
 }
 
-impl<'a, T> AppBuilder<'a, T, PresentedRedrawMode<'a, T>> {
+impl<'a, T: 'a> AppBuilder<'a, T, PresentedRedrawMode<'a, T>> {
     /// Returns the configured presentation settings.
     pub fn presentation_config(&self) -> &PresentationConfig {
         &self.mode.config
@@ -665,7 +1085,7 @@ impl<'a, T> AppBuilder<'a, T, PresentedRedrawMode<'a, T>> {
             Some(config),
             Some(redraw),
             false,
-            self.initialize,
+            self.initialize.into_callback(),
             move |state, delta, input, frame, _| update(state, delta, input, frame.configured()),
         )
     }
@@ -689,7 +1109,7 @@ impl<'a, T> AppBuilder<'a, T, PresentedRedrawMode<'a, T>> {
             Some(config),
             Some(redraw),
             true,
-            self.initialize,
+            self.initialize.into_callback(),
             move |state, delta, input, frame, window| {
                 update(state, delta, input, frame.configured(), window)
             },
@@ -711,7 +1131,7 @@ impl<'a, T> AppBuilder<'a, T, PresentedRedrawMode<'a, T>> {
             Some(config),
             Some(redraw),
             false,
-            self.initialize,
+            self.initialize.into_callback(),
             move |state, delta, input, frame, _| update(state, delta, input, frame.configured()),
             Some(Box::new(observe)),
         )
@@ -738,7 +1158,7 @@ impl<'a, T> AppBuilder<'a, T, PresentedRedrawMode<'a, T>> {
             Some(config),
             Some(redraw),
             true,
-            self.initialize,
+            self.initialize.into_callback(),
             move |state, delta, input, frame, window| {
                 update(state, delta, input, frame.configured(), window)
             },
@@ -747,7 +1167,7 @@ impl<'a, T> AppBuilder<'a, T, PresentedRedrawMode<'a, T>> {
     }
 }
 
-impl<'a, T, M> AppBuilder<'a, T, M> {
+impl<'a, T: 'a, M> AppBuilder<'a, T, M> {
     fn launch(
         self,
         managed_close: bool,
@@ -762,7 +1182,7 @@ impl<'a, T, M> AppBuilder<'a, T, M> {
             presentation,
             redraw,
             managed_close,
-            self.initialize,
+            self.initialize.into_callback(),
             update,
         )
     }
@@ -789,7 +1209,7 @@ impl<'a, T, M> AppBuilder<'a, T, M> {
             presentation,
             redraw,
             managed_close,
-            self.initialize,
+            self.initialize.into_callback(),
             update,
             Some(Box::new(observe)),
         )
@@ -2204,5 +2624,204 @@ mod tests {
         assert_eq!(builder.redraw_rate().hz(), 60);
         drop(builder);
         assert_eq!(draw_calls, 0);
+    }
+
+    #[test]
+    fn headless_legacy_app_steps_fixed_delta_and_drives_scripted_input() {
+        #[derive(Default)]
+        struct Game {
+            x: f64,
+            presses: u32,
+            releases: u32,
+            clicks: u32,
+            focus_losses: u32,
+            last_cursor: Option<(f64, f64)>,
+            seen_viewport: (f32, f32),
+            seen_deltas: Vec<Duration>,
+        }
+
+        let script = InputScript::new()
+            .cursor_move(0, 100.0, 50.0)
+            .key_hold(1, 4, Key::D) // held on ticks 1, 2, 3; released on tick 4
+            .mouse_down(2, MouseButton::Left)
+            .mouse_up(3, MouseButton::Left)
+            .cursor_leave(4)
+            .key_down(5, Key::D)
+            .focus_lost(6); // releases D on tick 6
+
+        let clear = Color::rgba(0.15, 0.25, 0.35, 1.0);
+        let report = AppBuilder::new(WindowConfig {
+            title: "Headless Legacy".into(),
+            width: 640,
+            height: 360,
+        })
+        .update_rate_hz(50)
+        .unwrap()
+        .with_state(Game::default())
+        .run_headless(8, &script, |game, delta, input, draw| {
+            game.seen_deltas.push(delta);
+            game.seen_viewport = draw.viewport_size();
+            if input.is_key_pressed(Key::D) {
+                game.presses += 1;
+            }
+            if input.is_key_released(Key::D) {
+                game.releases += 1;
+            }
+            if input.is_key_down(Key::D) {
+                game.x += 100.0 * delta.as_secs_f64();
+            }
+            if input.is_mouse_button_pressed(MouseButton::Left) {
+                game.clicks += 1;
+            }
+            if input.focus_lost() {
+                game.focus_losses += 1;
+            }
+            if let Some(pos) = input.cursor_position() {
+                game.last_cursor = Some(pos);
+            }
+            draw.set_clear_color(clear);
+            draw.fill_rectangle(game.x as f32, 10.0, 20.0, 20.0, Color::WHITE);
+            draw.fill_circle(game.x as f32, 30.0, 8.0, Color::WHITE);
+        })
+        .unwrap();
+
+        assert_eq!(report.ticks, 8);
+        assert_eq!(report.elapsed, Duration::from_millis(160));
+        assert_eq!(report.command_count, 2);
+        assert_eq!(report.clear_color, clear);
+        assert_eq!(report.state.seen_viewport, (640.0, 360.0));
+        assert!(
+            report
+                .state
+                .seen_deltas
+                .iter()
+                .all(|&d| d == Duration::from_millis(20))
+        );
+        // Held on ticks 1, 2, 3, and 5 => 4 ticks * 2.0 units = 8.0 units.
+        assert!((report.state.x - 8.0).abs() < 1e-12);
+        assert_eq!(report.state.presses, 2);
+        assert_eq!(report.state.releases, 2);
+        assert_eq!(report.state.clicks, 1);
+        assert_eq!(report.state.focus_losses, 1);
+        assert_eq!(report.state.last_cursor, Some((100.0, 50.0)));
+
+        // Incremental stepping via build_headless matches exact fixed cadence.
+        let mut app = AppBuilder::new(WindowConfig {
+            title: "Incremental".into(),
+            width: 320,
+            height: 240,
+        })
+        .with_state(0_u64)
+        .build_headless(|count, delta, _, draw| {
+            assert_eq!(delta, UPDATE_INTERVAL);
+            *count += 1;
+            draw.fill_circle(10.0, 10.0, 5.0, Color::WHITE);
+        })
+        .unwrap();
+        app.step();
+        app.step_ticks(3);
+        assert_eq!(app.ticks(), 4);
+        assert_eq!(*app.state(), 4);
+        assert_eq!(app.command_count(), 1);
+        assert_eq!(app.draw().command_count(), 1);
+        assert_eq!(app.into_state(), 4);
+    }
+
+    #[test]
+    fn headless_presented_app_tracks_world_overlay_commands_and_pointer_events() {
+        #[derive(Default)]
+        struct PresentedState {
+            ticks_with_metrics: u32,
+            ticks_with_presented: u32,
+            pointer_button_events: usize,
+            last_pointer_logical: Option<[f64; 2]>,
+        }
+
+        let script = InputScript::new()
+            .cursor_move(1, 200.0, 150.0)
+            .mouse_down(1, MouseButton::Left)
+            .mouse_up(2, MouseButton::Left);
+
+        let bg = Color::rgba(0.05, 0.1, 0.15, 1.0);
+        let mut app = AppBuilder::new(WindowConfig {
+            title: "Headless Presented".into(),
+            width: 800,
+            height: 600,
+        })
+        .update_interval(Duration::from_millis(16))
+        .unwrap()
+        .presentation(PresentationConfig::default())
+        .with_state(PresentedState::default())
+        .build_headless(|state, delta, _input, frame| {
+            assert_eq!(delta, Duration::from_millis(16));
+            if frame.metrics().is_some() {
+                state.ticks_with_metrics += 1;
+            }
+            if frame.last_presented().is_some() {
+                state.ticks_with_presented += 1;
+            }
+            state.pointer_button_events += frame.pointer_button_events().len();
+            if let Some(pointer) = frame.pointer() {
+                state.last_pointer_logical = Some(pointer.logical().0);
+            }
+            frame.set_background(bg);
+            frame.world().fill_circle(0.0, 0.0, 10.0, Color::WHITE);
+            frame
+                .world()
+                .fill_rectangle(5.0, 5.0, 10.0, 10.0, Color::WHITE);
+            frame
+                .overlay()
+                .fill_rectangle(0.0, 0.0, 100.0, 20.0, Color::WHITE);
+        })
+        .unwrap();
+
+        app.step_with_script(4, &script);
+        assert_eq!(app.ticks(), 4);
+        assert_eq!(app.world_command_count(), 2);
+        assert_eq!(app.overlay_command_count(), 1);
+        assert_eq!(app.command_count(), 3);
+        assert_eq!(app.background_color(), bg);
+        assert!(app.frame().last_presented().is_some());
+
+        let report = app.into_report();
+        assert_eq!(report.ticks, 4);
+        assert_eq!(report.elapsed, Duration::from_millis(64));
+        assert_eq!(report.world_command_count, 2);
+        assert_eq!(report.overlay_command_count, 1);
+        assert_eq!(report.command_count, 3);
+        assert_eq!(report.clear_color, bg);
+        assert_eq!(report.state.ticks_with_metrics, 4);
+        assert_eq!(report.state.ticks_with_presented, 3);
+        assert_eq!(report.state.pointer_button_events, 2);
+        assert_eq!(report.state.last_pointer_logical, Some([200.0, 150.0]));
+    }
+
+    #[test]
+    fn headless_rejects_startup_gpu_textures_and_works_with_default_unit_state() {
+        let cfg = WindowConfig {
+            title: "Headless Checks".into(),
+            width: 320,
+            height: 240,
+        };
+        let err = AppBuilder::new(cfg.clone())
+            .with_textures(|_| Ok(1_u32))
+            .run_headless(1, &InputScript::new(), |_, _, _, _| {})
+            .unwrap_err();
+        assert!(matches!(err, ApplicationError::InvalidConfig(_)));
+
+        let err = AppBuilder::new(cfg.clone())
+            .presentation(PresentationConfig::default())
+            .with_textures(|_| Ok(1_u32))
+            .run_headless(1, &InputScript::new(), |_, _, _, _| {})
+            .unwrap_err();
+        assert!(matches!(err, ApplicationError::InvalidConfig(_)));
+
+        let report = AppBuilder::new(cfg)
+            .run_headless(3, &InputScript::new(), |(), _, _, draw| {
+                draw.fill_circle(1.0, 2.0, 3.0, Color::WHITE);
+            })
+            .unwrap();
+        assert_eq!(report.ticks, 3);
+        assert_eq!(report.command_count, 1);
     }
 }

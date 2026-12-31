@@ -254,11 +254,13 @@ impl Draw2d {
         self.clear_color = Color::BLACK;
     }
 
-    pub(crate) fn clear_color(&self) -> Color {
+    /// Returns the background clear color configured for this frame.
+    pub fn clear_color(&self) -> Color {
         self.clear_color
     }
 
-    pub(crate) fn command_count(&self) -> usize {
+    /// Returns the total number of retained shape, sprite, and text commands in this frame.
+    pub fn command_count(&self) -> usize {
         let count = self.commands.len() + self.sprites.len();
         #[cfg(feature = "text")]
         let count = count + self.text.len();

@@ -841,6 +841,27 @@ game development workflow:
   paths without breaking `query`, `query_geometry`, or `query_rotational_sweep`.
   [Production world and lifecycle](PHYSICS_WORLD.md#application-user-data-tags-and-unified-queries-013a2)
 
+## 013B.1 Headless application runner and scripted input
+
+- **Deterministic scripted input (`InputScript` / `ScriptAction`):** Schedule
+  key press/release, mouse button press/release, logical cursor movement,
+  cursor leave, and focus loss/gain on 0-based tick indices. Actions feed the
+  existing `InputState` reducer and `PresentationFrame` pointer tracking
+  immediately before each tick, preserving native held/pressed/released,
+  cursor, and focus-loss semantics, and clear per-tick transitions after each
+  update.
+- **CPU-only headless execution (`AppBuilder::build_headless` / `run_headless`):**
+  Construct a steppable `HeadlessApp<T, F, M>` or run `N` ticks into a
+  `HeadlessRunReport<T>` without creating a winit `EventLoop`, native window,
+  or GPU device. Uses `WindowConfig` logical dimensions at scale factor `1.0`
+  and delivers exact fixed `Duration` ticks equal to
+  `configured_update_interval()`. Supports `LegacyMode` (`&mut Draw2d`) and
+  `PresentedMode` (`&mut PresentationFrame`, including CPU presentation
+  metrics/picking state), rejects startup GPU `with_textures` cleanly with
+  `ApplicationError::InvalidConfig`, and works identically under
+  `--no-default-features` and `--all-features`. Offscreen GPU PNG capture is
+  deferred to `013B.2`.
+
 ## Future proposals
 
 Procedural audio extensions and explicit backend replacement remain

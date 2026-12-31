@@ -24,15 +24,17 @@ pub mod viewport;
 
 pub use application::{
     AppBuilder, ApplicationError, ClipboardError, CloseRequest, DrawObservation, FileDialog,
-    LegacyMode, PresentedMode, PresentedRedrawMode, WindowChange, WindowConfig, WindowControl,
-    WindowStart, WindowState, run, run_presented, run_presented_interactive,
-    run_presented_interactive_with_start, run_presented_interactive_with_textures,
-    run_presented_with_redraw, run_presented_with_textures, run_with_textures,
+    HeadlessApp, HeadlessRunReport, LegacyMode, PresentedMode, PresentedRedrawMode, WindowChange,
+    WindowConfig, WindowControl, WindowStart, WindowState, run, run_presented,
+    run_presented_interactive, run_presented_interactive_with_start,
+    run_presented_interactive_with_textures, run_presented_with_redraw,
+    run_presented_with_textures, run_with_textures,
 };
 pub use drawing::{Color, Draw2d};
 pub use input::{
-    CaptureChange, InputDiagnostics, InputEvent, InputOrigin, InputState, Key, KeyTransition,
-    Modifiers, MouseButton, PointerLocation, ScrollPhase, WheelDelta, WheelEvent, WheelPosition,
+    CaptureChange, InputDiagnostics, InputEvent, InputOrigin, InputScript, InputState, Key,
+    KeyTransition, Modifiers, MouseButton, PointerLocation, ScriptAction, ScrollPhase, WheelDelta,
+    WheelEvent, WheelPosition,
 };
 pub use texture::{TextureError, TextureFilter, TextureHandle, TextureRegistry};
 pub use timing::RedrawRate;

@@ -96,6 +96,121 @@ pub enum MouseButton {
     Other(u16),
 }
 
+use crate::presentation::PresentationFrame;
+use crate::viewport::{PhysicalPoint, WindowMetrics};
+
+/// One deterministic input action scheduled for headless execution.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum ScriptAction {
+    /// Press a physical key (ignored if unfocused, matching native behavior).
+    KeyDown(Key),
+    /// Release a physical key.
+    KeyUp(Key),
+    /// Press a mouse button (ignored if unfocused, matching native behavior).
+    MouseDown(MouseButton),
+    /// Release a mouse button.
+    MouseUp(MouseButton),
+    /// Move the cursor to logical client coordinates `(x, y)`.
+    CursorMove(f64, f64),
+    /// Move the cursor out of the client area, clearing `cursor_position`.
+    CursorLeave,
+    /// Lose window focus, releasing all held keys and mouse buttons.
+    FocusLost,
+    /// Regain window focus so subsequent presses are accepted.
+    FocusGained,
+}
+
+/// Ordered timeline of deterministic input actions indexed by 0-based tick.
+///
+/// Actions scheduled for tick `t` are applied to [`InputState`] immediately
+/// before the update callback executes for tick `t`, preserving insertion order
+/// among actions scheduled on the same tick.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct InputScript {
+    actions: Vec<(u64, ScriptAction)>,
+}
+
+impl InputScript {
+    /// Creates an empty input script.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Schedules `action` before update tick `tick` (0-based).
+    pub fn at(mut self, tick: u64, action: ScriptAction) -> Self {
+        self.push(tick, action);
+        self
+    }
+
+    /// Appends `action` to run before update tick `tick` (0-based).
+    pub fn push(&mut self, tick: u64, action: ScriptAction) {
+        self.actions.push((tick, action));
+    }
+
+    /// Schedules pressing `key` before `tick`.
+    pub fn key_down(self, tick: u64, key: Key) -> Self {
+        self.at(tick, ScriptAction::KeyDown(key))
+    }
+
+    /// Schedules releasing `key` before `tick`.
+    pub fn key_up(self, tick: u64, key: Key) -> Self {
+        self.at(tick, ScriptAction::KeyUp(key))
+    }
+
+    /// Schedules pressing `key` at `start_tick` and releasing it at `end_tick`.
+    pub fn key_hold(self, start_tick: u64, end_tick: u64, key: Key) -> Self {
+        self.key_down(start_tick, key).key_up(end_tick, key)
+    }
+
+    /// Schedules pressing `button` before `tick`.
+    pub fn mouse_down(self, tick: u64, button: MouseButton) -> Self {
+        self.at(tick, ScriptAction::MouseDown(button))
+    }
+
+    /// Schedules releasing `button` before `tick`.
+    pub fn mouse_up(self, tick: u64, button: MouseButton) -> Self {
+        self.at(tick, ScriptAction::MouseUp(button))
+    }
+
+    /// Schedules moving the cursor to logical coordinates `(x, y)` before `tick`.
+    pub fn cursor_move(self, tick: u64, x: f64, y: f64) -> Self {
+        self.at(tick, ScriptAction::CursorMove(x, y))
+    }
+
+    /// Schedules the cursor leaving the client area before `tick`.
+    pub fn cursor_leave(self, tick: u64) -> Self {
+        self.at(tick, ScriptAction::CursorLeave)
+    }
+
+    /// Schedules focus loss before `tick`, releasing all held controls.
+    pub fn focus_lost(self, tick: u64) -> Self {
+        self.at(tick, ScriptAction::FocusLost)
+    }
+
+    /// Schedules regaining focus before `tick`.
+    pub fn focus_gained(self, tick: u64) -> Self {
+        self.at(tick, ScriptAction::FocusGained)
+    }
+
+    /// Returns the total number of scheduled actions.
+    pub fn len(&self) -> usize {
+        self.actions.len()
+    }
+
+    /// Returns whether no actions are scheduled.
+    pub fn is_empty(&self) -> bool {
+        self.actions.is_empty()
+    }
+
+    /// Iterates over actions scheduled for `tick` in insertion order.
+    pub fn actions_at(&self, tick: u64) -> impl Iterator<Item = ScriptAction> + '_ {
+        self.actions
+            .iter()
+            .filter_map(move |&(scheduled, action)| (scheduled == tick).then_some(action))
+    }
+}
+
 /// Keyboard and mouse state available during a game update.
 ///
 /// Held input persists between updates. Press and release queries report
@@ -425,6 +540,59 @@ impl InputState {
 
     pub(crate) fn diagnostics_mut(&mut self) -> &mut InputDiagnostics {
         &mut self.batch.stats
+    }
+
+    pub(crate) fn apply_script_action(
+        &mut self,
+        action: ScriptAction,
+        metrics: Option<WindowMetrics>,
+        presentation: Option<&mut PresentationFrame>,
+    ) {
+        match action {
+            ScriptAction::KeyDown(key) => self.key_event(key, true, false),
+            ScriptAction::KeyUp(key) => self.key_event(key, false, false),
+            ScriptAction::MouseDown(button) => {
+                if self.set_mouse_button(button, true)
+                    && let Some(frame) = presentation
+                {
+                    frame.record_pointer_button(button, true);
+                }
+            }
+            ScriptAction::MouseUp(button) => {
+                if self.set_mouse_button(button, false)
+                    && let Some(frame) = presentation
+                {
+                    frame.record_pointer_button(button, false);
+                }
+            }
+            ScriptAction::CursorMove(x, y) => {
+                let point = PhysicalPoint([x, y]);
+                let location =
+                    metrics.and_then(|metrics| PointerLocation::from_physical(point, metrics));
+                self.motion(location);
+                if let Some(frame) = presentation {
+                    frame.observe_pointer(point, self.is_focused());
+                }
+            }
+            ScriptAction::CursorLeave => {
+                self.invalidate_pointer();
+                self.record(InputEvent::PointerLeft);
+                if let Some(frame) = presentation {
+                    frame.invalidate_pointer();
+                }
+            }
+            ScriptAction::FocusLost => {
+                if self.is_focused()
+                    && let Some(frame) = presentation
+                {
+                    frame.invalidate_pointer();
+                }
+                self.set_focused(false);
+            }
+            ScriptAction::FocusGained => {
+                self.set_focused(true);
+            }
+        }
     }
 
     pub(crate) fn finish_update(&mut self) {
@@ -938,5 +1106,77 @@ mod tests {
                 .completed,
             1
         );
+    }
+
+    #[test]
+    fn input_script_reproduces_native_press_hold_release_cursor_and_focus_loss_semantics() {
+        let script = InputScript::new()
+            .cursor_move(0, 120.5, 80.25)
+            .key_hold(0, 2, Key::D)
+            .mouse_down(1, MouseButton::Left)
+            .cursor_leave(2)
+            .key_down(3, Key::W)
+            .focus_lost(4)
+            .key_down(4, Key::Space) // ignored while unfocused
+            .focus_gained(5)
+            .key_down(5, Key::Space);
+        assert_eq!(script.len(), 10);
+        assert!(!script.is_empty());
+
+        let metrics = Some(WindowMetrics::new([640, 360], 1.0).unwrap());
+        let mut input = focused_input();
+        input.finish_update();
+
+        // Tick 0: cursor moved + D pressed & held.
+        for action in script.actions_at(0) {
+            input.apply_script_action(action, metrics, None);
+        }
+        assert_eq!(input.cursor_position(), Some((120.5, 80.25)));
+        assert!(input.is_key_pressed(Key::D) && input.is_key_down(Key::D));
+        input.finish_update();
+
+        // Tick 1: D still held (not pressed again), Left mouse pressed.
+        for action in script.actions_at(1) {
+            input.apply_script_action(action, metrics, None);
+        }
+        assert!(input.is_key_down(Key::D) && !input.is_key_pressed(Key::D));
+        assert!(input.is_mouse_button_pressed(MouseButton::Left));
+        assert!(input.is_mouse_button_down(MouseButton::Left));
+        input.finish_update();
+
+        // Tick 2: D released, cursor leaves client area.
+        for action in script.actions_at(2) {
+            input.apply_script_action(action, metrics, None);
+        }
+        assert!(!input.is_key_down(Key::D) && input.is_key_released(Key::D));
+        assert_eq!(input.cursor_position(), None);
+        input.finish_update();
+
+        // Tick 3: W pressed & held alongside Left mouse button.
+        for action in script.actions_at(3) {
+            input.apply_script_action(action, metrics, None);
+        }
+        assert!(input.is_key_down(Key::W) && input.is_mouse_button_down(MouseButton::Left));
+        input.finish_update();
+
+        // Tick 4: focus lost releases W and Left mouse; Space press while unfocused is ignored.
+        for action in script.actions_at(4) {
+            input.apply_script_action(action, metrics, None);
+        }
+        assert!(!input.is_focused() && input.focus_lost());
+        assert!(!input.is_key_down(Key::W) && input.is_key_released(Key::W));
+        assert!(
+            !input.is_mouse_button_down(MouseButton::Left)
+                && input.is_mouse_button_released(MouseButton::Left)
+        );
+        assert!(!input.is_key_down(Key::Space) && !input.is_key_pressed(Key::Space));
+        input.finish_update();
+
+        // Tick 5: focus regained, Space press is now accepted.
+        for action in script.actions_at(5) {
+            input.apply_script_action(action, metrics, None);
+        }
+        assert!(input.is_focused() && !input.focus_lost());
+        assert!(input.is_key_down(Key::Space) && input.is_key_pressed(Key::Space));
     }
 }

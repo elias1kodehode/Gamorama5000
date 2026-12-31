@@ -126,6 +126,21 @@ impl PresentationFrame {
         self.settings.background = background;
     }
 
+    /// Returns the current clear color for the full surface.
+    pub fn background(&self) -> Color {
+        self.settings.background
+    }
+
+    /// Returns the number of retained commands recorded in the world layer.
+    pub fn world_command_count(&self) -> usize {
+        self.world.command_count()
+    }
+
+    /// Returns the number of retained commands recorded in the overlay layer.
+    pub fn overlay_command_count(&self) -> usize {
+        self.overlay.command_count()
+    }
+
     /// Returns the last observed drawable client metrics, when valid.
     pub fn metrics(&self) -> Option<WindowMetrics> {
         self.state.metrics
