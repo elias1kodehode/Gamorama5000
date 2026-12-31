@@ -151,6 +151,20 @@ interpolation require separate decisions.
 [Native presentation](NATIVE_VIEWPORT_PRESENTATION.md) ·
 [Staged viewport plan](VIEWPORT_RENDERING_IMPLEMENTATION_PLAN.md)
 
+## Phase 2 / Milestone 013 — AI-first game development runtime
+
+Following Phase 1 stabilization, Milestone 013 prioritizes runtime
+ergonomics, deterministic declarative scenes, and automated verification
+so AI agents can author and test games end to end. `sandbox/src/studio/`
+remains frozen as a human editor during this phase.
+
+| Stage | Scope | Status |
+| --- | --- | --- |
+| 013A — API simplification | Unify the 12 `run*` entrypoints behind a composable `AppBuilder` with configurable update cadence (`013A.1`), followed by runtime texture lifecycle ergonomics and physics user-data ergonomics (`013A.2`). | `013A.1` approved & implemented; `013A.2` planned |
+| 013B — Headless & visual AI feedback loop | Headless/offscreen execution mode, deterministic frame stepping, and automated screenshot/state capture so agents can visually verify rendered games without a live desktop session. | Planned |
+| 013C — Bidirectional `scene/json` & starter kit | Round-trip runtime serialization/deserialization on `scene/json` plus a minimal, well-documented starter template demonstrating idiomatic game structure. | Planned |
+| 013D — AI dogfooding | Build and verify a complete 2D game through the public API, declarative scenes, and headless visual loop to uncover and close remaining ergonomic gaps. | Planned |
+
 [Windows smoke check](../README.md#manual-windows-smoke-check)
 
 1. Project foundation

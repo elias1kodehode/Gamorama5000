@@ -21,7 +21,10 @@ use crate::presentation::{PresentationConfig, PresentationDraw2d, PresentationFr
 #[cfg(feature = "profiling")]
 use crate::profiling::{ProfileControl, ProfileEvent, RenderSample, UpdateSample};
 use crate::rendering::{RenderFrame, Renderer, drawable_size};
-use crate::timing::{RedrawRate, RedrawTiming, UpdateTiming};
+use crate::timing::{
+    RedrawRate, RedrawTiming, UPDATE_INTERVAL, UpdateTiming, update_interval_from_hz,
+    validate_update_interval,
+};
 use crate::viewport::{LogicalPoint, PhysicalPoint, WindowMetrics};
 use crate::{TextureError, TextureRegistry};
 
@@ -157,6 +160,7 @@ impl WindowControl<'_> {
 }
 
 /// The initial configuration of the application's resizable window.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WindowConfig {
     /// Text displayed in the window's title bar.
     pub title: String,
@@ -192,6 +196,8 @@ impl WindowStart {
 /// A failure while starting or running the application.
 #[derive(Debug)]
 pub enum ApplicationError {
+    /// An invalid application configuration was supplied before startup.
+    InvalidConfig(String),
     /// The native event loop could not be created.
     EventLoopCreation(String),
     /// The native window could not be created.
@@ -207,6 +213,9 @@ pub enum ApplicationError {
 impl fmt::Display for ApplicationError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::InvalidConfig(message) => {
+                write!(formatter, "Invalid application configuration: {message}")
+            }
             Self::EventLoopCreation(message) => {
                 write!(formatter, "Could not create the event loop: {message}")
             }
@@ -224,6 +233,610 @@ impl fmt::Display for ApplicationError {
 
 impl Error for ApplicationError {}
 
+mod sealed {
+    pub trait AcceptsState {}
+    impl AcceptsState for super::LegacyMode {}
+    impl AcceptsState for super::PresentedMode {}
+}
+
+/// Rendering mode marker for single-layer [`Draw2d`] applications (the default).
+#[derive(Debug, Default)]
+pub struct LegacyMode;
+
+/// Rendering mode marker for configured world + overlay [`PresentationFrame`] applications.
+#[derive(Debug)]
+pub struct PresentedMode {
+    config: PresentationConfig,
+}
+
+/// Rendering mode marker for configured [`PresentationFrame`] applications with an
+/// independently paced redraw callback.
+pub struct PresentedRedrawMode<'a, T> {
+    config: PresentationConfig,
+    redraw: Redraw<'a, T>,
+}
+
+type InitCallback<'a, T> = Box<dyn FnOnce(&mut Renderer) -> Result<T, TextureError> + 'a>;
+
+/// Composable builder for launching a native Gamorama5000 application.
+///
+/// Start with [`AppBuilder::new`], chain any orthogonal options (`start`,
+/// `update_rate_hz` / `update_interval`, `presentation`, `with_state` /
+/// `with_textures`, `redraw`), and finish with [`run`](Self::run) or
+/// [`run_interactive`](Self::run_interactive) (or the `profiling`-gated
+/// `run_profiled*` methods).
+///
+/// Invalid mode combinations are prevented at compile time:
+/// - `redraw` requires `presentation` first.
+/// - `with_state` and `with_textures` must be called before `redraw` binds `&T`.
+///
+/// ```compile_fail
+/// use gamorama5000_engine::{AppBuilder, RedrawRate, WindowConfig};
+///
+/// // Calling `redraw` without `presentation` is rejected at compile time.
+/// AppBuilder::new(WindowConfig {
+///     title: "Invalid".into(),
+///     width: 640,
+///     height: 480,
+/// })
+/// .redraw(RedrawRate::new(60).unwrap(), |_, _, _| {});
+/// ```
+///
+/// ```compile_fail
+/// use gamorama5000_engine::{
+///     AppBuilder, RedrawRate, WindowConfig, presentation::PresentationConfig,
+/// };
+///
+/// // Replacing state after `redraw` has already bound `&T` is rejected at compile time.
+/// AppBuilder::new(WindowConfig {
+///     title: "Invalid".into(),
+///     width: 640,
+///     height: 480,
+/// })
+/// .presentation(PresentationConfig::default())
+/// .redraw(RedrawRate::new(60).unwrap(), |_, _, _| {})
+/// .with_state(42_u32);
+/// ```
+///
+/// # Examples
+///
+/// Minimal 2D application with default 60 Hz updates:
+/// ```no_run
+/// use gamorama5000_engine::{AppBuilder, Color, WindowConfig};
+///
+/// AppBuilder::new(WindowConfig {
+///     title: "Minimal".into(),
+///     width: 800,
+///     height: 600,
+/// })
+/// .run(|_, _delta, _input, draw| {
+///     draw.set_clear_color(Color::rgba(0.1, 0.1, 0.15, 1.0));
+/// })?;
+/// # Ok::<(), gamorama5000_engine::ApplicationError>(())
+/// ```
+///
+/// Configured stateful application without startup textures:
+/// ```no_run
+/// use gamorama5000_engine::{
+///     AppBuilder, Color, WindowConfig, presentation::PresentationConfig,
+/// };
+///
+/// AppBuilder::new(WindowConfig {
+///     title: "Stateful".into(),
+///     width: 800,
+///     height: 600,
+/// })
+/// .presentation(PresentationConfig::default())
+/// .with_state(0.0_f32)
+/// .run(|angle, delta, _input, frame| {
+///     *angle += delta.as_secs_f32();
+///     frame
+///         .world()
+///         .fill_circle(*angle * 10.0, 0.0, 12.0, Color::rgba(0.2, 0.8, 0.6, 1.0));
+/// })?;
+/// # Ok::<(), gamorama5000_engine::ApplicationError>(())
+/// ```
+///
+/// Configured interactive application with maximized startup, textures, custom
+/// cadence, and independent redraw:
+/// ```no_run
+/// use gamorama5000_engine::{
+///     AppBuilder, Color, RedrawRate, WindowConfig, WindowStart,
+///     presentation::PresentationConfig,
+/// };
+///
+/// AppBuilder::new(WindowConfig {
+///     title: "Configured".into(),
+///     width: 1280,
+///     height: 720,
+/// })
+/// .start(WindowStart::Maximized)
+/// .update_rate_hz(120)?
+/// .presentation(PresentationConfig::default())
+/// .with_textures(|_textures| Ok(0.0_f32))
+/// .redraw(RedrawRate::new(120).unwrap(), |x, _obs, draw| {
+///     draw.world()
+///         .fill_circle(*x, 120.0, 10.0, Color::rgba(0.2, 0.7, 1.0, 1.0));
+/// })
+/// .run_interactive(|x, delta, _input, _frame, window| {
+///     *x += 30.0 * delta.as_secs_f32();
+///     if window.close_request().is_some() {
+///         window.request_exit();
+///     }
+/// })?;
+/// # Ok::<(), gamorama5000_engine::ApplicationError>(())
+/// ```
+pub struct AppBuilder<'a, T = (), M = LegacyMode> {
+    window: WindowConfig,
+    start: WindowStart,
+    update_interval: Duration,
+    initialize: InitCallback<'a, T>,
+    mode: M,
+}
+
+impl<'a> AppBuilder<'a, (), LegacyMode> {
+    /// Creates a new builder with default windowed startup and 60 Hz updates.
+    pub fn new(window: WindowConfig) -> Self {
+        Self {
+            window,
+            start: WindowStart::Windowed,
+            update_interval: UPDATE_INTERVAL,
+            initialize: Box::new(|_| Ok(())),
+            mode: LegacyMode,
+        }
+    }
+}
+
+impl<'a, T, M> AppBuilder<'a, T, M> {
+    /// Selects the initial native window state (windowed or maximized).
+    pub fn start(mut self, start: WindowStart) -> Self {
+        self.start = start;
+        self
+    }
+
+    /// Sets the target fixed update cadence in Hz (1..=1000).
+    ///
+    /// Returns [`ApplicationError::InvalidConfig`] for `0` or rates above `1000`.
+    pub fn update_rate_hz(mut self, hz: u16) -> Result<Self, ApplicationError> {
+        self.update_interval = update_interval_from_hz(hz)
+            .map_err(|message| ApplicationError::InvalidConfig(message.to_owned()))?;
+        Ok(self)
+    }
+
+    /// Sets the target fixed update interval (1 ms..=1 s).
+    ///
+    /// Returns [`ApplicationError::InvalidConfig`] for zero or out-of-range durations.
+    pub fn update_interval(mut self, interval: Duration) -> Result<Self, ApplicationError> {
+        self.update_interval = validate_update_interval(interval)
+            .map_err(|message| ApplicationError::InvalidConfig(message.to_owned()))?;
+        Ok(self)
+    }
+
+    /// Returns the configured window settings.
+    pub fn window_config(&self) -> &WindowConfig {
+        &self.window
+    }
+
+    /// Returns the configured initial window startup state.
+    pub fn window_start(&self) -> WindowStart {
+        self.start
+    }
+
+    /// Returns the configured target update interval.
+    pub fn configured_update_interval(&self) -> Duration {
+        self.update_interval
+    }
+
+    fn window_attributes(&self) -> WindowAttributes {
+        self.start.attributes(&self.window)
+    }
+}
+
+impl<'a, M: sealed::AcceptsState> AppBuilder<'a, (), M> {
+    /// Supplies initial application state without registering startup textures.
+    pub fn with_state<T: 'a>(self, state: T) -> AppBuilder<'a, T, M> {
+        AppBuilder {
+            window: self.window,
+            start: self.start,
+            update_interval: self.update_interval,
+            initialize: Box::new(move |_| Ok(state)),
+            mode: self.mode,
+        }
+    }
+
+    /// Registers immutable GPU textures after renderer startup and produces
+    /// application state `T` borrowed by the update (and optional redraw) callback.
+    pub fn with_textures<T: 'a>(
+        self,
+        initialize: impl FnOnce(&mut TextureRegistry<'_>) -> Result<T, TextureError> + 'a,
+    ) -> AppBuilder<'a, T, M> {
+        AppBuilder {
+            window: self.window,
+            start: self.start,
+            update_interval: self.update_interval,
+            initialize: Box::new(move |renderer| initialize(&mut renderer.texture_registry()?)),
+            mode: self.mode,
+        }
+    }
+}
+
+impl<'a, T> AppBuilder<'a, T, LegacyMode> {
+    /// Switches to configured world + overlay presentation.
+    pub fn presentation(self, config: PresentationConfig) -> AppBuilder<'a, T, PresentedMode> {
+        AppBuilder {
+            window: self.window,
+            start: self.start,
+            update_interval: self.update_interval,
+            initialize: self.initialize,
+            mode: PresentedMode { config },
+        }
+    }
+
+    /// Opens the window and runs `update` with immediate native close handling.
+    pub fn run(
+        self,
+        mut update: impl FnMut(&mut T, Duration, &InputState, &mut Draw2d),
+    ) -> Result<(), ApplicationError> {
+        self.launch(false, None, None, move |state, delta, input, frame, _| {
+            update(state, delta, input, frame.legacy())
+        })
+    }
+
+    /// Opens the window and runs `update` with [`WindowControl`] and managed close handling.
+    pub fn run_interactive(
+        self,
+        mut update: impl FnMut(&mut T, Duration, &InputState, &mut Draw2d, &mut WindowControl<'_>),
+    ) -> Result<(), ApplicationError> {
+        self.launch(
+            true,
+            None,
+            None,
+            move |state, delta, input, frame, window| {
+                update(state, delta, input, frame.legacy(), window)
+            },
+        )
+    }
+
+    /// Opens the window and runs `update` with profiling events and immediate close handling.
+    #[cfg(feature = "profiling")]
+    pub fn run_profiled(
+        self,
+        mut update: impl FnMut(&mut T, Duration, &InputState, &mut Draw2d) -> ProfileControl,
+        observe: impl FnMut(ProfileEvent) + 'a,
+    ) -> Result<(), ApplicationError> {
+        self.launch_profiled(
+            false,
+            None,
+            None,
+            move |state, delta, input, frame, _| update(state, delta, input, frame.legacy()),
+            observe,
+        )
+    }
+
+    /// Opens the window and runs `update` with profiling events, [`WindowControl`], and managed close handling.
+    #[cfg(feature = "profiling")]
+    pub fn run_profiled_interactive(
+        self,
+        mut update: impl FnMut(
+            &mut T,
+            Duration,
+            &InputState,
+            &mut Draw2d,
+            &mut WindowControl<'_>,
+        ) -> ProfileControl,
+        observe: impl FnMut(ProfileEvent) + 'a,
+    ) -> Result<(), ApplicationError> {
+        self.launch_profiled(
+            true,
+            None,
+            None,
+            move |state, delta, input, frame, window| {
+                update(state, delta, input, frame.legacy(), window)
+            },
+            observe,
+        )
+    }
+}
+
+impl<'a, T> AppBuilder<'a, T, PresentedMode> {
+    /// Returns the configured presentation settings.
+    pub fn presentation_config(&self) -> &PresentationConfig {
+        &self.mode.config
+    }
+
+    /// Attaches an independently paced redraw callback capped by `rate`.
+    pub fn redraw(
+        self,
+        rate: RedrawRate,
+        draw: impl FnMut(&T, DrawObservation, &mut PresentationDraw2d<'_>) + 'a,
+    ) -> AppBuilder<'a, T, PresentedRedrawMode<'a, T>> {
+        AppBuilder {
+            window: self.window,
+            start: self.start,
+            update_interval: self.update_interval,
+            initialize: self.initialize,
+            mode: PresentedRedrawMode {
+                config: self.mode.config,
+                redraw: Redraw::new(rate, draw),
+            },
+        }
+    }
+
+    /// Opens the window and runs `update` with immediate native close handling.
+    pub fn run(
+        self,
+        mut update: impl FnMut(&mut T, Duration, &InputState, &mut PresentationFrame),
+    ) -> Result<(), ApplicationError> {
+        let presentation = self.mode.config;
+        self.launch(
+            false,
+            Some(presentation),
+            None,
+            move |state, delta, input, frame, _| update(state, delta, input, frame.configured()),
+        )
+    }
+
+    /// Opens the window and runs `update` with [`WindowControl`] and managed close handling.
+    pub fn run_interactive(
+        self,
+        mut update: impl FnMut(
+            &mut T,
+            Duration,
+            &InputState,
+            &mut PresentationFrame,
+            &mut WindowControl<'_>,
+        ),
+    ) -> Result<(), ApplicationError> {
+        let presentation = self.mode.config;
+        self.launch(
+            true,
+            Some(presentation),
+            None,
+            move |state, delta, input, frame, window| {
+                update(state, delta, input, frame.configured(), window)
+            },
+        )
+    }
+
+    /// Opens the window and runs `update` with profiling events and immediate close handling.
+    #[cfg(feature = "profiling")]
+    pub fn run_profiled(
+        self,
+        mut update: impl FnMut(&mut T, Duration, &InputState, &mut PresentationFrame) -> ProfileControl,
+        observe: impl FnMut(ProfileEvent) + 'a,
+    ) -> Result<(), ApplicationError> {
+        let presentation = self.mode.config;
+        self.launch_profiled(
+            false,
+            Some(presentation),
+            None,
+            move |state, delta, input, frame, _| update(state, delta, input, frame.configured()),
+            observe,
+        )
+    }
+
+    /// Opens the window and runs `update` with profiling events, [`WindowControl`], and managed close handling.
+    #[cfg(feature = "profiling")]
+    pub fn run_profiled_interactive(
+        self,
+        mut update: impl FnMut(
+            &mut T,
+            Duration,
+            &InputState,
+            &mut PresentationFrame,
+            &mut WindowControl<'_>,
+        ) -> ProfileControl,
+        observe: impl FnMut(ProfileEvent) + 'a,
+    ) -> Result<(), ApplicationError> {
+        let presentation = self.mode.config;
+        self.launch_profiled(
+            true,
+            Some(presentation),
+            None,
+            move |state, delta, input, frame, window| {
+                update(state, delta, input, frame.configured(), window)
+            },
+            observe,
+        )
+    }
+}
+
+impl<'a, T> AppBuilder<'a, T, PresentedRedrawMode<'a, T>> {
+    /// Returns the configured presentation settings.
+    pub fn presentation_config(&self) -> &PresentationConfig {
+        &self.mode.config
+    }
+
+    /// Returns the configured independent redraw rate ceiling.
+    pub fn redraw_rate(&self) -> RedrawRate {
+        self.mode.redraw.rate
+    }
+
+    /// Opens the window and runs `update` with immediate native close handling.
+    pub fn run(
+        self,
+        mut update: impl FnMut(&mut T, Duration, &InputState, &PresentationFrame),
+    ) -> Result<(), ApplicationError> {
+        let PresentedRedrawMode { config, redraw } = self.mode;
+        let attributes = self.start.attributes(&self.window);
+        launch_unprofiled(
+            attributes,
+            self.update_interval,
+            Some(config),
+            Some(redraw),
+            false,
+            self.initialize,
+            move |state, delta, input, frame, _| update(state, delta, input, frame.configured()),
+        )
+    }
+
+    /// Opens the window and runs `update` with [`WindowControl`] and managed close handling.
+    pub fn run_interactive(
+        self,
+        mut update: impl FnMut(
+            &mut T,
+            Duration,
+            &InputState,
+            &PresentationFrame,
+            &mut WindowControl<'_>,
+        ),
+    ) -> Result<(), ApplicationError> {
+        let PresentedRedrawMode { config, redraw } = self.mode;
+        let attributes = self.start.attributes(&self.window);
+        launch_unprofiled(
+            attributes,
+            self.update_interval,
+            Some(config),
+            Some(redraw),
+            true,
+            self.initialize,
+            move |state, delta, input, frame, window| {
+                update(state, delta, input, frame.configured(), window)
+            },
+        )
+    }
+
+    /// Opens the window and runs `update` with profiling events and immediate close handling.
+    #[cfg(feature = "profiling")]
+    pub fn run_profiled(
+        self,
+        mut update: impl FnMut(&mut T, Duration, &InputState, &PresentationFrame) -> ProfileControl,
+        observe: impl FnMut(ProfileEvent) + 'a,
+    ) -> Result<(), ApplicationError> {
+        let PresentedRedrawMode { config, redraw } = self.mode;
+        let attributes = self.start.attributes(&self.window);
+        run_application(
+            attributes,
+            self.update_interval,
+            Some(config),
+            Some(redraw),
+            false,
+            self.initialize,
+            move |state, delta, input, frame, _| update(state, delta, input, frame.configured()),
+            Some(Box::new(observe)),
+        )
+    }
+
+    /// Opens the window and runs `update` with profiling events, [`WindowControl`], and managed close handling.
+    #[cfg(feature = "profiling")]
+    pub fn run_profiled_interactive(
+        self,
+        mut update: impl FnMut(
+            &mut T,
+            Duration,
+            &InputState,
+            &PresentationFrame,
+            &mut WindowControl<'_>,
+        ) -> ProfileControl,
+        observe: impl FnMut(ProfileEvent) + 'a,
+    ) -> Result<(), ApplicationError> {
+        let PresentedRedrawMode { config, redraw } = self.mode;
+        let attributes = self.start.attributes(&self.window);
+        run_application(
+            attributes,
+            self.update_interval,
+            Some(config),
+            Some(redraw),
+            true,
+            self.initialize,
+            move |state, delta, input, frame, window| {
+                update(state, delta, input, frame.configured(), window)
+            },
+            Some(Box::new(observe)),
+        )
+    }
+}
+
+impl<'a, T, M> AppBuilder<'a, T, M> {
+    fn launch(
+        self,
+        managed_close: bool,
+        presentation: Option<PresentationConfig>,
+        redraw: Option<Redraw<'a, T>>,
+        update: impl FnMut(&mut T, Duration, &InputState, RenderFrame<'_>, &mut WindowControl<'_>),
+    ) -> Result<(), ApplicationError> {
+        let attributes = self.window_attributes();
+        launch_unprofiled(
+            attributes,
+            self.update_interval,
+            presentation,
+            redraw,
+            managed_close,
+            self.initialize,
+            update,
+        )
+    }
+
+    #[cfg(feature = "profiling")]
+    fn launch_profiled(
+        self,
+        managed_close: bool,
+        presentation: Option<PresentationConfig>,
+        redraw: Option<Redraw<'a, T>>,
+        update: impl FnMut(
+            &mut T,
+            Duration,
+            &InputState,
+            RenderFrame<'_>,
+            &mut WindowControl<'_>,
+        ) -> ProfileControl,
+        observe: impl FnMut(ProfileEvent) + 'a,
+    ) -> Result<(), ApplicationError> {
+        let attributes = self.window_attributes();
+        run_application(
+            attributes,
+            self.update_interval,
+            presentation,
+            redraw,
+            managed_close,
+            self.initialize,
+            update,
+            Some(Box::new(observe)),
+        )
+    }
+}
+
+fn launch_unprofiled<'a, T>(
+    attributes: WindowAttributes,
+    update_interval: Duration,
+    presentation: Option<PresentationConfig>,
+    redraw: Option<Redraw<'a, T>>,
+    managed_close: bool,
+    initialize: InitCallback<'a, T>,
+    update: impl FnMut(&mut T, Duration, &InputState, RenderFrame<'_>, &mut WindowControl<'_>),
+) -> Result<(), ApplicationError> {
+    #[cfg(not(feature = "profiling"))]
+    {
+        run_application(
+            attributes,
+            update_interval,
+            presentation,
+            redraw,
+            managed_close,
+            initialize,
+            update,
+        )
+    }
+
+    #[cfg(feature = "profiling")]
+    {
+        let mut update = update;
+        run_application(
+            attributes,
+            update_interval,
+            presentation,
+            redraw,
+            managed_close,
+            initialize,
+            move |state, delta, input, drawing, window| {
+                update(state, delta, input, drawing, window);
+                ProfileControl::Continue
+            },
+            None,
+        )
+    }
+}
+
 /// Opens a native window and calls `update` until the window is closed.
 ///
 /// Call this once per process from the application's main thread. Once the
@@ -234,6 +847,8 @@ impl Error for ApplicationError {}
 /// since the preceding update, and the last known client-area cursor position.
 /// Use the drawing interface to submit the complete 2D scene for the update.
 /// Keep the callback short so the event loop can process window events.
+///
+/// Prefer [`AppBuilder`] for new code.
 ///
 /// # Errors
 ///
@@ -247,13 +862,7 @@ pub fn run(
     config: WindowConfig,
     mut update: impl FnMut(Duration, &InputState, &mut Draw2d),
 ) -> Result<(), ApplicationError> {
-    run_with_state(
-        config,
-        None,
-        None,
-        |_| Ok(()),
-        move |_, delta, input, drawing| update(delta, input, drawing.legacy()),
-    )
+    AppBuilder::new(config).run(move |_, delta, input, draw| update(delta, input, draw))
 }
 
 /// Registers immutable textures after GPU startup. The initializer's result
@@ -263,16 +872,9 @@ pub fn run_with_textures<T>(
     initialize: impl FnOnce(&mut TextureRegistry<'_>) -> Result<T, TextureError>,
     update: impl FnMut(&mut T, Duration, &InputState, &mut Draw2d),
 ) -> Result<(), ApplicationError> {
-    run_with_state(
-        config,
-        None,
-        None,
-        |renderer| initialize(&mut renderer.texture_registry()?),
-        {
-            let mut update = update;
-            move |state, delta, input, drawing| update(state, delta, input, drawing.legacy())
-        },
-    )
+    AppBuilder::new(config)
+        .with_textures(initialize)
+        .run(update)
 }
 
 /// Runs a configured world view and a full-client logical overlay.
@@ -281,13 +883,9 @@ pub fn run_presented(
     presentation: PresentationConfig,
     mut update: impl FnMut(Duration, &InputState, &mut PresentationFrame),
 ) -> Result<(), ApplicationError> {
-    run_with_state(
-        config,
-        Some(presentation),
-        None,
-        |_| Ok(()),
-        move |_, delta, input, drawing| update(delta, input, drawing.configured()),
-    )
+    AppBuilder::new(config)
+        .presentation(presentation)
+        .run(move |_, delta, input, frame| update(delta, input, frame))
 }
 
 /// Runs one native window with an interactive update and application-managed close requests.
@@ -311,14 +909,10 @@ pub fn run_presented_interactive_with_start(
     start: WindowStart,
     mut update: impl FnMut(Duration, &InputState, &mut PresentationFrame, &mut WindowControl<'_>),
 ) -> Result<(), ApplicationError> {
-    run_with_control(
-        start.attributes(&config),
-        Some(presentation),
-        None,
-        true,
-        |_| Ok(()),
-        move |_, delta, input, frame, window| update(delta, input, frame.configured(), window),
-    )
+    AppBuilder::new(config)
+        .start(start)
+        .presentation(presentation)
+        .run_interactive(move |_, delta, input, frame, window| update(delta, input, frame, window))
 }
 
 /// Initializes texture-backed state and runs the interactive native presentation.
@@ -326,24 +920,12 @@ pub fn run_presented_interactive_with_textures<T>(
     config: WindowConfig,
     presentation: PresentationConfig,
     initialize: impl FnOnce(&mut TextureRegistry<'_>) -> Result<T, TextureError>,
-    mut update: impl FnMut(
-        &mut T,
-        Duration,
-        &InputState,
-        &mut PresentationFrame,
-        &mut WindowControl<'_>,
-    ),
+    update: impl FnMut(&mut T, Duration, &InputState, &mut PresentationFrame, &mut WindowControl<'_>),
 ) -> Result<(), ApplicationError> {
-    run_with_control(
-        config.attributes(),
-        Some(presentation),
-        None,
-        true,
-        |renderer| initialize(&mut renderer.texture_registry()?),
-        move |state, delta, input, frame, window| {
-            update(state, delta, input, frame.configured(), window)
-        },
-    )
+    AppBuilder::new(config)
+        .presentation(presentation)
+        .with_textures(initialize)
+        .run_interactive(update)
 }
 
 /// Initializes texture-backed application state, then runs configured presentation.
@@ -351,15 +933,12 @@ pub fn run_presented_with_textures<T>(
     config: WindowConfig,
     presentation: PresentationConfig,
     initialize: impl FnOnce(&mut TextureRegistry<'_>) -> Result<T, TextureError>,
-    mut update: impl FnMut(&mut T, Duration, &InputState, &mut PresentationFrame),
+    update: impl FnMut(&mut T, Duration, &InputState, &mut PresentationFrame),
 ) -> Result<(), ApplicationError> {
-    run_with_state(
-        config,
-        Some(presentation),
-        None,
-        |renderer| initialize(&mut renderer.texture_registry()?),
-        move |state, delta, input, drawing| update(state, delta, input, drawing.configured()),
-    )
+    AppBuilder::new(config)
+        .presentation(presentation)
+        .with_textures(initialize)
+        .run(update)
 }
 
 /// The latest completed application update visible at a draw opportunity.
@@ -398,73 +977,14 @@ pub fn run_presented_with_redraw<T>(
     presentation: PresentationConfig,
     redraw_rate: RedrawRate,
     initialize: impl FnOnce(&mut TextureRegistry<'_>) -> Result<T, TextureError>,
-    mut update: impl FnMut(&mut T, Duration, &InputState, &PresentationFrame),
+    update: impl FnMut(&mut T, Duration, &InputState, &PresentationFrame),
     draw: impl FnMut(&T, DrawObservation, &mut PresentationDraw2d<'_>) + 'static,
 ) -> Result<(), ApplicationError> {
-    run_with_state(
-        config,
-        Some(presentation),
-        Some(Redraw::new(redraw_rate, draw)),
-        |renderer| initialize(&mut renderer.texture_registry()?),
-        move |state, delta, input, frame| update(state, delta, input, frame.configured()),
-    )
-}
-
-fn run_with_state<T>(
-    config: WindowConfig,
-    presentation: Option<PresentationConfig>,
-    redraw: Option<Redraw<T>>,
-    initialize: impl FnOnce(&mut Renderer) -> Result<T, TextureError>,
-    mut update: impl FnMut(&mut T, Duration, &InputState, RenderFrame<'_>),
-) -> Result<(), ApplicationError> {
-    run_with_control(
-        config.attributes(),
-        presentation,
-        redraw,
-        false,
-        initialize,
-        move |state, delta, input, frame, _| {
-            update(state, delta, input, frame);
-        },
-    )
-}
-
-fn run_with_control<T>(
-    attributes: WindowAttributes,
-    presentation: Option<PresentationConfig>,
-    redraw: Option<Redraw<T>>,
-    managed_close: bool,
-    initialize: impl FnOnce(&mut Renderer) -> Result<T, TextureError>,
-    update: impl FnMut(&mut T, Duration, &InputState, RenderFrame<'_>, &mut WindowControl<'_>),
-) -> Result<(), ApplicationError> {
-    #[cfg(not(feature = "profiling"))]
-    {
-        run_application(
-            attributes,
-            presentation,
-            redraw,
-            managed_close,
-            initialize,
-            update,
-        )
-    }
-
-    #[cfg(feature = "profiling")]
-    {
-        let mut update = update;
-        run_application(
-            attributes,
-            presentation,
-            redraw,
-            managed_close,
-            initialize,
-            move |state, delta, input, drawing, window| {
-                update(state, delta, input, drawing, window);
-                ProfileControl::Continue
-            },
-            None,
-        )
-    }
+    AppBuilder::new(config)
+        .presentation(presentation)
+        .with_textures(initialize)
+        .redraw(redraw_rate, draw)
+        .run(update)
 }
 
 /// Runs the native application with profiling events and an update callback
@@ -475,14 +995,9 @@ pub fn run_profiled(
     mut update: impl FnMut(Duration, &InputState, &mut Draw2d) -> ProfileControl,
     observe: impl FnMut(ProfileEvent) + 'static,
 ) -> Result<(), ApplicationError> {
-    run_application(
-        config.attributes(),
-        None,
-        None,
-        false,
-        |_| Ok(()),
-        move |_, delta, input, draw, _| update(delta, input, draw.legacy()),
-        Some(Box::new(observe)),
+    AppBuilder::new(config).run_profiled(
+        move |_, delta, input, draw| update(delta, input, draw),
+        observe,
     )
 }
 
@@ -491,18 +1006,12 @@ pub fn run_profiled(
 pub fn run_profiled_with_textures<T>(
     config: WindowConfig,
     initialize: impl FnOnce(&mut TextureRegistry<'_>) -> Result<T, TextureError>,
-    mut update: impl FnMut(&mut T, Duration, &InputState, &mut Draw2d) -> ProfileControl,
+    update: impl FnMut(&mut T, Duration, &InputState, &mut Draw2d) -> ProfileControl,
     observe: impl FnMut(ProfileEvent) + 'static,
 ) -> Result<(), ApplicationError> {
-    run_application(
-        config.attributes(),
-        None,
-        None,
-        false,
-        |renderer| initialize(&mut renderer.texture_registry()?),
-        move |state, delta, input, draw, _| update(state, delta, input, draw.legacy()),
-        Some(Box::new(observe)),
-    )
+    AppBuilder::new(config)
+        .with_textures(initialize)
+        .run_profiled(update, observe)
 }
 
 /// Profiles configured presentation, including any geometry in both layers.
@@ -511,18 +1020,13 @@ pub fn run_profiled_presented_with_textures<T>(
     config: WindowConfig,
     presentation: PresentationConfig,
     initialize: impl FnOnce(&mut TextureRegistry<'_>) -> Result<T, TextureError>,
-    mut update: impl FnMut(&mut T, Duration, &InputState, &mut PresentationFrame) -> ProfileControl,
+    update: impl FnMut(&mut T, Duration, &InputState, &mut PresentationFrame) -> ProfileControl,
     observe: impl FnMut(ProfileEvent) + 'static,
 ) -> Result<(), ApplicationError> {
-    run_application(
-        config.attributes(),
-        Some(presentation),
-        None,
-        false,
-        |renderer| initialize(&mut renderer.texture_registry()?),
-        move |state, delta, input, draw, _| update(state, delta, input, draw.configured()),
-        Some(Box::new(observe)),
-    )
+    AppBuilder::new(config)
+        .presentation(presentation)
+        .with_textures(initialize)
+        .run_profiled(update, observe)
 }
 
 /// Profile independently paced configured draws. The update callback can
@@ -533,35 +1037,33 @@ pub fn run_profiled_presented_with_redraw<T>(
     presentation: PresentationConfig,
     redraw_rate: RedrawRate,
     initialize: impl FnOnce(&mut TextureRegistry<'_>) -> Result<T, TextureError>,
-    mut update: impl FnMut(&mut T, Duration, &InputState, &PresentationFrame) -> ProfileControl,
+    update: impl FnMut(&mut T, Duration, &InputState, &PresentationFrame) -> ProfileControl,
     draw: impl FnMut(&T, DrawObservation, &mut PresentationDraw2d<'_>) + 'static,
     observe: impl FnMut(ProfileEvent) + 'static,
 ) -> Result<(), ApplicationError> {
-    run_application(
-        config.attributes(),
-        Some(presentation),
-        Some(Redraw::new(redraw_rate, draw)),
-        false,
-        |renderer| initialize(&mut renderer.texture_registry()?),
-        move |state, delta, input, frame, _| update(state, delta, input, frame.configured()),
-        Some(Box::new(observe)),
-    )
+    AppBuilder::new(config)
+        .presentation(presentation)
+        .with_textures(initialize)
+        .redraw(redraw_rate, draw)
+        .run_profiled(update, observe)
 }
 
-type DrawCallback<T> = dyn FnMut(&T, DrawObservation, &mut PresentationDraw2d<'_>);
+type DrawCallback<'a, T> = dyn FnMut(&T, DrawObservation, &mut PresentationDraw2d<'_>) + 'a;
 
-struct Redraw<T> {
-    draw: Box<DrawCallback<T>>,
+struct Redraw<'a, T> {
+    rate: RedrawRate,
+    draw: Box<DrawCallback<'a, T>>,
     timing: RedrawTiming,
     completed_update: Option<(u64, Instant)>,
 }
 
-impl<T> Redraw<T> {
+impl<'a, T> Redraw<'a, T> {
     fn new(
         rate: RedrawRate,
-        draw: impl FnMut(&T, DrawObservation, &mut PresentationDraw2d<'_>) + 'static,
+        draw: impl FnMut(&T, DrawObservation, &mut PresentationDraw2d<'_>) + 'a,
     ) -> Self {
         Self {
+            rate,
             draw: Box::new(draw),
             timing: RedrawTiming::new(rate),
             completed_update: None,
@@ -574,12 +1076,17 @@ type UpdateControl = ();
 #[cfg(feature = "profiling")]
 type UpdateControl = ProfileControl;
 
-fn run_application<T>(
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Internal single-runner entry unpacks AppBuilder fields"
+)]
+fn run_application<'a, T>(
     attributes: WindowAttributes,
+    update_interval: Duration,
     presentation: Option<PresentationConfig>,
-    redraw: Option<Redraw<T>>,
+    redraw: Option<Redraw<'a, T>>,
     managed_close: bool,
-    initialize: impl FnOnce(&mut Renderer) -> Result<T, TextureError>,
+    initialize: InitCallback<'a, T>,
     update: impl FnMut(
         &mut T,
         Duration,
@@ -587,7 +1094,7 @@ fn run_application<T>(
         RenderFrame<'_>,
         &mut WindowControl<'_>,
     ) -> UpdateControl,
-    #[cfg(feature = "profiling")] observe: Option<Box<dyn FnMut(ProfileEvent)>>,
+    #[cfg(feature = "profiling")] observe: Option<Box<dyn FnMut(ProfileEvent) + 'a>>,
 ) -> Result<(), ApplicationError> {
     let event_loop =
         EventLoop::new().map_err(|error| ApplicationError::EventLoopCreation(error.to_string()))?;
@@ -595,6 +1102,7 @@ fn run_application<T>(
 
     let mut application = Application {
         attributes,
+        update_interval,
         initialize: Some(initialize),
         state: None,
         update,
@@ -625,12 +1133,13 @@ fn run_application<T>(
     result.map_err(|error| ApplicationError::EventLoopRun(error.to_string()))
 }
 
-struct Application<I, F, T> {
+struct Application<'a, I, F, T> {
     attributes: WindowAttributes,
+    update_interval: Duration,
     initialize: Option<I>,
     state: Option<T>,
     update: F,
-    redraw: Option<Redraw<T>>,
+    redraw: Option<Redraw<'a, T>>,
     input: InputState,
     drawing: Draw2d,
     presentation: Option<Box<PresentationFrame>>,
@@ -644,12 +1153,12 @@ struct Application<I, F, T> {
     text_requested: bool,
     error: Option<ApplicationError>,
     #[cfg(feature = "profiling")]
-    profile: Option<ProfileObserver>,
+    profile: Option<ProfileObserver<'a>>,
 }
 
 #[cfg(feature = "profiling")]
-struct ProfileObserver {
-    observe: Box<dyn FnMut(ProfileEvent)>,
+struct ProfileObserver<'a> {
+    observe: Box<dyn FnMut(ProfileEvent) + 'a>,
     window: Option<ProfileWindow>,
 }
 
@@ -662,7 +1171,7 @@ struct ProfileWindow {
 }
 
 #[cfg(feature = "profiling")]
-impl ProfileObserver {
+impl ProfileObserver<'_> {
     fn check_window(&mut self, size: PhysicalSize<u32>, scale_factor: f64, drawable: bool) {
         let current = ProfileWindow {
             size,
@@ -680,7 +1189,7 @@ impl ProfileObserver {
     }
 }
 
-impl<I, F, T> ApplicationHandler for Application<I, F, T>
+impl<I, F, T> ApplicationHandler for Application<'_, I, F, T>
 where
     I: FnOnce(&mut Renderer) -> Result<T, TextureError>,
     F: FnMut(
@@ -755,7 +1264,7 @@ where
             )));
         }
         self.renderer = Some(renderer);
-        self.timing = Some(UpdateTiming::new(ready_at));
+        self.timing = Some(UpdateTiming::with_interval(ready_at, self.update_interval));
         window.request_redraw();
         self.window = Some(window);
     }
@@ -1538,5 +2047,162 @@ mod tests {
             Some(Key::ShiftRight)
         );
         assert_eq!(translate_key(PhysicalKey::Code(KeyCode::NumpadEnter)), None);
+    }
+
+    #[test]
+    fn app_builder_defaults_match_legacy_windowed_60hz() {
+        let config = WindowConfig {
+            title: "Defaults".into(),
+            width: 800,
+            height: 600,
+        };
+        let builder = AppBuilder::new(config.clone());
+        assert_eq!(builder.window_config(), &config);
+        assert_eq!(builder.window_start(), WindowStart::Windowed);
+        assert_eq!(builder.configured_update_interval(), UPDATE_INTERVAL);
+        let attributes = builder.window_attributes();
+        assert_eq!(attributes.title, "Defaults");
+        assert!(!attributes.maximized);
+        assert!(attributes.resizable);
+    }
+
+    #[test]
+    fn app_builder_composes_orthogonal_options_in_either_order() {
+        let config = WindowConfig {
+            title: "Composed".into(),
+            width: 1280,
+            height: 720,
+        };
+        let presentation = PresentationConfig::default();
+        let redraw_rate = RedrawRate::new(120).unwrap();
+
+        // Order A: start -> update_rate_hz -> presentation -> with_textures -> redraw
+        let a = AppBuilder::new(config.clone())
+            .start(WindowStart::Maximized)
+            .update_rate_hz(120)
+            .unwrap()
+            .presentation(presentation)
+            .with_textures(|_| Ok(7_u32))
+            .redraw(redraw_rate, |_state, _obs, _draw| {});
+        assert_eq!(a.window_config(), &config);
+        assert_eq!(a.window_start(), WindowStart::Maximized);
+        assert_eq!(
+            a.configured_update_interval(),
+            Duration::from_nanos(1_000_000_000 / 120)
+        );
+        assert_eq!(a.presentation_config().visibility, presentation.visibility);
+        assert_eq!(a.presentation_config().background, presentation.background);
+        assert_eq!(a.redraw_rate(), redraw_rate);
+        assert!(a.window_attributes().maximized);
+
+        // Order B: with_textures -> presentation -> start -> update_interval -> redraw
+        let b = AppBuilder::new(config.clone())
+            .with_textures(|_| Ok(9_u32))
+            .presentation(presentation)
+            .start(WindowStart::Maximized)
+            .update_interval(Duration::from_millis(10))
+            .unwrap()
+            .redraw(redraw_rate, |_state, _obs, _draw| {});
+        assert_eq!(b.window_start(), WindowStart::Maximized);
+        assert_eq!(b.configured_update_interval(), Duration::from_millis(10));
+        assert_eq!(b.presentation_config().visibility, presentation.visibility);
+        assert_eq!(b.presentation_config().background, presentation.background);
+        assert_eq!(b.redraw_rate(), redraw_rate);
+
+        // Order C: with_state without textures, plus presentation and redraw.
+        let c = AppBuilder::new(config)
+            .with_state(String::from("hello"))
+            .presentation(presentation)
+            .redraw(RedrawRate::new(60).unwrap(), |state, _obs, _draw| {
+                let _ = state.len();
+            });
+        assert_eq!(c.redraw_rate().hz(), 60);
+        assert_eq!(c.configured_update_interval(), UPDATE_INTERVAL);
+    }
+
+    #[test]
+    fn app_builder_rejects_invalid_update_rates_and_intervals() {
+        let make = || {
+            AppBuilder::new(WindowConfig {
+                title: "Rates".into(),
+                width: 640,
+                height: 480,
+            })
+        };
+
+        for bad_hz in [0, 1001, u16::MAX] {
+            let err = make().update_rate_hz(bad_hz).err().expect("invalid rate");
+            assert!(matches!(err, ApplicationError::InvalidConfig(_)));
+            assert!(!err.to_string().is_empty());
+        }
+        for bad_interval in [
+            Duration::ZERO,
+            Duration::from_nanos(1),
+            Duration::from_micros(999),
+            Duration::from_millis(1001),
+            Duration::from_secs(10),
+        ] {
+            let err = make()
+                .update_interval(bad_interval)
+                .err()
+                .expect("invalid interval");
+            assert!(matches!(err, ApplicationError::InvalidConfig(_)));
+            assert!(!err.to_string().is_empty());
+        }
+
+        assert_eq!(
+            make()
+                .update_rate_hz(1)
+                .unwrap()
+                .configured_update_interval(),
+            Duration::from_secs(1)
+        );
+        assert_eq!(
+            make()
+                .update_rate_hz(60)
+                .unwrap()
+                .configured_update_interval(),
+            UPDATE_INTERVAL
+        );
+        assert_eq!(
+            make()
+                .update_rate_hz(1000)
+                .unwrap()
+                .configured_update_interval(),
+            Duration::from_millis(1)
+        );
+        assert_eq!(
+            make()
+                .update_interval(Duration::from_millis(1))
+                .unwrap()
+                .configured_update_interval(),
+            Duration::from_millis(1)
+        );
+        assert_eq!(
+            make()
+                .update_interval(Duration::from_secs(1))
+                .unwrap()
+                .configured_update_interval(),
+            Duration::from_secs(1)
+        );
+    }
+
+    #[test]
+    fn app_builder_supports_non_static_borrows_in_init_and_redraw() {
+        let local_label = String::from("stack-borrowed");
+        let mut draw_calls = 0_u32;
+        let builder = AppBuilder::new(WindowConfig {
+            title: "Borrowed".into(),
+            width: 640,
+            height: 480,
+        })
+        .presentation(PresentationConfig::default())
+        .with_textures(|_| Ok(local_label.as_str()))
+        .redraw(RedrawRate::new(60).unwrap(), |label, _obs, _draw| {
+            draw_calls += label.len() as u32;
+        });
+        assert_eq!(builder.redraw_rate().hz(), 60);
+        drop(builder);
+        assert_eq!(draw_calls, 0);
     }
 }

@@ -1,7 +1,28 @@
 use std::time::{Duration, Instant};
 
-const UPDATE_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 60);
+pub(crate) const UPDATE_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 60);
+const MIN_UPDATE_RATE_HZ: u16 = 1;
+const MAX_UPDATE_RATE_HZ: u16 = 1000;
+const MIN_UPDATE_INTERVAL: Duration = Duration::from_millis(1);
+const MAX_UPDATE_INTERVAL: Duration = Duration::from_secs(1);
 const MAX_DELTA: Duration = Duration::from_millis(100);
+
+pub(crate) fn update_interval_from_hz(hz: u16) -> Result<Duration, &'static str> {
+    if !(MIN_UPDATE_RATE_HZ..=MAX_UPDATE_RATE_HZ).contains(&hz) {
+        return Err("update rate must be between 1 and 1000 Hz");
+    }
+    Ok(Duration::from_nanos(1_000_000_000 / u64::from(hz)))
+}
+
+pub(crate) fn validate_update_interval(interval: Duration) -> Result<Duration, &'static str> {
+    if interval.is_zero() {
+        return Err("update interval must be greater than zero");
+    }
+    if interval < MIN_UPDATE_INTERVAL || interval > MAX_UPDATE_INTERVAL {
+        return Err("update interval must be between 1 ms and 1 s");
+    }
+    Ok(interval)
+}
 
 /// Ceiling for timer-driven redraw requests. OS redraws and successful
 /// presentations have their own cadence.
@@ -65,15 +86,25 @@ impl RedrawTiming {
 }
 
 pub(crate) struct UpdateTiming {
+    interval: Duration,
+    max_delta: Duration,
     last_update: Instant,
     next_deadline: Instant,
 }
 
 impl UpdateTiming {
+    #[cfg(test)]
     pub(crate) fn new(ready_at: Instant) -> Self {
+        Self::with_interval(ready_at, UPDATE_INTERVAL)
+    }
+
+    pub(crate) fn with_interval(ready_at: Instant, interval: Duration) -> Self {
+        debug_assert!(!interval.is_zero());
         Self {
+            interval,
+            max_delta: MAX_DELTA.max(interval),
             last_update: ready_at,
-            next_deadline: ready_at + UPDATE_INTERVAL,
+            next_deadline: ready_at + interval,
         }
     }
 
@@ -88,16 +119,16 @@ impl UpdateTiming {
 
         let elapsed = now.duration_since(self.last_update);
         self.last_update = now;
-        self.next_deadline += UPDATE_INTERVAL;
+        self.next_deadline += self.interval;
         self.skip_missed_deadline(now);
-        Some(elapsed.min(MAX_DELTA))
+        Some(elapsed.min(self.max_delta))
     }
 
     // Rebase once the following deadline has already passed, including when
     // application code takes longer than the time left before that deadline.
     pub(crate) fn skip_missed_deadline(&mut self, now: Instant) {
         if self.next_deadline <= now {
-            self.next_deadline = now + UPDATE_INTERVAL;
+            self.next_deadline = now + self.interval;
         }
     }
 }
@@ -208,5 +239,56 @@ mod tests {
         assert!(!timing.request_if_due(late + rate.interval(), false));
         assert_eq!(timing.next_deadline(), None);
         assert!(timing.request_if_due(late + rate.interval(), true));
+    }
+
+    #[test]
+    fn update_cadence_validation_and_custom_interval_timing() {
+        use super::{update_interval_from_hz, validate_update_interval};
+
+        assert!(update_interval_from_hz(0).is_err());
+        assert!(update_interval_from_hz(1001).is_err());
+        assert_eq!(update_interval_from_hz(60), Ok(UPDATE_INTERVAL));
+        assert_eq!(update_interval_from_hz(1), Ok(Duration::from_secs(1)));
+        assert_eq!(update_interval_from_hz(1000), Ok(Duration::from_millis(1)));
+        assert_eq!(
+            update_interval_from_hz(120),
+            Ok(Duration::from_nanos(1_000_000_000 / 120))
+        );
+
+        assert!(validate_update_interval(Duration::ZERO).is_err());
+        assert!(validate_update_interval(Duration::from_micros(999)).is_err());
+        assert!(validate_update_interval(Duration::from_millis(1001)).is_err());
+        assert_eq!(
+            validate_update_interval(Duration::from_millis(1)),
+            Ok(Duration::from_millis(1))
+        );
+        assert_eq!(
+            validate_update_interval(UPDATE_INTERVAL),
+            Ok(UPDATE_INTERVAL)
+        );
+        assert_eq!(
+            validate_update_interval(Duration::from_secs(1)),
+            Ok(Duration::from_secs(1))
+        );
+
+        // Fast 120 Hz cadence steps at ~8.33 ms and still clamps stalls to 100 ms.
+        let ready = Instant::now();
+        let fast = update_interval_from_hz(120).unwrap();
+        let mut timing = UpdateTiming::with_interval(ready, fast);
+        assert_eq!(timing.update_if_due(ready + fast / 2), None);
+        assert_eq!(timing.update_if_due(ready + fast), Some(fast));
+        assert_eq!(
+            timing.update_if_due(ready + Duration::from_secs(2)),
+            Some(Duration::from_millis(100))
+        );
+
+        // Low 5 Hz (200 ms) cadence delivers its full 200 ms interval without truncating to 100 ms.
+        let slow = update_interval_from_hz(5).unwrap();
+        let mut slow_timing = UpdateTiming::with_interval(ready, slow);
+        assert_eq!(slow_timing.update_if_due(ready + slow), Some(slow));
+        assert_eq!(
+            slow_timing.update_if_due(ready + Duration::from_secs(2)),
+            Some(slow)
+        );
     }
 }

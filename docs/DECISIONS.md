@@ -794,6 +794,32 @@ exact destination. Permission and validation errors stay separate from
 conflicts. The approval is path-specific and file publication stays
 within the existing staged write and rename protocol.
 
+## 013A.1 AI-first runtime direction and composable `AppBuilder`
+
+The owner approved shifting the next engine milestones toward an AI-first
+game development workflow:
+
+- **AI-first runtime priorities:** Prioritize a small, composable public
+  API, bidirectional declarative scenes built on `scene/json`, and
+  automated headless and screenshot verification loops so AI agents can
+  author, run, inspect, and verify complete games reliably without manual
+  GUI intervention. Keep `sandbox/src/studio/` frozen as a human visual
+  editor for now while core runtime ergonomics take priority.
+- **Composable `AppBuilder`:** Replace the combinatorial `run*`
+  application entrypoints with one `AppBuilder` that composes orthogonal
+  options: `WindowConfig`, `WindowStart`, `PresentationConfig`,
+  independent `RedrawRate` and redraw callback, startup texture
+  registration (`TextureRegistry`) or direct initial state, interactive
+  `WindowControl` and managed close handling, configurable fixed update
+  cadence defaulting to 60 Hz (`UPDATE_INTERVAL`) with explicit
+  validation of zero/out-of-range rates, and opt-in `profiling` hooks.
+  Use compile-time mode transitions so invalid combinations (such as
+  configuring presentation redraw without `PresentationConfig`, or
+  replacing state after binding a redraw callback) are rejected before
+  startup. Retain all 12 legacy `run*` functions as thin compatibility
+  wrappers forwarding to `AppBuilder` during migration so existing
+  sandbox and benchmark callers remain unchanged.
+
 ## Future proposals
 
 Procedural audio extensions and explicit backend replacement remain
