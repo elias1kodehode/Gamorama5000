@@ -820,6 +820,27 @@ game development workflow:
   wrappers forwarding to `AppBuilder` during migration so existing
   sandbox and benchmark callers remain unchanged.
 
+## 013A.2 Physics `u64` user-data tags and unified query facade
+
+- **Optional `u64` user-data tags:** Store an application-owned `user_data: u64`
+  (default `0`) directly on dense 2D `Body` and `Collider` records, expose it on
+  `BodyState2d` and `ColliderState2d` snapshots and checked getters/setters on
+  `PhysicsWorld2d`, and preserve it across snapshots, forks, restores, and
+  in-place transactions (`BodyPatch2d` / `ColliderPatch2d`). Keep `BodyDesc2d`'s
+  two-field struct layout intact for source compatibility with existing struct
+  literals by providing `BodyDesc2d::with_user_data(u64) -> TaggedBodyDesc2d`
+  and accepting `impl Into<TaggedBodyDesc2d>` in `create_body` / `spawn_bound`,
+  while adding `pub user_data: u64` and `with_user_data(u64)` directly on
+  `ColliderDesc2d`. Tag edits never advance physical revisions, clear
+  warm-start caches, or invalidate spatial bounds.
+- **Unified `PhysicsQueries<'_>` facade:** Add `PhysicsWorld2d::queries()`
+  (and `PhysicsRuntime2d::queries()`) returning a zero-allocation borrowed
+  facade exposing `point`, `region`, `segment`, `ray`, `shape_overlap`,
+  `shape_cast`, and `rotational_sweep` with `impl Into<GeometryFilter2d>`
+  filtering, delegating strictly to the existing validated AABB-tree query
+  paths without breaking `query`, `query_geometry`, or `query_rotational_sweep`.
+  [Production world and lifecycle](PHYSICS_WORLD.md#application-user-data-tags-and-unified-queries-013a2)
+
 ## Future proposals
 
 Procedural audio extensions and explicit backend replacement remain

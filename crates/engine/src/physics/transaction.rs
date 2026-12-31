@@ -24,6 +24,7 @@ pub struct BodyPatch2d {
     pub force: Option<Force2d>,
     pub mass: Option<MassProperties2d>,
     pub ccd: Option<bool>,
+    pub user_data: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -31,6 +32,7 @@ pub struct BodyPatch2d {
 pub struct ColliderPatch2d {
     pub desc: Option<ColliderDesc2d>,
     pub continuous_sensor: Option<bool>,
+    pub user_data: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -115,8 +117,10 @@ struct Patches {
     force: Option<(usize, Force2d)>,
     mass: Option<(usize, MassProperties2d)>,
     ccd: Option<(usize, bool)>,
+    body_user_data: Option<(usize, u64)>,
     desc: Option<(usize, ColliderDesc2d)>,
     continuous: Option<(usize, bool)>,
+    collider_user_data: Option<(usize, u64)>,
 }
 
 struct Draft {
@@ -149,10 +153,12 @@ impl Patches {
                 assign(&mut self.force, p.force, index);
                 assign(&mut self.mass, p.mass, index);
                 assign(&mut self.ccd, p.ccd, index);
+                assign(&mut self.body_user_data, p.user_data, index);
             }
             PhysicsEdit2d::Collider(_, p) => {
                 assign(&mut self.desc, p.desc, index);
                 assign(&mut self.continuous, p.continuous_sensor, index);
+                assign(&mut self.collider_user_data, p.user_data, index);
             }
         }
     }
@@ -204,6 +210,9 @@ impl Patches {
                 next_revision(before.mass_revision, body.mass != before.mass),
             )?;
         }
+        if let Some((_, user_data)) = self.body_user_data {
+            body.user_data = user_data;
+        }
         let mut shaped = false;
         let mut indexed_policy = false;
         let collider = if let Some(id) = body.collider {
@@ -224,6 +233,13 @@ impl Patches {
                     ),
                 )?;
                 collider.desc = desc;
+            }
+            if let Some((tag_index, user_data)) = self.collider_user_data
+                && self
+                    .desc
+                    .is_none_or(|(desc_index, _)| tag_index > desc_index)
+            {
+                collider.desc.user_data = user_data;
             }
             Some((id, row, collider))
         } else {

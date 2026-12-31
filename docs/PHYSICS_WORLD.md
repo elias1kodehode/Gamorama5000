@@ -111,6 +111,30 @@ for a borrowed contact result at the final poses. Body type conversion,
 compound mass, offsets, synchronization and serialization require later
 design. [Simulation contract](PHYSICS_SIMULATION.md)
 
+### Application user-data tags and unified queries (013A.2)
+
+Bodies and colliders each carry an optional application-owned `user_data: u64`
+tag (defaulting to `0`) so callers can associate gameplay IDs directly with
+physics handles without maintaining parallel lookup maps:
+
+- Attach initial tags with `BodyDesc2d::with_user_data(u64)` (returning
+  `TaggedBodyDesc2d`, accepted by `PhysicsWorld2d::create_body` and
+  `PhysicsRuntime2d::{create_body, spawn_bound}` alongside plain `BodyDesc2d`)
+  and `ColliderDesc2d::with_user_data(u64)` / `ColliderDesc2d.user_data`.
+- Read tags from `BodyState2d.user_data`, `ColliderState2d.user_data`,
+  `body_user_data(id)`, and `collider_user_data(id)`. Update them in place via
+  `set_body_user_data`, `set_collider_user_data`, or `BodyPatch2d` /
+  `ColliderPatch2d` in `apply_edits`.
+- `user_data` is preserved across snapshots, forks, restores, and in-place
+  transactions, and editing it never advances motion/mass/shape/policy
+  revisions, invalidates warm-start caches, or dirties the spatial index.
+
+`PhysicsWorld2d::queries()` (and `PhysicsRuntime2d::queries()`) returns a
+zero-allocation `PhysicsQueries<'_>` facade grouping `point`, `region`,
+`segment`, `ray`, `shape_overlap`, `shape_cast`, and `rotational_sweep` over
+the existing validated AABB-tree query paths while keeping `query`,
+`query_geometry`, and `query_rotational_sweep` unchanged.
+
 ## Release lifecycle baseline
 
 Run the headless benchmark from the repository root.

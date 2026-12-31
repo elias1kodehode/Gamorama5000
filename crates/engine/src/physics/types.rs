@@ -89,6 +89,34 @@ pub struct BodyDesc2d {
     pub mode: BodyMode2d,
 }
 
+/// A [`BodyDesc2d`] paired with an optional application-owned `u64` tag.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TaggedBodyDesc2d {
+    pub desc: BodyDesc2d,
+    pub user_data: u64,
+}
+
+impl BodyDesc2d {
+    /// Construct a body descriptor with default `user_data` (`0`).
+    pub fn new(pose: Pose2d, mode: BodyMode2d) -> Self {
+        Self { pose, mode }
+    }
+
+    /// Pair this body descriptor with an application-owned `u64` tag.
+    pub fn with_user_data(self, user_data: u64) -> TaggedBodyDesc2d {
+        TaggedBodyDesc2d {
+            desc: self,
+            user_data,
+        }
+    }
+}
+
+impl From<BodyDesc2d> for TaggedBodyDesc2d {
+    fn from(desc: BodyDesc2d) -> Self {
+        Self { desc, user_data: 0 }
+    }
+}
+
 /// A copy of the current body state. Editing the copy has no effect on the world.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -102,6 +130,8 @@ pub struct BodyState2d {
     pub mass: Option<MassProperties2d>,
     /// Centered inertia for a dynamic body. Immovable bodies report zero.
     pub inertia: f64,
+    /// Optional application-owned tag (defaults to `0`).
+    pub user_data: u64,
 }
 
 impl BodyState2d {
@@ -225,17 +255,26 @@ pub struct ColliderDesc2d {
     pub material: Material2d,
     pub sensor: bool,
     pub filter: CollisionFilter2d,
+    /// Optional application-owned tag (defaults to `0`).
+    pub user_data: u64,
 }
 
 impl ColliderDesc2d {
-    /// Construct a descriptor with default material and filtering.
+    /// Construct a descriptor with default material, filtering, and `user_data` (`0`).
     pub fn new(shape: Shape2d) -> Self {
         Self {
             shape,
             material: Material2d::default(),
             sensor: false,
             filter: CollisionFilter2d::default(),
+            user_data: 0,
         }
+    }
+
+    /// Set the optional application-owned `u64` tag on this collider descriptor.
+    pub fn with_user_data(mut self, user_data: u64) -> Self {
+        self.user_data = user_data;
+        self
     }
 
     pub(super) fn validate(self) -> Result<(), PhysicsError> {
@@ -250,6 +289,8 @@ impl ColliderDesc2d {
 pub struct ColliderState2d {
     pub body: BodyId,
     pub desc: ColliderDesc2d,
+    /// Optional application-owned tag (matches `desc.user_data`, defaults to `0`).
+    pub user_data: u64,
 }
 
 pub(super) fn bounded<const N: usize>(

@@ -12,9 +12,9 @@ use crate::ecs::{
 };
 
 use super::{
-    BodyDesc2d, BodyId, BodyState2d, ColliderDesc2d, ColliderId, Force2d, MassProperties2d,
-    PhysicsError, PhysicsWorld2d, Pose2d, RestitutionCombine2d, StepConfig2d, StepReport,
-    Velocity2d,
+    BodyId, BodyState2d, ColliderDesc2d, ColliderId, Force2d, MassProperties2d, PhysicsError,
+    PhysicsQueries, PhysicsWorld2d, Pose2d, RestitutionCombine2d, StepConfig2d, StepReport,
+    TaggedBodyDesc2d, Velocity2d,
 };
 
 mod history;
@@ -455,6 +455,11 @@ impl PhysicsRuntime2d {
         self.physics.contact_batches()
     }
 
+    /// Access the unified, zero-allocation physics query facade over current poses.
+    pub fn queries(&mut self) -> PhysicsQueries<'_> {
+        self.physics.queries()
+    }
+
     /// Query the authoritative physics world after any explicit ECS reconciliation.
     pub fn query(
         &mut self,
@@ -568,7 +573,10 @@ impl PhysicsRuntime2d {
             .pose()
     }
 
-    pub fn create_body(&mut self, desc: BodyDesc2d) -> Result<BodyId, PhysicsError> {
+    pub fn create_body(
+        &mut self,
+        desc: impl Into<TaggedBodyDesc2d>,
+    ) -> Result<BodyId, PhysicsError> {
         self.physics.create_body(desc)
     }
 
@@ -633,16 +641,18 @@ impl PhysicsRuntime2d {
     /// preserves preexisting live objects. Register and add gameplay components separately.
     pub fn spawn_bound(
         &mut self,
-        desc: BodyDesc2d,
+        desc: impl Into<TaggedBodyDesc2d>,
         collider: Option<ColliderDesc2d>,
     ) -> Result<(Entity, BodyId), RuntimeError> {
+        let tagged = desc.into();
+        let pose = tagged.desc.pose;
         self.reserve_bindings(1)?;
         self.ecs
             .register::<PhysicsPresentation2d>()
             .map_err(RuntimeError::Component)?;
         let body = self
             .physics
-            .create_body(desc)
+            .create_body(tagged)
             .map_err(RuntimeError::Physics)?;
         let result = (|| {
             if let Some(collider) = collider {
@@ -652,9 +662,9 @@ impl PhysicsRuntime2d {
             }
             let entity = self
                 .ecs
-                .spawn((PhysicsPresentation2d(Some(self.scale.pose(desc.pose))),))
+                .spawn((PhysicsPresentation2d(Some(self.scale.pose(pose))),))
                 .map_err(RuntimeError::Entity)?;
-            self.add_binding(entity, body, desc.pose);
+            self.add_binding(entity, body, pose);
             Ok((entity, body))
         })();
         if result.is_err() {

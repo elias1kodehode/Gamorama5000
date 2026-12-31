@@ -272,7 +272,7 @@ fn filters_and_limits_fail_cleanly_and_index_observes_edits_steps_and_rollback()
         },
     ] {
         assert!(matches!(
-            w.query_inner(point, QueryFilter::default(), budget, false),
+            w.query_inner(point, QueryFilter::default().into(), budget, false),
             Err(PhysicsError::QueryLimit(_))
         ));
         assert!(w.spatial_results.is_empty());
@@ -557,4 +557,253 @@ fn query_sync_and_event_tracking_do_not_change_authoritative_replay() {
         states
     }
     assert_eq!(replay(true), replay(false));
+}
+
+#[test]
+fn unified_queries_facade_matches_spatial_geometry_and_rotational_queries() {
+    let mut w = PhysicsWorld2d::new().unwrap();
+    let floor = w
+        .create_body(
+            BodyDesc2d::new(
+                Pose2d {
+                    position: [0.0, -1.0],
+                    angle: 0.0,
+                },
+                BodyMode2d::Static,
+            )
+            .with_user_data(101),
+        )
+        .unwrap();
+    let floor_col = w
+        .attach_collider(floor, rect([5.0, 0.5]).with_user_data(1001))
+        .unwrap();
+
+    let box_body = w
+        .create_body(
+            BodyDesc2d::new(
+                Pose2d {
+                    position: [2.0, 0.0],
+                    angle: 0.35,
+                },
+                BodyMode2d::Static,
+            )
+            .with_user_data(202),
+        )
+        .unwrap();
+    let box_col = w
+        .attach_collider(box_body, rect([0.6, 0.4]).with_user_data(2002))
+        .unwrap();
+
+    let mut sensor_desc = ball(0.8).with_user_data(3003);
+    sensor_desc.sensor = true;
+    sensor_desc.filter.category = 2;
+    let sensor_body = w
+        .create_body(
+            BodyDesc2d::new(
+                Pose2d {
+                    position: [0.2, 0.0],
+                    angle: 0.0,
+                },
+                BodyMode2d::Kinematic {
+                    velocity: Velocity2d::default(),
+                },
+            )
+            .with_user_data(303),
+        )
+        .unwrap();
+    let sensor_col = w.attach_collider(sensor_body, sensor_desc).unwrap();
+
+    let solid_only = QueryFilter {
+        include_sensors: false,
+        ..QueryFilter::default()
+    };
+    let all_geom = GeometryFilter2d::default();
+
+    // Point containment parity (All and Closest).
+    for mode in [QueryMode2d::All, QueryMode2d::Closest] {
+        let direct = w
+            .query_geometry(
+                GeometryQuery2d::Point {
+                    position: [0.2, 0.0],
+                    mode,
+                },
+                all_geom,
+            )
+            .unwrap()
+            .hits
+            .to_vec();
+        let facade = w
+            .queries()
+            .point([0.2, 0.0], mode, QueryFilter::default())
+            .unwrap()
+            .hits
+            .to_vec();
+        assert_eq!(facade, direct);
+        assert_eq!(facade.len(), 1);
+        assert_eq!(w.body_user_data(facade[0].body).unwrap(), 303);
+        assert_eq!(w.collider_user_data(facade[0].collider).unwrap(), 3003);
+    }
+
+    // Region overlap parity (accepting both QueryFilter and GeometryFilter2d).
+    let direct_region = w
+        .query(
+            SpatialQuery::Region {
+                min: [-1.0, -2.0],
+                max: [3.0, 1.0],
+            },
+            solid_only,
+        )
+        .unwrap()
+        .hits
+        .to_vec();
+    let facade_region = w
+        .queries()
+        .region([-1.0, -2.0], [3.0, 1.0], solid_only)
+        .unwrap()
+        .hits
+        .to_vec();
+    assert_eq!(facade_region, direct_region);
+    assert_eq!(
+        facade_region.iter().map(|h| h.collider).collect::<Vec<_>>(),
+        vec![floor_col, box_col]
+    );
+    let facade_region_geom = w
+        .queries()
+        .region([-1.0, -2.0], [3.0, 1.0], all_geom)
+        .unwrap()
+        .hits
+        .to_vec();
+    assert_eq!(facade_region_geom.len(), 3);
+    assert!(facade_region_geom.iter().any(|h| h.collider == sensor_col));
+
+    // Segment cast parity.
+    for mode in [QueryMode2d::Closest, QueryMode2d::All] {
+        let direct = w
+            .query_geometry(
+                GeometryQuery2d::Segment {
+                    from: [-2.0, 0.0],
+                    to: [4.0, 0.0],
+                    mode,
+                },
+                all_geom,
+            )
+            .unwrap()
+            .hits
+            .to_vec();
+        let facade = w
+            .queries()
+            .segment([-2.0, 0.0], [4.0, 0.0], mode, all_geom)
+            .unwrap()
+            .hits
+            .to_vec();
+        assert_eq!(facade, direct);
+    }
+
+    // Ray cast parity and invalid-ray validation.
+    let direct_ray = w
+        .query_geometry(
+            GeometryQuery2d::ray([-2.0, 0.0], [1.0, 0.0], 6.0, QueryMode2d::Closest).unwrap(),
+            solid_only.into(),
+        )
+        .unwrap()
+        .hits
+        .to_vec();
+    let facade_ray = w
+        .queries()
+        .ray(
+            [-2.0, 0.0],
+            [1.0, 0.0],
+            6.0,
+            QueryMode2d::Closest,
+            solid_only,
+        )
+        .unwrap()
+        .hits
+        .to_vec();
+    assert_eq!(facade_ray, direct_ray);
+    assert_eq!(facade_ray.len(), 1);
+    assert_eq!(w.body_user_data(facade_ray[0].body).unwrap(), 202);
+    assert_eq!(w.collider_user_data(facade_ray[0].collider).unwrap(), 2002);
+    assert!(matches!(
+        w.queries()
+            .ray([0.0, 0.0], [0.0, 0.0], 5.0, QueryMode2d::Closest, all_geom),
+        Err(PhysicsError::InvalidNumber("ray direction"))
+    ));
+
+    // Shape overlap parity.
+    let probe_pose = Pose2d {
+        position: [0.0, -0.3],
+        angle: 0.0,
+    };
+    let probe_shape = Shape2d::Circle { radius: 0.4 };
+    let direct_overlap = w
+        .query_geometry(
+            GeometryQuery2d::Overlap {
+                pose: probe_pose,
+                shape: probe_shape,
+            },
+            all_geom,
+        )
+        .unwrap()
+        .hits
+        .to_vec();
+    let facade_overlap = w
+        .queries()
+        .shape_overlap(probe_pose, probe_shape, all_geom)
+        .unwrap()
+        .hits
+        .to_vec();
+    assert_eq!(facade_overlap, direct_overlap);
+    assert_eq!(facade_overlap.len(), 2);
+
+    // Linear shape cast parity.
+    let cast_pose = Pose2d {
+        position: [-2.0, 0.0],
+        angle: 0.0,
+    };
+    let direct_cast = w
+        .query_geometry(
+            GeometryQuery2d::Cast {
+                pose: cast_pose,
+                shape: probe_shape,
+                translation: [6.0, 0.0],
+                mode: QueryMode2d::Closest,
+            },
+            solid_only.into(),
+        )
+        .unwrap()
+        .hits
+        .to_vec();
+    let facade_cast = w
+        .queries()
+        .shape_cast(
+            cast_pose,
+            probe_shape,
+            [6.0, 0.0],
+            QueryMode2d::Closest,
+            solid_only,
+        )
+        .unwrap()
+        .hits
+        .to_vec();
+    assert_eq!(facade_cast, direct_cast);
+    assert_eq!(facade_cast[0].collider, box_col);
+
+    // Rotational sweep parity.
+    let sweep = RotationalSweep2d::new(
+        Pose2d {
+            position: [-1.0, 0.0],
+            angle: 0.0,
+        },
+        Shape2d::Box {
+            half_extents: [0.3, 0.2],
+        },
+        [4.0, 0.0],
+        1.2,
+    );
+    let direct_sweep = w.query_rotational_sweep(sweep, solid_only.into()).unwrap();
+    let facade_sweep = w.queries().rotational_sweep(sweep, solid_only).unwrap();
+    assert_eq!(facade_sweep.outcome, direct_sweep.outcome);
+    assert_eq!(facade_sweep.bounds, direct_sweep.bounds);
+    assert_eq!(facade_sweep.angular_samples, direct_sweep.angular_samples);
 }

@@ -62,7 +62,7 @@ mod transaction;
 mod types;
 #[cfg(feature = "profiling")]
 pub use collision::CollisionTimings;
-pub use collision::query;
+pub use collision::query::{self, PhysicsQueries};
 pub use collision::{
     ColliderPair, CollisionDetection, CollisionStats, CollisionStorage, ContactKind,
     ContactManifold2d, ContactPoint2d,
@@ -223,6 +223,7 @@ struct Body {
     inertia: f64,
     force: Force2d,
     collider: Option<LocalId>,
+    user_data: u64,
     motion_revision: u32,
     teleport_revision: u32,
     mass_revision: u32,
@@ -245,6 +246,7 @@ impl Body {
             collider: self.collider.map(|local| ColliderId { token, local }),
             mass: self.mass,
             inertia: self.inertia,
+            user_data: self.user_data,
         }
     }
 }
@@ -298,6 +300,7 @@ impl WorldState {
                 local: collider.body,
             },
             desc: collider.desc,
+            user_data: collider.desc.user_data,
         })
     }
 }
@@ -364,7 +367,11 @@ impl PhysicsWorld2d {
         self.state.colliders.reserve(additional)
     }
 
-    pub fn create_body(&mut self, desc: BodyDesc2d) -> Result<BodyId, PhysicsError> {
+    pub fn create_body(
+        &mut self,
+        desc: impl Into<TaggedBodyDesc2d>,
+    ) -> Result<BodyId, PhysicsError> {
+        let TaggedBodyDesc2d { desc, user_data } = desc.into();
         desc.pose.validate()?;
         let (kind, velocity, mass) = match desc.mode {
             BodyMode2d::Static => (BodyKind::Static, Velocity2d::default(), None),
@@ -383,6 +390,7 @@ impl PhysicsWorld2d {
             inertia: mass.map_or(0.0, |mass| mass.bare_inertia),
             force: Force2d::default(),
             collider: None,
+            user_data,
             motion_revision: 0,
             teleport_revision: 0,
             mass_revision: 0,
@@ -432,6 +440,41 @@ impl PhysicsWorld2d {
 
     pub fn collider(&self, id: ColliderId) -> Result<ColliderState2d, PhysicsError> {
         self.state.collider(id)
+    }
+
+    /// Read the optional application-owned `u64` tag stored on a live body.
+    pub fn body_user_data(&self, id: BodyId) -> Result<u64, PhysicsError> {
+        Ok(self.state.bodies.get(self.body_index(id)?).user_data)
+    }
+
+    /// Replace the optional application-owned `u64` tag on a live body.
+    /// Does not affect motion/mass revisions, warm-start caches, or spatial indices.
+    pub fn set_body_user_data(&mut self, id: BodyId, user_data: u64) -> Result<(), PhysicsError> {
+        let row = self.body_index(id)?;
+        self.state.bodies.get_mut(row).user_data = user_data;
+        Ok(())
+    }
+
+    /// Read the optional application-owned `u64` tag stored on a live collider.
+    pub fn collider_user_data(&self, id: ColliderId) -> Result<u64, PhysicsError> {
+        Ok(self
+            .state
+            .colliders
+            .get(self.collider_index(id)?)
+            .desc
+            .user_data)
+    }
+
+    /// Replace the optional application-owned `u64` tag on a live collider.
+    /// Does not affect shape/policy revisions, warm-start caches, or spatial indices.
+    pub fn set_collider_user_data(
+        &mut self,
+        id: ColliderId,
+        user_data: u64,
+    ) -> Result<(), PhysicsError> {
+        let row = self.collider_index(id)?;
+        self.state.colliders.get_mut(row).desc.user_data = user_data;
+        Ok(())
     }
 
     /// Read current bounds from the same checked geometry used by the detector.

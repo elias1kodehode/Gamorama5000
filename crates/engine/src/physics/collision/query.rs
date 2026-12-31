@@ -299,7 +299,143 @@ impl Default for QueryLimits {
     }
 }
 
+/// Zero-allocation unified query facade over a [`PhysicsWorld2d`].
+///
+/// Groups point containment, AABB region overlap, ray/segment casts, shape
+/// overlap, linear shape casts, and rotational sweeps in one discoverable
+/// interface. Every method delegates directly to the validated AABB-tree
+/// query paths and accepts either [`GeometryFilter2d`] or [`QueryFilter`].
+///
+/// ```
+/// use gamorama5000_engine::physics::{
+///     BodyDesc2d, BodyMode2d, ColliderDesc2d, PhysicsWorld2d, Pose2d, Shape2d,
+/// };
+/// use gamorama5000_engine::physics::query::{GeometryFilter2d, QueryMode2d};
+///
+/// let mut world = PhysicsWorld2d::new()?;
+/// let wall = world.create_body(
+///     BodyDesc2d::new(Pose2d::default(), BodyMode2d::Static).with_user_data(7),
+/// )?;
+/// world.attach_collider(
+///     wall,
+///     ColliderDesc2d::new(Shape2d::Box { half_extents: [0.5, 2.0] }).with_user_data(99),
+/// )?;
+/// let hit = world.queries().ray(
+///     [-2.0, 0.0],
+///     [1.0, 0.0],
+///     5.0,
+///     QueryMode2d::Closest,
+///     GeometryFilter2d::default(),
+/// )?.hits[0];
+/// assert_eq!(world.body_user_data(hit.body)?, 7);
+/// assert_eq!(world.collider_user_data(hit.collider)?, 99);
+/// # Ok::<(), gamorama5000_engine::physics::PhysicsError>(())
+/// ```
+pub struct PhysicsQueries<'world> {
+    world: &'world mut PhysicsWorld2d,
+}
+
+impl<'world> PhysicsQueries<'world> {
+    /// Test whether any collider contains `position` (inclusive).
+    pub fn point(
+        self,
+        position: [f64; 2],
+        mode: QueryMode2d,
+        filter: impl Into<GeometryFilter2d>,
+    ) -> Result<GeometryQueryResult2d<'world>, PhysicsError> {
+        self.world
+            .query_geometry(GeometryQuery2d::Point { position, mode }, filter.into())
+    }
+
+    /// Test all colliders overlapping the inclusive axis-aligned region `[min, max]`.
+    pub fn region(
+        self,
+        min: [f64; 2],
+        max: [f64; 2],
+        filter: impl Into<GeometryFilter2d>,
+    ) -> Result<QueryResult<'world>, PhysicsError> {
+        self.world
+            .query_inner(
+                SpatialQuery::Region { min, max },
+                filter.into(),
+                QueryLimits::default(),
+                false,
+            )
+            .map(|(result, _)| result)
+    }
+
+    /// Cast a finite segment from `from` to `to`.
+    pub fn segment(
+        self,
+        from: [f64; 2],
+        to: [f64; 2],
+        mode: QueryMode2d,
+        filter: impl Into<GeometryFilter2d>,
+    ) -> Result<GeometryQueryResult2d<'world>, PhysicsError> {
+        self.world
+            .query_geometry(GeometryQuery2d::Segment { from, to, mode }, filter.into())
+    }
+
+    /// Cast a finite ray from `origin` along `direction` up to `max_distance`.
+    pub fn ray(
+        self,
+        origin: [f64; 2],
+        direction: [f64; 2],
+        max_distance: f64,
+        mode: QueryMode2d,
+        filter: impl Into<GeometryFilter2d>,
+    ) -> Result<GeometryQueryResult2d<'world>, PhysicsError> {
+        let query = GeometryQuery2d::ray(origin, direction, max_distance, mode)?;
+        self.world.query_geometry(query, filter.into())
+    }
+
+    /// Test all colliders overlapping a centered shape at `pose`.
+    pub fn shape_overlap(
+        self,
+        pose: Pose2d,
+        shape: Shape2d,
+        filter: impl Into<GeometryFilter2d>,
+    ) -> Result<GeometryQueryResult2d<'world>, PhysicsError> {
+        self.world
+            .query_geometry(GeometryQuery2d::Overlap { pose, shape }, filter.into())
+    }
+
+    /// Sweep a centered shape linearly from `pose` by `translation` without rotation.
+    pub fn shape_cast(
+        self,
+        pose: Pose2d,
+        shape: Shape2d,
+        translation: [f64; 2],
+        mode: QueryMode2d,
+        filter: impl Into<GeometryFilter2d>,
+    ) -> Result<GeometryQueryResult2d<'world>, PhysicsError> {
+        self.world.query_geometry(
+            GeometryQuery2d::Cast {
+                pose,
+                shape,
+                translation,
+                mode,
+            },
+            filter.into(),
+        )
+    }
+
+    /// Sweep a centered shape with simultaneous translation and rotation.
+    pub fn rotational_sweep(
+        self,
+        sweep: RotationalSweep2d,
+        filter: impl Into<GeometryFilter2d>,
+    ) -> Result<AngularSweepResult2d, PhysicsError> {
+        self.world.query_rotational_sweep(sweep, filter.into())
+    }
+}
+
 impl PhysicsWorld2d {
+    /// Access the unified, zero-allocation query facade over this world.
+    pub fn queries(&mut self) -> PhysicsQueries<'_> {
+        PhysicsQueries { world: self }
+    }
+
     /// Inspect current colliders without stepping the world.
     ///
     /// ```
@@ -320,7 +456,7 @@ impl PhysicsWorld2d {
         kind: SpatialQuery,
         filter: QueryFilter,
     ) -> Result<QueryResult<'_>, PhysicsError> {
-        self.query_inner(kind, filter, QueryLimits::default(), false)
+        self.query_inner(kind, filter.into(), QueryLimits::default(), false)
             .map(|(result, _)| result)
     }
 
@@ -330,20 +466,19 @@ impl PhysicsWorld2d {
         kind: SpatialQuery,
         filter: QueryFilter,
     ) -> Result<(QueryResult<'_>, QueryTimings), PhysicsError> {
-        self.query_inner(kind, filter, QueryLimits::default(), true)
+        self.query_inner(kind, filter.into(), QueryLimits::default(), true)
     }
 
     fn query_inner(
         &mut self,
         kind: SpatialQuery,
-        filter: QueryFilter,
+        filter: GeometryFilter2d,
         limits: QueryLimits,
         profile: bool,
     ) -> Result<(QueryResult<'_>, QueryTimings), PhysicsError> {
         self.spatial_results.clear();
         let start = profile.then(Instant::now);
         let test = Test::new(kind)?;
-        let filter = filter.into();
         self.validate_query_filter(filter)?;
         let (mut stats, mut times) = self.sync_query(profile)?;
         Search {

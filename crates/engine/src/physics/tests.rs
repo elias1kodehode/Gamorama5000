@@ -513,4 +513,280 @@ fn deterministic_churn_matches_independent_relationship_map() {
         }
     }
 }
+
+#[test]
+fn user_data_defaults_builder_getters_setters_and_handle_validation() {
+    let mut world = PhysicsWorld2d::new().unwrap();
+    let mut other = PhysicsWorld2d::new().unwrap();
+
+    // Default user_data is 0 for existing struct-literal and constructor callers.
+    let plain_body = world.create_body(dynamic(Pose2d::default())).unwrap();
+    let plain_collider = world.attach_collider(plain_body, circle(0.5)).unwrap();
+    assert_eq!(world.body_user_data(plain_body).unwrap(), 0);
+    assert_eq!(world.body(plain_body).unwrap().user_data, 0);
+    assert_eq!(world.collider_user_data(plain_collider).unwrap(), 0);
+    assert_eq!(world.collider(plain_collider).unwrap().user_data, 0);
+    assert_eq!(world.collider(plain_collider).unwrap().desc.user_data, 0);
+
+    // Builder-style `.with_user_data(u64)` populates initial tags cleanly.
+    let tagged_body = world
+        .create_body(
+            BodyDesc2d::new(
+                Pose2d {
+                    position: [2.0, 0.0],
+                    angle: 0.0,
+                },
+                BodyMode2d::Static,
+            )
+            .with_user_data(0xDEAD_BEEF),
+        )
+        .unwrap();
+    let tagged_collider = world
+        .attach_collider(tagged_body, circle(1.0).with_user_data(0xCAFE_BABE))
+        .unwrap();
+    assert_eq!(world.body_user_data(tagged_body).unwrap(), 0xDEAD_BEEF);
+    assert_eq!(world.body(tagged_body).unwrap().user_data, 0xDEAD_BEEF);
+    assert_eq!(
+        world.collider_user_data(tagged_collider).unwrap(),
+        0xCAFE_BABE
+    );
+    assert_eq!(
+        world.collider(tagged_collider).unwrap().user_data,
+        0xCAFE_BABE
+    );
+    assert_eq!(
+        world.collider(tagged_collider).unwrap().desc.user_data,
+        0xCAFE_BABE
+    );
+    assert!(
+        world
+            .bodies()
+            .any(|(id, state)| id == tagged_body && state.user_data == 0xDEAD_BEEF)
+    );
+
+    // Checked setters update user_data in place.
+    world.set_body_user_data(plain_body, 101).unwrap();
+    world.set_collider_user_data(plain_collider, 202).unwrap();
+    assert_eq!(world.body_user_data(plain_body).unwrap(), 101);
+    assert_eq!(world.body(plain_body).unwrap().user_data, 101);
+    assert_eq!(world.collider_user_data(plain_collider).unwrap(), 202);
+    assert_eq!(world.collider(plain_collider).unwrap().user_data, 202);
+
+    // Foreign handles are rejected.
+    let foreign_body = other.create_body(dynamic(Pose2d::default())).unwrap();
+    let foreign_collider = other.attach_collider(foreign_body, circle(0.5)).unwrap();
+    assert!(matches!(
+        world.body_user_data(foreign_body),
+        Err(PhysicsError::ForeignWorld)
+    ));
+    assert!(matches!(
+        world.set_body_user_data(foreign_body, 1),
+        Err(PhysicsError::ForeignWorld)
+    ));
+    assert!(matches!(
+        world.collider_user_data(foreign_collider),
+        Err(PhysicsError::ForeignWorld)
+    ));
+    assert!(matches!(
+        world.set_collider_user_data(foreign_collider, 1),
+        Err(PhysicsError::ForeignWorld)
+    ));
+
+    // Stale handles are rejected.
+    world.destroy_collider(plain_collider).unwrap();
+    world.destroy_body(plain_body).unwrap();
+    assert!(matches!(
+        world.body_user_data(plain_body),
+        Err(PhysicsError::StaleIdentity)
+    ));
+    assert!(matches!(
+        world.set_body_user_data(plain_body, 2),
+        Err(PhysicsError::StaleIdentity)
+    ));
+    assert!(matches!(
+        world.collider_user_data(plain_collider),
+        Err(PhysicsError::StaleIdentity)
+    ));
+    assert!(matches!(
+        world.set_collider_user_data(plain_collider, 2),
+        Err(PhysicsError::StaleIdentity)
+    ));
+}
+
+#[test]
+fn user_data_preserved_across_snapshots_forks_restores_and_transactions_without_disturbing_revisions_or_replay()
+ {
+    let build = |with_tags: bool| {
+        let mut world = PhysicsWorld2d::new().unwrap();
+        let floor_desc = BodyDesc2d {
+            pose: Pose2d {
+                position: [0.0, -0.5],
+                angle: 0.0,
+            },
+            mode: BodyMode2d::Static,
+        };
+        let floor = world
+            .create_body(if with_tags {
+                floor_desc.with_user_data(10)
+            } else {
+                floor_desc.into()
+            })
+            .unwrap();
+        let floor_col = world
+            .attach_collider(
+                floor,
+                ColliderDesc2d::new(Shape2d::Box {
+                    half_extents: [5.0, 0.5],
+                })
+                .with_user_data(if with_tags { 100 } else { 0 }),
+            )
+            .unwrap();
+        let ball_desc = BodyDesc2d {
+            pose: Pose2d {
+                position: [0.0, 0.499],
+                angle: 0.0,
+            },
+            mode: BodyMode2d::Dynamic {
+                velocity: Velocity2d::default(),
+                mass: MassProperties2d {
+                    mass: 2.0,
+                    bare_inertia: 1.0,
+                },
+            },
+        };
+        let ball = world
+            .create_body(if with_tags {
+                ball_desc.with_user_data(20)
+            } else {
+                ball_desc.into()
+            })
+            .unwrap();
+        let ball_col = world
+            .attach_collider(
+                ball,
+                ColliderDesc2d::new(Shape2d::Box {
+                    half_extents: [0.5, 0.5],
+                })
+                .with_user_data(if with_tags { 200 } else { 0 }),
+            )
+            .unwrap();
+        (world, floor, floor_col, ball, ball_col)
+    };
+
+    let (mut tagged, floor, floor_col, ball, ball_col) = build(true);
+    let (mut baseline, _, _, base_ball, _) = build(false);
+
+    // Step twice to populate warm-start cache.
+    for _ in 0..2 {
+        assert_eq!(tagged.step().unwrap(), baseline.step().unwrap());
+    }
+
+    // Mutating user_data directly and via transactions must not bump revisions or disturb warm-start cache.
+    let body_row = tagged.body_index(ball).unwrap();
+    let col_row = tagged.collider_index(ball_col).unwrap();
+    let revs_before = (
+        tagged.state.bodies.get(body_row).motion_revision,
+        tagged.state.bodies.get(body_row).teleport_revision,
+        tagged.state.bodies.get(body_row).mass_revision,
+        tagged.state.colliders.get(col_row).shape_revision,
+        tagged.state.colliders.get(col_row).policy_revision,
+    );
+
+    tagged.set_body_user_data(ball, 21).unwrap();
+    tagged.set_collider_user_data(ball_col, 201).unwrap();
+    let tx_report = tagged
+        .apply_edits(
+            &[
+                PhysicsEdit2d::Body(
+                    ball,
+                    BodyPatch2d {
+                        user_data: Some(22),
+                        ..Default::default()
+                    },
+                ),
+                PhysicsEdit2d::Collider(
+                    ball_col,
+                    ColliderPatch2d {
+                        user_data: Some(202),
+                        ..Default::default()
+                    },
+                ),
+            ],
+            ClearancePolicy2d::Ignore,
+        )
+        .unwrap();
+    assert_eq!(tx_report.changed_bodies, 1);
+    assert_eq!(tx_report.changed_colliders, 1);
+    assert_eq!(tagged.body_user_data(ball).unwrap(), 22);
+    assert_eq!(tagged.collider_user_data(ball_col).unwrap(), 202);
+
+    // Unrelated transaction edits preserve existing user_data.
+    tagged
+        .apply_edits(
+            &[PhysicsEdit2d::Body(
+                ball,
+                BodyPatch2d {
+                    force: Some(Force2d::default()),
+                    ..Default::default()
+                },
+            )],
+            ClearancePolicy2d::Ignore,
+        )
+        .unwrap();
+    assert_eq!(tagged.body_user_data(ball).unwrap(), 22);
+    assert_eq!(tagged.collider_user_data(ball_col).unwrap(), 202);
+
+    let revs_after = (
+        tagged.state.bodies.get(body_row).motion_revision,
+        tagged.state.bodies.get(body_row).teleport_revision,
+        tagged.state.bodies.get(body_row).mass_revision,
+        tagged.state.colliders.get(col_row).shape_revision,
+        tagged.state.colliders.get(col_row).policy_revision,
+    );
+    assert_eq!(revs_after, revs_before);
+
+    // Stepping after user_data edits remains bit-identical to the untagged baseline (including cache hits).
+    for _ in 0..4 {
+        let rep_t = tagged.step().unwrap();
+        let rep_b = baseline.step().unwrap();
+        assert_eq!(rep_t, rep_b);
+        assert!(rep_t.cache_hits > 0);
+        let st = tagged.body(ball).unwrap();
+        let sb = baseline.body(base_ball).unwrap();
+        assert_eq!(
+            st.pose.position.map(f64::to_bits),
+            sb.pose.position.map(f64::to_bits)
+        );
+        assert_eq!(
+            st.velocity.linear.map(f64::to_bits),
+            sb.velocity.linear.map(f64::to_bits)
+        );
+    }
+
+    // Snapshot, fork, and restore all preserve body and collider user_data.
+    let snapshot = tagged.capture_snapshot().unwrap();
+    let forked = snapshot.fork().unwrap();
+    let f_floor = forked.handles.body(floor).unwrap();
+    let f_floor_col = forked.handles.collider(floor_col).unwrap();
+    let f_ball = forked.handles.body(ball).unwrap();
+    let f_ball_col = forked.handles.collider(ball_col).unwrap();
+    assert_eq!(forked.world.body_user_data(f_floor).unwrap(), 10);
+    assert_eq!(forked.world.collider_user_data(f_floor_col).unwrap(), 100);
+    assert_eq!(forked.world.body_user_data(f_ball).unwrap(), 22);
+    assert_eq!(forked.world.collider_user_data(f_ball_col).unwrap(), 202);
+
+    tagged.set_body_user_data(ball, 999).unwrap();
+    tagged.set_collider_user_data(ball_col, 888).unwrap();
+    let restored = tagged.restore_snapshot(&snapshot).unwrap();
+    assert_eq!(
+        tagged.body_user_data(restored.body(ball).unwrap()).unwrap(),
+        22
+    );
+    assert_eq!(
+        tagged
+            .collider_user_data(restored.collider(ball_col).unwrap())
+            .unwrap(),
+        202
+    );
+}
 mod materials_and_impulses;

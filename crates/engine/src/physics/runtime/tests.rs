@@ -2,7 +2,7 @@ use std::f64::consts::FRAC_PI_2;
 use std::time::Duration;
 
 use crate::Camera2d;
-use crate::physics::{BodyMode2d, MassProperties2d, Shape2d};
+use crate::physics::{BodyDesc2d, BodyMode2d, MassProperties2d, Shape2d};
 
 use super::*;
 
