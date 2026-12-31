@@ -1,5 +1,6 @@
 [workspace]
-members = ["crates/engine", "sandbox", "benchmark", "experiments/ecs"]
+members = ["crates/engine", "sandbox", "benchmark"]
+exclude = ["experiments/ecs"]
 resolver = "3"
 
 [patch.crates-io]

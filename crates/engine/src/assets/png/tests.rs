@@ -239,3 +239,76 @@ fn canonical_alias_reuses_the_texture() {
     assert_eq!(handle, reused);
     assert_eq!(cache.uploads(), 1);
 }
+
+#[test]
+fn cache_hit_bypasses_filesystem_while_uncached_paths_enforce_validation_and_containment() {
+    let root_fixture = Fixture::new();
+    let outside_fixture = Fixture::new();
+    let sprite = root_fixture.0.join("sprite.png");
+    let escaped = outside_fixture.0.join("secret.png");
+    fs::write(&sprite, RGB).unwrap();
+    fs::write(&escaped, RGB).unwrap();
+    #[cfg(any(unix, windows))]
+    crate::assets::tests::directory_link(&outside_fixture.0, &root_fixture.0.join("escape"));
+
+    let mut cache = TextureAssets::new(AssetRoot::open(&root_fixture.0).unwrap());
+    let key = AssetPath::new("sprite.png").unwrap();
+    let (handle, first_stats) = cache
+        .load(1, 4096, key, TextureFilter::Nearest, |image| {
+            Ok(TextureHandle::test(1, 0, image.size()))
+        })
+        .unwrap();
+    assert!(!first_stats.cache_hit);
+
+    // Removing the file proves a logical cache hit does not touch the filesystem.
+    fs::remove_file(&sprite).unwrap();
+    let (hit, hit_stats) = cache
+        .load(1, 4096, key, TextureFilter::Nearest, |_| {
+            panic!("unexpected upload on logical cache hit")
+        })
+        .unwrap();
+    assert_eq!(hit, handle);
+    assert!(hit_stats.cache_hit);
+
+    // Uncached filter still resolves against the filesystem and fails when missing.
+    assert!(matches!(
+        cache
+            .load(1, 4096, key, TextureFilter::Linear, |_| panic!())
+            .unwrap_err()
+            .kind,
+        AssetErrorKind::MissingFile
+    ));
+
+    // Invalid paths and root escapes remain rejected.
+    assert!(matches!(
+        AssetPath::new("../sprite.png").unwrap_err().kind,
+        AssetErrorKind::InvalidPath
+    ));
+    assert!(matches!(
+        cache
+            .load(
+                1,
+                4096,
+                AssetPath::new("sprite.jpg").unwrap(),
+                TextureFilter::Nearest,
+                |_| panic!(),
+            )
+            .unwrap_err()
+            .kind,
+        AssetErrorKind::UnsupportedFormat
+    ));
+    #[cfg(any(unix, windows))]
+    assert!(matches!(
+        cache
+            .load(
+                1,
+                4096,
+                AssetPath::new("escape/secret.png").unwrap(),
+                TextureFilter::Nearest,
+                |_| panic!(),
+            )
+            .unwrap_err()
+            .kind,
+        AssetErrorKind::OutsideRoot
+    ));
+}

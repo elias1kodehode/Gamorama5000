@@ -1,4 +1,5 @@
 use std::sync::{Arc, OnceLock};
+#[cfg(feature = "profiling")]
 use std::time::{Duration, Instant};
 
 use wgpu::CurrentSurfaceTexture;
@@ -125,8 +126,6 @@ pub(crate) struct Renderer {
     offscreen: offscreen::Offscreen,
     #[cfg(feature = "text")]
     text: Option<text::NativeText>,
-    presentation_started: Instant,
-    frames_presented: u64,
     gpu_error: Arc<OnceLock<String>>,
 }
 
@@ -191,27 +190,10 @@ impl Renderer {
             offscreen: Default::default(),
             #[cfg(feature = "text")]
             text: None,
-            presentation_started: Instant::now(),
-            frames_presented: 0,
             gpu_error,
         };
         renderer.check_error()?;
-        let info = renderer.adapter.get_info();
-        println!(
-            "GPU adapter: {} | backend: {:?} | device type: {:?}",
-            info.name, info.backend, info.device_type
-        );
         Ok(renderer)
-    }
-
-    pub(crate) fn report_presentation_rate(&mut self, now: Instant) {
-        let elapsed = now.duration_since(self.presentation_started);
-        if elapsed >= Duration::from_secs(1) {
-            let rate = self.frames_presented as f64 / elapsed.as_secs_f64();
-            println!("{rate:.1} frames/s presented");
-            self.presentation_started = now;
-            self.frames_presented = 0;
-        }
     }
 
     pub(crate) fn check_error(&self) -> Result<(), String> {
@@ -685,8 +667,6 @@ impl Renderer {
                             .as_mut()
                             .expect("retained text has a renderer")
                             .append(
-                                &self.device,
-                                &self.queue,
                                 prepared.mapping.metrics(),
                                 Some(prepared.world_viewport),
                                 draw,
@@ -717,13 +697,7 @@ impl Renderer {
                         self.text
                             .as_mut()
                             .expect("retained text has a renderer")
-                            .append(
-                                &self.device,
-                                &self.queue,
-                                prepared.mapping.metrics(),
-                                None,
-                                draw,
-                            )
+                            .append(prepared.mapping.metrics(), None, draw)
                     };
                     drawing.overlay.append_layer(
                         LayerProjection::Configured {
@@ -735,6 +709,10 @@ impl Renderer {
                         #[cfg(feature = "text")]
                         Some(&mut overlay_text),
                     )?;
+                    #[cfg(feature = "text")]
+                    if let Some(text) = &mut self.text {
+                        text.flush(&self.device, &self.queue)?;
+                    }
                     at_overlay
                 };
                 #[cfg(feature = "profiling")]
@@ -832,7 +810,6 @@ impl Renderer {
         if let Some(sample) = profile {
             sample.presented = true;
         }
-        self.frames_presented += 1;
         Ok(())
     }
 

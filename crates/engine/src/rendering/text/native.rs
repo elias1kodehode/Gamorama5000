@@ -19,10 +19,17 @@ struct Page {
     binding: wgpu::BindGroup,
 }
 
+struct PendingWrite {
+    tile: Tile,
+    range: std::ops::Range<usize>,
+}
+
 struct GpuAtlas {
     pages: Vec<Page>,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    pending: Vec<PendingWrite>,
+    staging: Vec<u8>,
     #[cfg(feature = "profiling")]
     writes: u32,
     #[cfg(feature = "profiling")]
@@ -75,6 +82,8 @@ impl NativeText {
                     pages: Vec::with_capacity(MAX_PAGES),
                     layout,
                     sampler,
+                    pending: Vec::new(),
+                    staging: Vec::new(),
                     #[cfg(feature = "profiling")]
                     writes: 0,
                     #[cfg(feature = "profiling")]
@@ -102,6 +111,8 @@ impl NativeText {
 
     pub fn begin_redraw(&mut self, #[cfg(feature = "profiling")] profile: bool) {
         self.cache.begin_redraw();
+        self.gpu.pending.clear();
+        self.gpu.staging.clear();
         #[cfg(feature = "profiling")]
         {
             self.sample = profile.then(TextRenderSample::default);
@@ -115,8 +126,6 @@ impl NativeText {
 
     pub fn append(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
         metrics: WindowMetrics,
         world: Option<NativeViewport>,
         mut draw: TextDraw<'_>,
@@ -135,7 +144,7 @@ impl NativeText {
         let Some(bucket) = bucket else { return Ok(()) };
         for index in layout.drawable_indices() {
             let glyph = self.cache.prepare(layout, index, bucket, |tile, data| {
-                self.gpu.write(device, queue, tile, data)
+                self.gpu.stage(tile, data)
             })?;
             #[cfg(feature = "profiling")]
             let started = self.sample.map(|_| std::time::Instant::now());
@@ -172,6 +181,10 @@ impl NativeText {
         Ok(())
     }
 
+    pub fn flush(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> Result<(), String> {
+        self.gpu.flush(device, queue)
+    }
+
     pub fn binding(&self, page: u8) -> Option<&wgpu::BindGroup> {
         self.gpu
             .pages
@@ -201,19 +214,40 @@ impl NativeText {
 }
 
 impl GpuAtlas {
-    fn write(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        tile: Tile,
-        data: &[u8],
-    ) -> Result<(), String> {
+    fn stage(&mut self, tile: Tile, data: &[u8]) -> Result<(), String> {
+        let start = self.staging.len();
+        self.pending
+            .try_reserve(1)
+            .map_err(|_| "cannot reserve glyph upload queue".to_owned())?;
+        self.staging
+            .try_reserve(data.len())
+            .map_err(|_| "cannot reserve glyph upload staging".to_owned())?;
+        self.staging.extend_from_slice(data);
+        self.pending.push(PendingWrite {
+            tile,
+            range: start..self.staging.len(),
+        });
+        Ok(())
+    }
+
+    fn flush(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> Result<(), String> {
+        if self.pending.is_empty() {
+            return Ok(());
+        }
         #[cfg(feature = "profiling")]
         let started = self.time.map(|_| std::time::Instant::now());
-        let index = usize::from(tile.page);
-        if index == self.pages.len() {
-            let page = gpu_checked(device, || {
-                let edge = u32::from(PAGE_SIZE);
+        let required_pages = self
+            .pending
+            .iter()
+            .map(|write| usize::from(write.tile.page) + 1)
+            .max()
+            .unwrap_or(0);
+        let existing_pages = self.pages.len();
+        let new_count = required_pages.saturating_sub(existing_pages);
+        let edge = u32::from(PAGE_SIZE);
+        let result = gpu_checked(device, || {
+            let mut created_pages = Vec::with_capacity(new_count);
+            for _ in 0..new_count {
                 let texture = device.create_texture(&wgpu::TextureDescriptor {
                     label: Some("Glyph coverage page"),
                     size: wgpu::Extent3d {
@@ -243,48 +277,56 @@ impl GpuAtlas {
                         },
                     ],
                 });
-                Page { texture, binding }
-            })
-            .map_err(|e| e.to_string())?;
-            self.pages.push(page);
-            #[cfg(feature = "profiling")]
-            {
-                self.created += 1;
+                created_pages.push(Page { texture, binding });
             }
-        }
-        let [width, height] = tile.mask.size.map(u32::from);
-        let [x, y] = tile.origin.map(u32::from);
-        let texture = &self.pages[index].texture;
-        // Queue writes accept tight rows. The backend may repack and initialize
-        // the new texture internally before its first partial write or sample.
-        gpu_checked(device, || {
-            queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    origin: wgpu::Origin3d { x, y, z: 0 },
-                    ..texture.as_image_copy()
-                },
-                data,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(width),
-                    rows_per_image: None,
-                },
-                wgpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
-            );
+            for write in &self.pending {
+                let index = usize::from(write.tile.page);
+                let texture = if index < existing_pages {
+                    &self.pages[index].texture
+                } else {
+                    &created_pages[index - existing_pages].texture
+                };
+                let [width, height] = write.tile.mask.size.map(u32::from);
+                let [x, y] = write.tile.origin.map(u32::from);
+                let data = &self.staging[write.range.clone()];
+                // Queue writes accept tight rows. The backend may repack and initialize
+                // the new texture internally before its first partial write or sample.
+                queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        origin: wgpu::Origin3d { x, y, z: 0 },
+                        ..texture.as_image_copy()
+                    },
+                    data,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(width),
+                        rows_per_image: None,
+                    },
+                    wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
+            created_pages
         })
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string());
+        #[cfg(feature = "profiling")]
+        let (writes, bytes) = (self.pending.len() as u32, self.staging.len());
+        self.pending.clear();
+        self.staging.clear();
+        let created_pages = result?;
         #[cfg(feature = "profiling")]
         {
-            self.writes += 1;
-            self.bytes += data.len();
+            self.created += created_pages.len() as u32;
+            self.writes += writes;
+            self.bytes += bytes;
             if let (Some(time), Some(started)) = (&mut self.time, started) {
                 *time += started.elapsed();
             }
         }
+        self.pages.extend(created_pages);
         Ok(())
     }
 }

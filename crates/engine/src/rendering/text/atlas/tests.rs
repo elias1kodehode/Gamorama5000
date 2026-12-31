@@ -137,13 +137,13 @@ fn exact_page_and_payload_limits_preserve_every_placement() {
         }
     }
     atlas.begin_redraw();
+    for (id, expected) in saved.iter().enumerate() {
+        assert_eq!(cached(&mut atlas, key(face, id as u16)), *expected);
+    }
     assert_eq!(
         cached(&mut atlas, key(face, 16)),
         Some(Entry::Rejected(Rejection::PagesFull))
     );
-    for (id, expected) in saved.into_iter().enumerate() {
-        assert_eq!(cached(&mut atlas, key(face, id as u16)), expected);
-    }
     assert_eq!(
         (atlas.page_count, atlas.occupied, atlas.redraw.attempts),
         (4, 1_048_576, 0)
@@ -169,6 +169,12 @@ fn fragmented_exhaustion_rejects_one_size_and_a_smaller_tile_still_fits() {
         admit(&mut atlas, key(face, id), [250, 250]);
     }
     atlas.begin_redraw();
+    for id in [0, 4, 8, 12] {
+        assert!(matches!(
+            cached(&mut atlas, key(face, id)),
+            Some(Entry::Resident(_))
+        ));
+    }
     let was = atlas.pages;
     let failed = Some(Entry::Rejected(Rejection::PagesFull));
     assert_eq!(admit(&mut atlas, key(face, 16), [13, 13]), failed);
@@ -179,6 +185,129 @@ fn fragmented_exhaustion_rejects_one_size_and_a_smaller_tile_still_fits() {
         panic!()
     };
     assert_eq!((tile.page, tile.origin), (0, [500, 250]));
+}
+
+#[test]
+fn full_atlas_reclaims_lru_inactive_page_and_preserves_active_pages() {
+    let (_, face) = catalog();
+    let mut atlas = Atlas::default();
+    for id in 0..16 {
+        if id % 4 == 0 {
+            atlas.begin_redraw();
+        }
+        assert!(matches!(
+            admit(&mut atlas, key(face, id), [256, 256]),
+            Some(Entry::Resident(_))
+        ));
+    }
+    // Touch all 4 pages in the current redraw: none may be evicted mid-frame.
+    atlas.begin_redraw();
+    for id in [0, 4, 8, 12] {
+        assert!(matches!(
+            cached(&mut atlas, key(face, id)),
+            Some(Entry::Resident(_))
+        ));
+    }
+    assert_eq!(
+        cached(&mut atlas, key(face, 16)),
+        Some(Entry::Rejected(Rejection::PagesFull))
+    );
+
+    // Next redraw: touch pages 0, 2, 3, leaving page 1 as the sole inactive LRU page.
+    atlas.begin_redraw();
+    for id in [0, 8, 12] {
+        assert!(matches!(
+            cached(&mut atlas, key(face, id)),
+            Some(Entry::Resident(_))
+        ));
+    }
+    let Some(Entry::Resident(tile)) = admit(&mut atlas, key(face, 16), [256, 256]) else {
+        panic!("expected inactive LRU page 1 to be reclaimed");
+    };
+    assert_eq!((tile.page, tile.origin), (1, [0, 0]));
+    assert_eq!(atlas.occupied, 3 * 262_144 + 65_536);
+
+    // Active glyphs on pages 0, 2, 3 remain resident, while old page 1 glyphs were evicted.
+    for id in [0, 8, 12] {
+        assert!(matches!(
+            cached(&mut atlas, key(face, id)),
+            Some(Entry::Resident(_))
+        ));
+    }
+    for evicted in 4..8 {
+        assert!(!atlas.entries.contains_key(&key(face, evicted)));
+    }
+}
+
+#[test]
+fn fragmented_pages_full_rejection_recovers_on_next_redraw_via_lru_reclamation() {
+    let (_, face) = catalog();
+    let mut atlas = Atlas::default();
+    for id in 0..16 {
+        if id % 4 == 0 {
+            atlas.begin_redraw();
+        }
+        admit(&mut atlas, key(face, id), [250, 250]);
+    }
+    // All 4 pages active in this redraw -> memoized PagesFull within the redraw.
+    atlas.begin_redraw();
+    for id in [0, 4, 8, 12] {
+        cached(&mut atlas, key(face, id));
+    }
+    assert_eq!(
+        admit(&mut atlas, key(face, 16), [13, 13]),
+        Some(Entry::Rejected(Rejection::PagesFull))
+    );
+    assert_eq!(
+        cached(&mut atlas, key(face, 16)),
+        Some(Entry::Rejected(Rejection::PagesFull))
+    );
+
+    // Next redraw: leave page 0 inactive, keep pages 1..3 active.
+    // Prior PagesFull rejection must be cleared and page 0 reclaimed cleanly.
+    atlas.begin_redraw();
+    for id in [4, 8, 12] {
+        cached(&mut atlas, key(face, id));
+    }
+    let Some(Entry::Resident(tile)) = admit(&mut atlas, key(face, 16), [13, 13]) else {
+        panic!("expected cached PagesFull to clear and reclaim page 0");
+    };
+    assert_eq!((tile.page, tile.origin), (0, [0, 0]));
+    for id in [4, 8, 12] {
+        assert!(matches!(
+            cached(&mut atlas, key(face, id)),
+            Some(Entry::Resident(_))
+        ));
+    }
+}
+
+#[test]
+fn entry_limit_recovers_across_redraws_without_evicting_active_entries() {
+    let (_, face) = catalog();
+    let mut atlas = Atlas::default();
+    for id in 0..4096 {
+        assert_eq!(
+            atlas
+                .resolve::<()>(key(face, id), true, || panic!(), |_, _| panic!())
+                .unwrap(),
+            Some(Entry::Empty)
+        );
+    }
+    assert_eq!(
+        cached(&mut atlas, key(face, 4096)),
+        Some(Entry::Rejected(Rejection::EntriesFull))
+    );
+    atlas.begin_redraw();
+    assert_eq!(cached(&mut atlas, key(face, 0)), Some(Entry::Empty));
+    assert_eq!(
+        atlas
+            .resolve::<()>(key(face, 4096), true, || panic!(), |_, _| panic!())
+            .unwrap(),
+        Some(Entry::Empty)
+    );
+    assert_eq!(cached(&mut atlas, key(face, 0)), Some(Entry::Empty));
+    assert_eq!(cached(&mut atlas, key(face, 4096)), Some(Entry::Empty));
+    assert_eq!(atlas.entries.len(), 4096);
 }
 
 #[test]

@@ -1,3 +1,5 @@
 /target/
 /REVIEW.md
 /evidence/
+__pycache__/
+*.pyc

@@ -209,6 +209,11 @@ pub struct TextureAssets {
     root: AssetRoot,
     owner: Option<u64>,
     entries: HashMap<(PathBuf, TextureFilter), CachedTexture>,
+    logical: [HashMap<String, TextureHandle>; 2],
+}
+
+fn filter_index(filter: TextureFilter) -> usize {
+    usize::from(filter == TextureFilter::Linear)
 }
 
 struct CachedTexture {
@@ -222,6 +227,7 @@ impl TextureAssets {
             root,
             owner: None,
             entries: HashMap::new(),
+            logical: [HashMap::new(), HashMap::new()],
         }
     }
 
@@ -280,12 +286,32 @@ impl TextureAssets {
         if !key.as_str().ends_with(".png") {
             return Err(error(AssetErrorKind::UnsupportedFormat, "load PNG"));
         }
+        let bucket = filter_index(filter);
+        if let Some(&handle) = self.logical[bucket].get(key.as_str()) {
+            return Ok((
+                handle,
+                TextureAssetStats {
+                    cache_hit: true,
+                    lookup: started.elapsed(),
+                    ..Default::default()
+                },
+            ));
+        }
         let cache_key = (self.root.resolve(key)?, filter);
         let cached = self.entries.get(&cache_key);
         let lookup = started.elapsed();
         if let Some(entry) = cached {
+            let handle = entry.handle;
+            let reserve_error = |_| error(AssetErrorKind::Capacity, "reserve texture cache");
+            self.logical[bucket].try_reserve(1).map_err(reserve_error)?;
+            let mut alias_key = String::new();
+            alias_key
+                .try_reserve_exact(key.as_str().len())
+                .map_err(reserve_error)?;
+            alias_key.push_str(key.as_str());
+            self.logical[bucket].insert(alias_key, handle);
             return Ok((
-                entry.handle,
+                handle,
                 TextureAssetStats {
                     cache_hit: true,
                     lookup,
@@ -304,11 +330,17 @@ impl TextureAssets {
 
         let reserve_error = |_| error(AssetErrorKind::Capacity, "reserve texture cache");
         self.entries.try_reserve(1).map_err(reserve_error)?;
+        self.logical[bucket].try_reserve(1).map_err(reserve_error)?;
         let mut logical_path = String::new();
         logical_path
             .try_reserve_exact(key.as_str().len())
             .map_err(reserve_error)?;
         logical_path.push_str(key.as_str());
+        let mut logical_key = String::new();
+        logical_key
+            .try_reserve_exact(key.as_str().len())
+            .map_err(reserve_error)?;
+        logical_key.push_str(key.as_str());
         let metadata = TextureAssetMetadata {
             logical_path,
             size: image.size,
@@ -328,6 +360,7 @@ impl TextureAssets {
         let upload = started.elapsed();
         self.entries
             .insert(cache_key, CachedTexture { handle, metadata });
+        self.logical[bucket].insert(logical_key, handle);
         self.owner = Some(owner);
         Ok((
             handle,

@@ -1181,12 +1181,6 @@ where
                 event_loop.exit();
                 return;
             }
-            #[cfg(not(feature = "profiling"))]
-            renderer.report_presentation_rate(Instant::now());
-            #[cfg(feature = "profiling")]
-            if self.profile.is_none() {
-                renderer.report_presentation_rate(Instant::now());
-            }
             #[cfg(feature = "profiling")]
             if let (Some(profile), Some((started, finished))) = (&mut self.profile, callback_times)
             {
