@@ -220,8 +220,8 @@ impl StreamManager {
 		phase.restart(|| {
 			self.stop_stream();
 			let (device, mut config) = replacement()?;
-			// Preserve the existing failed-start panic and recovery policy.
-			Some(self.start_stream(&device, &mut config, discarded.clone()).unwrap())
+			self.start_stream(&device, &mut config, discarded.clone())
+				.ok()
 		})
 	}
 
@@ -245,11 +245,11 @@ impl StreamManager {
 		}
 		self.device_id = device_id;
 		self.sample_rate = sample_rate;
-		let (mut renderer_wrapper, renderer_consumer) = SendOnDrop::new(renderer);
+		let (mut renderer_wrapper, mut renderer_consumer) = SendOnDrop::new(renderer);
 		let (mut unhandled_stream_error_producer, unhandled_stream_error_consumer) =
 			RingBuffer::new(64);
 		let channels = config.channels;
-		let stream = device.build_output_stream(
+		let stream = match device.build_output_stream(
 			*config,
 			move |data: &mut [f32], _| {
 				#[cfg(feature = "assert_no_alloc")]
@@ -266,8 +266,22 @@ impl StreamManager {
 				}
 			},
 			None,
-		)?;
-		stream.play()?;
+		) {
+			Ok(stream) => stream,
+			Err(error) => {
+				if let Ok(renderer) = renderer_consumer.pop() {
+					self.state = State::Idle { renderer };
+				}
+				return Err(error.into());
+			}
+		};
+		if let Err(error) = stream.play() {
+			drop(stream);
+			if let Ok(renderer) = renderer_consumer.pop() {
+				self.state = State::Idle { renderer };
+			}
+			return Err(error.into());
+		}
 		self.state = State::Running {
 			stream,
 			renderer_consumer,

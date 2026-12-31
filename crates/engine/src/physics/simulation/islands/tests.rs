@@ -300,3 +300,96 @@ fn numerical_errors_use_the_first_serial_failure_before_scattering() {
         PhysicsError::SimulationNumerical("tangent impulse")
     ));
 }
+
+#[test]
+fn shared_immovable_bodies_are_deduplicated_per_worker_and_bit_identical() {
+    for moving in [false, true] {
+        let mut world = PhysicsWorld2d::with_step_config(StepConfig2d {
+            velocity_iterations: 16,
+            ..Default::default()
+        })
+        .unwrap();
+        // Single shared immovable floor underneath all 64 independent stacks.
+        add(
+            &mut world,
+            [63.0 * 1.2, -0.5],
+            if moving {
+                BodyMode2d::Kinematic {
+                    velocity: Velocity2d {
+                        linear: [0.3, 0.],
+                        angular: 0.,
+                    },
+                }
+            } else {
+                BodyMode2d::Static
+            },
+            Shape2d::Box {
+                half_extents: [90.0, 0.5],
+            },
+        );
+        for stack in 0..64 {
+            for level in 0..6 {
+                add(
+                    &mut world,
+                    [f64::from(stack) * 2.4, 0.498 + f64::from(level) * 0.998],
+                    dynamic(0.),
+                    BOX,
+                );
+            }
+        }
+
+        let mut serial = world.fork().unwrap().world;
+        let mut parallel = world.fork().unwrap().world;
+
+        // Directly inspect gather() batch counts to prove the single shared floor
+        // is pushed at most once per worker batch rather than once per alternating contact.
+        world.detect_for_step(false).unwrap();
+        let mut constraints = Constraints::default();
+        constraints
+            .prepare(
+                &world,
+                world.step_config(),
+                world.restitution_combine(),
+                Budget::default(),
+            )
+            .unwrap();
+        let mut workspace = IslandWorkspace::default();
+        let mut stats = ParallelSolverStats2d::default();
+        let mut timings = ParallelSolverTimings2d::default();
+        let batches = workspace
+            .plan(
+                &world,
+                &constraints,
+                16,
+                4,
+                false,
+                (&mut stats, &mut timings),
+            )
+            .unwrap();
+        assert_eq!(batches, 4);
+        let mut worker_batches: Vec<IslandBatch> =
+            (0..batches).map(|_| IslandBatch::default()).collect();
+        workspace
+            .gather(&world, &constraints, worker_batches.iter_mut(), 16)
+            .unwrap();
+        for batch in &worker_batches {
+            assert!(!batch.scatter_bodies.is_empty());
+            assert_eq!(
+                batch.velocities.len(),
+                batch.scatter_bodies.len() + 1,
+                "shared immovable floor should appear exactly once in each worker batch"
+            );
+        }
+
+        // Verify full multi-tick parallel simulation remains bit-identical to serial.
+        let mut executor = pool(4);
+        for _ in 0..4 {
+            let a = serial.step().unwrap();
+            let mut b = parallel.step_with_executor(&mut executor).unwrap();
+            assert_eq!(b.solver.batches, 4);
+            b.solver = Default::default();
+            assert_eq!(a, b);
+            assert_eq!(bit_state(&parallel), bit_state(&serial));
+        }
+    }
+}

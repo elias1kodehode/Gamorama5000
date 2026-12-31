@@ -49,6 +49,8 @@ use std::fmt;
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+pub(in crate::physics) const MAX_WORKERS: usize = 24;
+
 mod collision;
 pub mod events;
 mod geometry;

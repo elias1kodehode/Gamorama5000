@@ -384,3 +384,69 @@ fn native_terminal_health_preserves_live_catalog_after_gated_panic() {
         "native health | {polls} running polls with both voices | 32 stopping polls | WorkerPanicked confirmed | live music retained 38400 bytes | reopened after release"
     );
 }
+
+#[test]
+fn closing_audio_rejects_sound_info_and_preserves_poll_diagnostics_and_reclamation() {
+    let mut audio = controlled_native();
+    let effect = sound(&mut audio, SoundClass::Effect);
+    let music = sound(&mut audio, SoundClass::Music);
+    let _voice = audio.play(effect, looping()).unwrap();
+    control(&mut audio)
+        .errors
+        .push_back("pre-close diagnostic".into());
+    control(&mut audio).dropped = Some(7);
+    let open_report = audio.poll();
+    assert_eq!(open_report.stream_errors, 1);
+    assert_eq!(open_report.dropped_stream_errors, Some(7));
+
+    // Begin shutdown while teardown is still pending -> AudioStatus::Closing.
+    assert_eq!(audio.shutdown(Duration::ZERO), ShutdownStatus::Pending);
+    assert_eq!(audio.status(), AudioStatus::Closing);
+
+    // sound_info must reject calls while Closing.
+    assert!(matches!(audio.sound_info(effect), Err(AudioError::Closing)));
+    assert!(matches!(audio.sound_info(music), Err(AudioError::Closing)));
+
+    // Polling while still Closing preserves dropped_stream_errors and drains new errors.
+    control(&mut audio)
+        .errors
+        .push_back("closing diagnostic".into());
+    control(&mut audio).dropped = Some(9);
+    let pending_report = audio.poll();
+    assert_eq!(audio.status(), AudioStatus::Closing);
+    assert_eq!(pending_report.stream_errors, 1);
+    assert_eq!(
+        pending_report.last_stream_error.as_deref(),
+        Some("closing diagnostic")
+    );
+    assert_eq!(pending_report.dropped_stream_errors, Some(9));
+    assert_eq!(
+        (
+            pending_report.reclaimed_voices,
+            pending_report.reclaimed_sounds
+        ),
+        (0, 0)
+    );
+
+    // Confirm teardown on the next poll: reclamation counts and dropped errors are preserved.
+    drop(capture(&mut audio).renderer.take());
+    control(&mut audio).health = snapshot(NativeAudioState::Stopped, Some(true));
+    control(&mut audio).shutdown = ShutdownStatus::Complete;
+    let final_report = audio.poll();
+    assert_eq!(audio.status(), AudioStatus::Closed);
+    assert_eq!(
+        (final_report.reclaimed_voices, final_report.reclaimed_sounds),
+        (1, 2)
+    );
+    assert_eq!(final_report.dropped_stream_errors, Some(9));
+    assert_eq!(audio.stats(), AudioStats::default());
+    assert!(matches!(audio.sound_info(effect), Err(AudioError::Closing)));
+
+    // Subsequent polls after Closed keep dropped_stream_errors and report no new reclamations.
+    let post_close = audio.poll();
+    assert_eq!(post_close.dropped_stream_errors, Some(9));
+    assert_eq!(
+        (post_close.reclaimed_voices, post_close.reclaimed_sounds),
+        (0, 0)
+    );
+}

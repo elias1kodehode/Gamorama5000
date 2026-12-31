@@ -681,7 +681,13 @@ fn assign(s: &mut Style, k: &str, v: &str) -> Result<(), String> {
         "padding" => s.padding = edges(v)?,
         "margin" => s.margin = edges(v)?,
         "gap" => s.gap = px(v)?,
-        "font-size" => s.font_size = px(v)?,
+        "font-size" => {
+            let size = px(v)?;
+            if !(1.0..=256.0).contains(&size) {
+                return Err("font-size must be in 1px..=256px".into());
+            }
+            s.font_size = size;
+        }
         "position" if matches!(v, "absolute" | "relative") => s.absolute = v == "absolute",
         "top" => s.top = length(v)?,
         "left" => s.left = length(v)?,

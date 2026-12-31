@@ -381,10 +381,10 @@ impl WidgetPainter {
         tree: &WidgetTree,
         id: WidgetId,
         buf: &super::edit::TextBuffer,
-    ) -> ([f32; 2], f32, UiRect) {
-        let st = tree.computed(id).unwrap();
-        let [x, y, w, h] = tree.bounds(id).unwrap().bounds();
-        let [cx, cy, cw, ch] = tree.clipped(id).unwrap().bounds();
+    ) -> Option<([f32; 2], f32, UiRect)> {
+        let st = tree.computed(id)?;
+        let [x, y, w, h] = tree.bounds(id)?.bounds();
+        let [cx, cy, cw, ch] = tree.clipped(id)?.bounds();
         let [t, r, b, l] = st.padding;
         let left = x + l + st.border;
         let top = y + t + st.border;
@@ -404,8 +404,8 @@ impl WidgetPainter {
             ((cx + cw).min(right) - cl).max(0.),
             ((cy + ch).min(bottom) - ct).max(0.),
         ])
-        .unwrap();
-        ([left - dx, top - dy], line_height, clip)
+        .unwrap_or_else(|| UiRect::new([0.; 4]).unwrap());
+        Some(([left - dx, top - dy], line_height, clip))
     }
     pub fn field_byte_at(
         &mut self,
@@ -414,13 +414,17 @@ impl WidgetPainter {
         buf: &super::edit::TextBuffer,
         p: [f32; 2],
     ) -> usize {
-        let (at, h, _) = self.field_origin(tree, id, buf);
+        let Some((at, h, _)) = self.field_origin(tree, id, buf) else {
+            return 0;
+        };
+        let Some(st) = tree.computed(id) else {
+            return 0;
+        };
         let row = ((p[1] - at[1]) / h).max(0.) as usize;
         let mut base = 0;
         for (i, line) in buf.text().split('\n').enumerate() {
             if i == row {
-                return base
-                    + self.byte_at_x(line, tree.computed(id).unwrap().font_size, p[0] - at[0]);
+                return base + self.byte_at_x(line, st.font_size, p[0] - at[0]);
             }
             base += line.len() + 1;
         }
@@ -433,9 +437,13 @@ impl WidgetPainter {
         d: &mut DrawLayer2d<'_>,
         buf: &super::edit::TextBuffer,
     ) {
-        let (at, h, clip) = self.field_origin(tree, id, buf);
+        let Some((at, h, clip)) = self.field_origin(tree, id, buf) else {
+            return;
+        };
         let [cx, cy, cw, ch] = clip.bounds();
-        let st = tree.computed(id).unwrap();
+        let Some(st) = tree.computed(id) else {
+            return;
+        };
         let focused = tree.focus() == Some(id);
         let selection = buf.selection();
         let mut base = 0;

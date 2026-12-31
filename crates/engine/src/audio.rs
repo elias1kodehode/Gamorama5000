@@ -456,6 +456,7 @@ impl AudioSystem {
     }
 
     pub fn sound_info(&mut self, handle: SoundHandle) -> Result<SoundInfo, AudioError> {
+        self.ensure_open()?;
         Ok(self.live_sound(handle)?.info())
     }
 
@@ -641,12 +642,20 @@ impl AudioSystem {
     pub fn poll(&mut self) -> PollReport {
         Self::poll_abandoned_native_shutdown();
         if self.closing {
-            self.shutdown(Duration::ZERO);
-            return PollReport::default();
+            let mut report = PollReport::default();
+            self.drain_errors(&mut report);
+            self.shutdown_with_report(Duration::ZERO, Some(&mut report));
+            return report;
         }
 
         let mut report = self.maintain();
-        self.output.drain_native_errors(&mut report);
+        self.drain_errors(&mut report);
+        self.poll_terminal_output(&mut report);
+        report
+    }
+
+    fn drain_errors(&mut self, report: &mut PollReport) {
+        self.output.drain_native_errors(report);
         if let Some(error) = &report.last_stream_error {
             self.last_native_stream_error = Some(error.clone());
         }
@@ -654,8 +663,6 @@ impl AudioSystem {
             self.dropped_native_stream_errors = report.dropped_stream_errors;
         }
         report.dropped_stream_errors = self.dropped_native_stream_errors;
-        self.poll_terminal_output(&mut report);
-        report
     }
 
     // Internal admission can reclaim slots without consuming diagnostics.
@@ -700,6 +707,14 @@ impl AudioSystem {
 
     /// Stops new work and waits up to the given duration. Poll with zero in updates.
     pub fn shutdown(&mut self, timeout: Duration) -> ShutdownStatus {
+        self.shutdown_with_report(timeout, None)
+    }
+
+    fn shutdown_with_report(
+        &mut self,
+        timeout: Duration,
+        mut report: Option<&mut PollReport>,
+    ) -> ShutdownStatus {
         if let Some(status) = self.shutdown_result {
             return status;
         }
@@ -707,8 +722,18 @@ impl AudioSystem {
         let status = self.teardown_output(timeout);
         if status.confirmed() {
             self.output = Output::Disabled;
-            self.voices.retain(|_| false);
-            self.sounds.retain(|_| false);
+            self.voices.retain(|_| {
+                if let Some(report) = report.as_deref_mut() {
+                    report.reclaimed_voices += 1;
+                }
+                false
+            });
+            self.sounds.retain(|_| {
+                if let Some(report) = report.as_deref_mut() {
+                    report.reclaimed_sounds += 1;
+                }
+                false
+            });
             self.shutdown_result = Some(status);
         }
         status

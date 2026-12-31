@@ -7,13 +7,12 @@ use std::io;
 use std::mem::size_of;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
-use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use super::{BodyId, PhysicsBranch2d, PhysicsError, PhysicsWorldSnapshot2d, Pose2d};
+use super::{BodyId, MAX_WORKERS, PhysicsBranch2d, PhysicsError, PhysicsWorldSnapshot2d, Pose2d};
 
-const MAX_WORKERS: usize = 24;
 const MAX_QUEUED: usize = 64;
 const MAX_HORIZON: u16 = 4096;
 const STACK_BYTES: usize = 1024 * 1024;
@@ -155,7 +154,7 @@ impl PredictionTicket2d {
         self.cancelled.store(true, Ordering::Relaxed);
         if let Some(queue) = self.queue.upgrade() {
             let removed = {
-                let mut state = queue.state.lock().unwrap();
+                let mut state = queue.state.lock().unwrap_or_else(PoisonError::into_inner);
                 state
                     .pending
                     .iter()
@@ -324,7 +323,11 @@ impl PredictionExecutor2d {
 impl Drop for PredictionExecutor2d {
     fn drop(&mut self) {
         let remaining = {
-            let mut state = self.queue.state.lock().unwrap();
+            let mut state = self
+                .queue
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             self.queue.closing.store(true, Ordering::Relaxed);
             let remaining = std::mem::take(&mut state.pending);
             self.queue.ready.notify_all();
@@ -512,4 +515,44 @@ fn predict(
     })();
     timings.simulation = start.elapsed();
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::physics::PhysicsWorld2d;
+
+    #[test]
+    fn dropping_ticket_and_executor_with_poisoned_queue_mutex_does_not_abort() {
+        let mut executor = PredictionExecutor2d::new(1, 4).unwrap();
+        let world = PhysicsWorld2d::new().unwrap();
+        let branch = world.fork().unwrap();
+        let ticket = executor
+            .submit_branch(
+                branch,
+                PredictionRequest2d {
+                    horizon: 1,
+                    scene_revision: 1,
+                    input_revision: 1,
+                },
+                None,
+            )
+            .unwrap();
+
+        let queue = Arc::clone(&executor.queue);
+        let poison = thread::spawn(move || {
+            let _guard = queue.state.lock().unwrap();
+            panic!("intentional poison for drop regression test");
+        });
+        assert!(poison.join().is_err());
+        assert!(executor.queue.state.is_poisoned());
+
+        // Dropping both during normal execution and during unwinding must not panic or abort.
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ticket = ticket;
+            let _executor = executor;
+            panic!("unwind while queue mutex is poisoned");
+        }));
+        assert!(unwound.is_err());
+    }
 }

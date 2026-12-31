@@ -971,3 +971,162 @@ fn studio_hit_matrix() {
         }
     }
 }
+
+#[test]
+fn field_byte_at_handles_stale_ids_and_unrepresentable_clip_bounds_without_panicking() {
+    let (fonts, face) = crate::text::tests::catalog();
+    let mut painter = super::view::WidgetPainter::new(face, fonts);
+    let mut tree = WidgetTree::new();
+    let root = tree.root();
+    let removed = tree.add(root, Widget::new("field", "gone")).unwrap();
+    let extreme = tree
+        .add(
+            root,
+            Widget::new("field", "extreme")
+                .at(super::UiRect::new([-2e38, 0.0, 2e38, 20.0]).unwrap()),
+        )
+        .unwrap();
+    tree.layout([400., 300.]).unwrap();
+    assert!(tree.remove(removed));
+
+    let mut buf = TextBuffer::new(false, 64);
+    buf.reset("hello world");
+    // Stale/removed WidgetId must not panic and returns 0.
+    assert_eq!(painter.field_byte_at(&tree, removed, &buf, [10., 10.]), 0);
+    // Extreme/unrepresentable clip arithmetic must fall back to an empty clip safely.
+    let idx = painter.field_byte_at(&tree, extreme, &buf, [0., 0.]);
+    assert!(idx <= buf.text().len());
+}
+
+#[test]
+fn layout_clears_stale_pseudo_class_styles_in_the_same_pass() {
+    let mut t = WidgetTree::new();
+    let panel = t.add(t.root(), Widget::new("panel", "container")).unwrap();
+    let btn = t.add(panel, Widget::new("button", "action")).unwrap();
+    // Pseudo-class rules affect properties that `:disabled` does NOT override,
+    // so stale pseudo-class state is immediately observable in `computed()`.
+    t.stylesheet(sheet(
+        "panel{height:120px;} button{height:40px; border-width:0px; opacity:1; padding:0px;}
+        button:focus{border-width:4px;}
+        button:hover{opacity:0.5;}
+        button:active{padding:9px;}
+        button:disabled{color:#112233;}",
+    ))
+    .unwrap();
+    t.layout([200., 200.]).unwrap();
+
+    // Hover, press, and focus the button.
+    let pos = PointerLocation::from_physical(
+        PhysicalPoint([10., 10.]),
+        WindowMetrics::new([200, 200], 1.).unwrap(),
+    )
+    .unwrap();
+    t.route(&InputEvent::PointerMoved(pos), 1.);
+    t.route(&press(10., 10., true), 1.);
+    t.layout([200., 200.]).unwrap();
+    assert_eq!(t.focus(), Some(btn));
+    assert_eq!(t.hover(), Some(btn));
+    assert_eq!(t.capture(), Some(btn));
+    assert_eq!(t.computed(btn).unwrap().border, 4.);
+    assert_eq!(t.computed(btn).unwrap().opacity, 0.5);
+    assert_eq!(t.computed(btn).unwrap().padding, [9.; 4]);
+
+    // Disabling the button must clear focus/hover/active AND re-resolve its styles
+    // in the very same `layout()` pass (no 1-frame stale pseudo-classes).
+    t.edit(btn, |w| w.disabled = true);
+    t.layout([200., 200.]).unwrap();
+    assert_eq!((t.focus(), t.hover(), t.capture()), (None, None, None));
+    assert_eq!(t.computed(btn).unwrap().border, 0.);
+    assert_eq!(t.computed(btn).unwrap().opacity, 1.);
+    assert_eq!(t.computed(btn).unwrap().padding, [0.; 4]);
+
+    // Re-enable, focus again, then hide the parent container: focus and `:focus`
+    // border must clear in the same `layout()` pass.
+    t.edit(btn, |w| w.disabled = false);
+    t.layout([200., 200.]).unwrap();
+    t.set_focus(Some(btn), true);
+    t.layout([200., 200.]).unwrap();
+    assert_eq!(t.computed(btn).unwrap().border, 4.);
+    t.edit(panel, |w| {
+        w.overrides.insert("visibility".into(), "hidden".into());
+    });
+    t.layout([200., 200.]).unwrap();
+    assert_eq!(t.focus(), None);
+    assert_eq!(t.computed(btn).unwrap().border, 0.);
+}
+
+#[test]
+fn keyboard_activation_respects_widget_eligibility() {
+    let mut t = WidgetTree::new();
+    let btn = t.add(t.root(), Widget::new("button", "go")).unwrap();
+    let modal_box = t.add(t.root(), Widget::new("panel", "modal")).unwrap();
+    t.layout([200., 200.]).unwrap();
+    t.set_focus(Some(btn), true);
+
+    let key = |k| InputEvent::Key {
+        key: k,
+        modifiers: Default::default(),
+        transition: crate::KeyTransition::Pressed,
+        origin: InputOrigin::Native,
+    };
+    assert_eq!(t.route(&key(Key::Space), 1.), Some(Action::Activate(btn)));
+    assert_eq!(t.route(&key(Key::Enter), 1.), Some(Action::Activate(btn)));
+
+    // Disabling between layouts must immediately block Space/Enter activation.
+    t.edit(btn, |w| w.disabled = true);
+    assert_eq!(t.route(&key(Key::Space), 1.), None);
+    assert_eq!(t.route(&key(Key::Enter), 1.), None);
+
+    // After layout, focus is cleared and activation stays blocked.
+    t.layout([200., 200.]).unwrap();
+    assert_eq!(t.route(&key(Key::Space), 1.), None);
+
+    // Re-enable and verify modal scoping also blocks activation of outside widgets.
+    t.edit(btn, |w| w.disabled = false);
+    t.layout([200., 200.]).unwrap();
+    t.set_focus(Some(btn), true);
+    t.set_modal(Some(modal_box));
+    assert_eq!(t.route(&key(Key::Enter), 1.), None);
+}
+
+#[test]
+fn gcss_rejects_invalid_font_sizes_and_accepts_text_layout_bounds() {
+    for bad in [
+        "button { font-size: 0; }",
+        "button { font-size: 0px; }",
+        "button { font-size: 0.5px; }",
+        "button { font-size: -12px; }",
+        "button { font-size: 256.5px; }",
+        "button { font-size: 300px; }",
+    ] {
+        assert!(
+            Stylesheet::parse("bad.gcss", bad.as_bytes()).is_err(),
+            "expected GCSS to reject `{bad}`"
+        );
+    }
+
+    for good in [
+        "button { font-size: 1px; }",
+        "button { font-size: 16px; }",
+        "button { font-size: 256px; }",
+    ] {
+        assert!(
+            Stylesheet::parse("good.gcss", good.as_bytes()).is_ok(),
+            "expected GCSS to accept `{good}`"
+        );
+    }
+
+    // Variable-resolved out-of-range font-size must also fail stylesheet application.
+    let mut t = WidgetTree::new();
+    let _btn = t.add(t.root(), Widget::new("button", "b")).unwrap();
+    for bad_var in [
+        ":root { --sz: 0px; } button { font-size: var(--sz); }",
+        ":root { --sz: 512px; } button { font-size: var(--sz); }",
+    ] {
+        let parsed = Stylesheet::parse("var.gcss", bad_var.as_bytes()).unwrap();
+        assert!(
+            t.stylesheet(parsed).is_err(),
+            "expected resolved `{bad_var}` to fail"
+        );
+    }
+}

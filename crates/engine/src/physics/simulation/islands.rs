@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use super::constraints::{Constraints, Row, VelocityKernel};
 use super::elapsed;
 use crate::physics::storage::Dense;
-use crate::physics::{Body, BodyId, PhysicsError, PhysicsWorld2d, Velocity2d};
+use crate::physics::{Body, BodyId, MAX_WORKERS, PhysicsError, PhysicsWorld2d, Velocity2d};
 
 const NO_INDEX: usize = usize::MAX;
 const MIN_TOTAL_WORK: usize = 2048;
@@ -63,6 +63,7 @@ pub(super) struct IslandWorkspace {
     nodes: Vec<Node>,
     islands: Vec<Island>,
     schedule: Vec<usize>,
+    immovable_slots: Vec<[usize; MAX_WORKERS]>,
     pub(super) records: Vec<SolverIslandBody2d>,
     pub(super) contacts: Vec<SolverIslandContact2d>,
     pub(super) inspect: bool,
@@ -239,7 +240,7 @@ impl IslandWorkspace {
         self.schedule.extend(0..self.islands.len());
         self.schedule
             .sort_unstable_by_key(|&id| (std::cmp::Reverse(self.islands[id].points), id));
-        let mut loads = [0; 24];
+        let mut loads = [0; MAX_WORKERS];
         let loads = &mut loads[..batches];
         for &island in &self.schedule {
             let (batch, load) = loads
@@ -264,7 +265,8 @@ impl IslandWorkspace {
         batches: impl Iterator<Item = &'a mut IslandBatch>,
         iterations: usize,
     ) -> Result<(), PhysicsError> {
-        let mut targets = [const { None }; 24];
+        let mut targets = [const { None }; MAX_WORKERS];
+        self.immovable_slots.clear();
         for (index, batch) in batches.enumerate() {
             batch.clear(iterations);
             #[cfg(test)]
@@ -287,18 +289,32 @@ impl IslandWorkspace {
                 .expect("planned solver batch");
             let mut slots = [0; 2];
             for (i, row) in group.indices.into_iter().enumerate() {
-                let node = &mut self.nodes[row];
-                if node.worker != worker {
-                    node.worker = worker;
-                    node.slot = target.velocities.len();
-                    target.velocities.try_reserve(1)?;
-                    target.velocities.push(world.bodies.get(row).velocity);
-                    if group.inverse[i].mass > 0.0 {
+                if group.inverse[i].mass > 0.0 {
+                    let node = &mut self.nodes[row];
+                    if node.worker != worker {
+                        node.worker = worker;
+                        node.slot = target.velocities.len();
+                        target.velocities.try_reserve(1)?;
+                        target.velocities.push(world.bodies.get(row).velocity);
                         target.scatter_bodies.try_reserve(1)?;
                         target.scatter_bodies.push((row, node.slot));
                     }
+                    slots[i] = node.slot;
+                } else {
+                    let node = &mut self.nodes[row];
+                    if node.slot == NO_INDEX {
+                        node.slot = self.immovable_slots.len();
+                        self.immovable_slots.try_reserve(1)?;
+                        self.immovable_slots.push([NO_INDEX; MAX_WORKERS]);
+                    }
+                    let worker_slot = &mut self.immovable_slots[node.slot][worker];
+                    if *worker_slot == NO_INDEX {
+                        *worker_slot = target.velocities.len();
+                        target.velocities.try_reserve(1)?;
+                        target.velocities.push(world.bodies.get(row).velocity);
+                    }
+                    slots[i] = *worker_slot;
                 }
-                slots[i] = node.slot;
             }
             target.groups.try_reserve(1)?;
             target.groups.push(LocalGroup {
@@ -320,6 +336,7 @@ impl IslandWorkspace {
         self.nodes.capacity() * size_of::<Node>()
             + self.islands.capacity() * size_of::<Island>()
             + self.schedule.capacity() * size_of::<usize>()
+            + self.immovable_slots.capacity() * size_of::<[usize; MAX_WORKERS]>()
             + self.records.capacity() * size_of::<SolverIslandBody2d>()
             + self.contacts.capacity() * size_of::<SolverIslandContact2d>()
     }

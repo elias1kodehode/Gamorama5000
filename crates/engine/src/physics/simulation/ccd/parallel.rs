@@ -12,14 +12,13 @@ use std::time::{Duration, Instant};
 
 use super::angular::{self, AngularPair, Prediction, Window};
 use super::{CcdStats, PhysicsError, elapsed};
-use crate::physics::PhysicsWorld2d;
 use crate::physics::simulation::constraints::Constraints;
 use crate::physics::simulation::islands::{
     IslandBatch, IslandWorkspace, ParallelSolverStats2d, ParallelSolverTimings2d,
 };
+use crate::physics::{MAX_WORKERS, PhysicsWorld2d};
 
 const STACK_BYTES: usize = 1024 * 1024;
-const MAX_WORKERS: usize = 24;
 pub(super) const WAVE_SIZE: usize = 256;
 pub(super) const MIN_PAIRS: usize = 48;
 pub(super) const MAX_WORKER_SAMPLES: usize = angular::TICK_SAMPLES;

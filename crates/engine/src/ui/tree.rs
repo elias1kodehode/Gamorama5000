@@ -387,14 +387,19 @@ impl WidgetTree {
     fn interaction(&self, id: WidgetId) -> Interaction {
         self.nodes
             .get(&id)
-            .filter(|n| n.usable && n.style.pointer && self.modal.is_none_or(|m| self.under(id, m)))
+            .filter(|n| {
+                n.usable
+                    && !n.widget.disabled
+                    && n.style.pointer
+                    && self.modal.is_none_or(|m| self.under(id, m))
+            })
             .map(|n| n.widget.interaction)
             .unwrap_or_default()
     }
     fn eligible(&self, id: WidgetId) -> bool {
         self.nodes
             .get(&id)
-            .is_some_and(|n| n.usable && n.widget.focusable)
+            .is_some_and(|n| n.usable && !n.widget.disabled && n.widget.focusable)
             && self.modal.is_none_or(|m| self.under(id, m))
     }
     pub fn set_focus(&mut self, id: Option<WidgetId>, keyboard: bool) {
@@ -472,19 +477,7 @@ impl WidgetTree {
         self.layout_impl(size, Some(painter))
     }
 
-    fn layout_impl(
-        &mut self,
-        size: [f32; 2],
-        mut painter: Option<&mut super::view::WidgetPainter>,
-    ) -> Result<(), Diagnostic> {
-        let measurement_changed = self.measured != painter.is_some();
-        let size = size.map(|x| if x.is_finite() { x.clamp(0., 1e6) } else { 0. });
-        self.resolved = 0;
-        self.layout_nodes = 0;
-        if !self.layout_dirty && self.dirty.is_empty() && !measurement_changed && size == self.size
-        {
-            return Ok(());
-        }
+    fn resolve_dirty(&mut self) -> Result<(), Diagnostic> {
         let mut stack: Vec<_> = self
             .dirty
             .iter()
@@ -520,55 +513,85 @@ impl WidgetTree {
             self.resolved += 1;
         }
         self.dirty.clear();
-        if !self.layout_dirty && size == self.size {
-            return Ok(());
-        }
-        if self.layout_dirty {
-            self.order = self.traversal();
-        }
-        self.layout_dirty = false;
-        self.size = size;
-        self.measured = painter.is_some();
-        if self.measured || measurement_changed {
-            for &id in &self.order {
-                let node = self.nodes.get_mut(&id).unwrap();
-                if node.intrinsic_dirty || measurement_changed {
-                    node.intrinsic = painter
-                        .as_deref_mut()
-                        .filter(|_| node.needs_intrinsic())
-                        .and_then(|painter| {
-                            painter.intrinsic_size(&node.widget.label, &node.style)
-                        });
-                    node.intrinsic_dirty = false;
-                }
+        Ok(())
+    }
+
+    fn layout_impl(
+        &mut self,
+        size: [f32; 2],
+        mut painter: Option<&mut super::view::WidgetPainter>,
+    ) -> Result<(), Diagnostic> {
+        let mut measurement_changed = self.measured != painter.is_some();
+        let size = size.map(|x| if x.is_finite() { x.clamp(0., 1e6) } else { 0. });
+        self.resolved = 0;
+        self.layout_nodes = 0;
+        for _ in 0..4 {
+            if !self.layout_dirty
+                && self.dirty.is_empty()
+                && !measurement_changed
+                && size == self.size
+            {
+                return Ok(());
             }
-        }
-        let r = rect(0., 0., size[0], size[1]);
-        let root = self.nodes.get_mut(&self.root).unwrap();
-        root.rect = r;
-        root.clip = r;
-        root.usable = !root.widget.disabled && root.style.visible;
-        for i in 0..self.order.len() {
-            self.layout_children(self.order[i]);
-        }
-        self.layout_nodes = self.order.len();
-        self.visible.clear();
-        self.visible.extend(self.order.iter().filter_map(|id| {
-            let n = &self.nodes[id];
-            let [_, _, w, h] = n.clip.bounds();
-            (n.style.visible && n.style.pointer && w > 0. && h > 0.).then_some((*id, n.clip))
-        }));
-        if self.focus.is_some_and(|i| !self.eligible(i)) {
-            self.set_focus(None, false);
-        }
-        if self.hover.is_some_and(|i| !self.interaction(i).hover) {
-            self.dirty.extend(self.hover.take());
-        }
-        if self.pressed.is_some_and(|i| {
-            let policy = self.interaction(i);
-            !(policy.activate || policy.capture) || (self.capture.is_some() && !policy.capture)
-        }) {
-            self.cancel_capture();
+            self.resolve_dirty()?;
+            if self.layout_dirty || measurement_changed || size != self.size {
+                if self.layout_dirty {
+                    self.order = self.traversal();
+                }
+                self.layout_dirty = false;
+                self.size = size;
+                self.measured = painter.is_some();
+                if self.measured || measurement_changed {
+                    for &id in &self.order {
+                        let node = self.nodes.get_mut(&id).unwrap();
+                        if node.intrinsic_dirty || measurement_changed {
+                            node.intrinsic = painter
+                                .as_deref_mut()
+                                .filter(|_| node.needs_intrinsic())
+                                .and_then(|painter| {
+                                    painter.intrinsic_size(&node.widget.label, &node.style)
+                                });
+                            node.intrinsic_dirty = false;
+                        }
+                    }
+                }
+                measurement_changed = false;
+                let r = rect(0., 0., size[0], size[1]);
+                let root = self.nodes.get_mut(&self.root).unwrap();
+                root.rect = r;
+                root.clip = r;
+                root.usable = !root.widget.disabled && root.style.visible;
+                for i in 0..self.order.len() {
+                    self.layout_children(self.order[i]);
+                }
+                self.layout_nodes = self.order.len();
+                self.visible.clear();
+                self.visible.extend(self.order.iter().filter_map(|id| {
+                    let n = &self.nodes[id];
+                    let [_, _, w, h] = n.clip.bounds();
+                    (n.style.visible && n.style.pointer && w > 0. && h > 0.)
+                        .then_some((*id, n.clip))
+                }));
+            }
+            let mut cleared = false;
+            if self.focus.is_some_and(|i| !self.eligible(i)) {
+                self.set_focus(None, false);
+                cleared = true;
+            }
+            if self.hover.is_some_and(|i| !self.interaction(i).hover) {
+                self.dirty.extend(self.hover.take());
+                cleared = true;
+            }
+            if self.pressed.is_some_and(|i| {
+                let policy = self.interaction(i);
+                !(policy.activate || policy.capture) || (self.capture.is_some() && !policy.capture)
+            }) {
+                self.cancel_capture();
+                cleared = true;
+            }
+            if !cleared {
+                return Ok(());
+            }
         }
         Ok(())
     }
@@ -957,7 +980,8 @@ impl WidgetTree {
             } => self
                 .focus
                 .filter(|id| {
-                    self.nodes[id].widget.kind != "field"
+                    self.eligible(*id)
+                        && self.nodes[id].widget.kind != "field"
                         && self.nodes[id].widget.interaction.activate
                 })
                 .map(Action::Activate),
