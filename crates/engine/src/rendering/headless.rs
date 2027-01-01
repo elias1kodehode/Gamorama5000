@@ -911,4 +911,111 @@ mod tests {
             "expected blue sprite from try_with_textures: {px:?}"
         );
     }
+
+    #[test]
+    fn headless_sprite_sheet_regions_and_horizontal_flip_render_expected_quadrants() {
+        use crate::{Flipbook, SpriteRegion, SpriteSheet, TextureFilter};
+
+        let mut renderer = match HeadlessRenderer::new() {
+            Ok(renderer) => renderer,
+            Err(CaptureError::AdapterUnavailable(_)) => return,
+            Err(err) => panic!("unexpected headless renderer error: {err}"),
+        };
+
+        // 2x2 RGBA atlas:
+        // (0,0) red    | (1,0) green
+        // (0,1) blue   | (1,1) yellow
+        let atlas_rgba: Vec<u8> = vec![
+            255, 0, 0, 255, 0, 255, 0, 255, // top row
+            0, 0, 255, 255, 255, 255, 0, 255, // bottom row
+        ];
+        let tex = renderer
+            .texture_registry()
+            .expect("texture registry")
+            .create_rgba8([2, 2], &atlas_rgba, TextureFilter::Nearest)
+            .expect("create 2x2 atlas");
+        let sheet = SpriteSheet::grid(tex, 2, 2).expect("2x2 sprite sheet");
+        let top_row_flipped = SpriteRegion::from_uv(0.0, 0.0, 1.0, 0.5)
+            .expect("top row region")
+            .flipped(true, false);
+
+        let mut flipbook = Flipbook::from_range(0..4, 10.0, true).expect("flipbook");
+        // Advance 2 frames (0.2s) -> frame 2 (bottom-left = blue).
+        flipbook.advance(0.2);
+
+        let mut app = AppBuilder::new(WindowConfig {
+            title: "SpriteSheet Quadrants".into(),
+            width: 128,
+            height: 64,
+        })
+        .presentation(PresentationConfig::default())
+        .build_headless(move |_, _delta, _input, frame| {
+            let mut overlay = frame.overlay();
+            // Draw all 4 quadrants into 4 adjacent 16x16 tiles at y=0:
+            // x=[0..16] frame 0 (red), [16..32] frame 1 (green),
+            // [32..48] frame 2 (blue), [48..64] frame 3 (yellow).
+            for idx in 0..4 {
+                let region = sheet.frame(idx).expect("valid frame");
+                assert!(overlay.draw_sprite_region(
+                    sheet.texture(),
+                    region,
+                    [(idx * 16) as f32, 0.0, 16.0, 16.0],
+                    Color::WHITE,
+                ));
+            }
+            // Draw top row [red | green] horizontally flipped into x=[0..32], y=[32..48]:
+            // Left half must now sample green, right half must sample red.
+            assert!(overlay.draw_sprite_region(
+                sheet.texture(),
+                top_row_flipped,
+                [0.0, 32.0, 32.0, 16.0],
+                Color::WHITE,
+            ));
+            // Draw active flipbook frame (frame 2 = blue) into x=[64..80], y=[32..48].
+            let active = flipbook.current_region(&sheet).expect("active region");
+            assert!(overlay.draw_sprite_region_rotated(
+                sheet.texture(),
+                active,
+                [64.0, 32.0, 16.0, 16.0],
+                std::f32::consts::FRAC_PI_4,
+                Color::WHITE,
+            ));
+        })
+        .expect("build sprite sheet app");
+        app.bind_textures(&renderer);
+        app.step();
+
+        let captured = app
+            .capture_frame(&mut renderer)
+            .expect("capture sprite sheet frame");
+
+        let q0 = captured.pixel(8, 8).expect("q0");
+        let q1 = captured.pixel(24, 8).expect("q1");
+        let q2 = captured.pixel(40, 8).expect("q2");
+        let q3 = captured.pixel(56, 8).expect("q3");
+        assert!(q0[0] > 240 && q0[1] < 20 && q0[2] < 20, "q0 red: {q0:?}");
+        assert!(q1[1] > 240 && q1[0] < 20 && q1[2] < 20, "q1 green: {q1:?}");
+        assert!(q2[2] > 240 && q2[0] < 20 && q2[1] < 20, "q2 blue: {q2:?}");
+        assert!(
+            q3[0] > 240 && q3[1] > 240 && q3[2] < 20,
+            "q3 yellow: {q3:?}"
+        );
+
+        let flip_left = captured.pixel(8, 40).expect("flip left");
+        let flip_right = captured.pixel(24, 40).expect("flip right");
+        assert!(
+            flip_left[1] > 240 && flip_left[0] < 20 && flip_left[2] < 20,
+            "flipped left half should be green: {flip_left:?}"
+        );
+        assert!(
+            flip_right[0] > 240 && flip_right[1] < 20 && flip_right[2] < 20,
+            "flipped right half should be red: {flip_right:?}"
+        );
+
+        let rot_center = captured.pixel(72, 40).expect("rotated flipbook center");
+        assert!(
+            rot_center[2] > 240 && rot_center[0] < 20 && rot_center[1] < 20,
+            "rotated flipbook frame 2 should be blue at center: {rot_center:?}"
+        );
+    }
 }

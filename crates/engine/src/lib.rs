@@ -30,7 +30,7 @@ pub use application::{
     run_presented_interactive_with_textures, run_presented_with_redraw,
     run_presented_with_textures, run_with_textures,
 };
-pub use drawing::{Color, Draw2d};
+pub use drawing::{Color, Draw2d, Flipbook, SpriteRegion, SpriteSheet, SpriteSource};
 pub use input::{
     CaptureChange, InputDiagnostics, InputEvent, InputOrigin, InputScript, InputState, Key,
     KeyTransition, Modifiers, MouseButton, PointerLocation, ScriptAction, ScrollPhase, WheelDelta,

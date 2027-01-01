@@ -958,6 +958,28 @@ dependencies or changing `ApplicationError`:
   shared native/headless sprites, `TextLayout::anchor_in`, and UI choice
   guidance.
 
+## 014A Spritesheets, UV sub-regions, and deterministic `Flipbook` animation
+
+- **Normalized `SpriteRegion` with UV mirroring:** Add a `Copy`, validated
+  `SpriteRegion` (`SpriteRegion::FULL`, `from_uv`, `from_pixels`, `flipped`,
+  `with_flip_x`, `with_flip_y`). Horizontal and vertical flips swap UV edges
+  without reversing vertex winding order, preserving full sprite batching and
+  requiring no extra shader variants or duplicate textures.
+- **Unified `SpriteSource` & rotated sub-region draws:** Generalize
+  `Draw2d::draw_sprite_region` and `DrawLayer2d::draw_sprite_region` to accept
+  `impl Into<SpriteSource>` so both existing `[u32; 4]` pixel rectangles and
+  normalized `SpriteRegion` values work seamlessly without breaking callers.
+  Add `draw_sprite_rotated` and `draw_sprite_region_rotated` rotating around
+  the destination rectangle's center while composing with any active
+  `set_transform`.
+- **`SpriteSheet` & `Flipbook`:** Add `SpriteSheet` (`grid` and
+  `grid_with_padding`, `region(col, row)`, row-major `frame(index)`,
+  `frame_count`, `texture`) and deterministic `Flipbook` (`new`, `from_range`,
+  `advance`, `current_frame`, `current_region`, `is_finished`, `reset`) using
+  bounded per-frame accumulation with exact modulo wrapping (`looping = true`)
+  or final-frame clamping (`looping = false`). Re-export all four types at
+  crate root (`gamorama5000_engine::{SpriteRegion, SpriteSource, SpriteSheet, Flipbook}`).
+
 ## Future proposals
 
 Procedural audio extensions and explicit backend replacement remain

@@ -4,7 +4,7 @@ use crate::viewport::{
     PhysicalPoint, PhysicalRect, PresentationFrameId, PresentationIdentity, ViewportMapping,
     Visibility2d, WindowMetrics, WindowMetricsGeneration,
 };
-use crate::{Camera2d, Color, Draw2d, MouseButton, TextureHandle, Transform2d};
+use crate::{Camera2d, Color, Draw2d, MouseButton, SpriteSource, TextureHandle, Transform2d};
 
 mod offscreen;
 mod pointer;
@@ -477,15 +477,38 @@ impl DrawLayer2d<'_> {
         self.0.draw_sprite(texture, destination, tint)
     }
 
+    pub fn draw_sprite_rotated(
+        &mut self,
+        texture: TextureHandle,
+        destination: [f32; 4],
+        rotation: f32,
+        tint: Color,
+    ) -> bool {
+        self.0
+            .draw_sprite_rotated(texture, destination, rotation, tint)
+    }
+
     pub fn draw_sprite_region(
         &mut self,
         texture: TextureHandle,
-        source: [u32; 4],
+        source: impl Into<SpriteSource>,
         destination: [f32; 4],
         tint: Color,
     ) -> bool {
         self.0
             .draw_sprite_region(texture, source, destination, tint)
+    }
+
+    pub fn draw_sprite_region_rotated(
+        &mut self,
+        texture: TextureHandle,
+        source: impl Into<SpriteSource>,
+        destination: [f32; 4],
+        rotation: f32,
+        tint: Color,
+    ) -> bool {
+        self.0
+            .draw_sprite_region_rotated(texture, source, destination, rotation, tint)
     }
 }
 

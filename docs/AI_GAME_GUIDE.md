@@ -232,6 +232,31 @@ let builder = AppBuilder::new(WindowConfig { title: "Sprites".into(), width: 640
 
 - `HeadlessRenderer::texture_registry()` is idempotent—calling it multiple times reuses the same `TextureStore` and preserves earlier `TextureHandle`s. If using `build_headless` + manual registration on `renderer.texture_registry()?`, call `app.bind_textures(&renderer)` before stepping.
 
+### Spritesheets, UV Regions, & `Flipbook` Animation
+
+Slice any atlas texture with `SpriteSheet::grid`, step animations deterministically with `Flipbook`, and mirror facing direction with `.with_flip_x(...)` (zero texture duplication):
+
+```rust
+use gamorama5000_engine::{Color, Flipbook, SpriteSheet};
+
+let sheet = SpriteSheet::grid(atlas_tex, 4, 2).expect("valid 4x2 grid");
+let mut walk = Flipbook::from_range(0..4, 10.0, true).expect("valid flipbook");
+
+// Inside update(state, dt, input, frame):
+walk.advance(dt.as_secs_f64());
+if let Some(region) = walk.current_region(&sheet) {
+    let facing_left = state.vel_x < 0.0;
+    frame.world().draw_sprite_region(
+        sheet.texture(),
+        region.with_flip_x(facing_left),
+        [state.x - 16.0, state.y - 16.0, 32.0, 32.0],
+        Color::WHITE,
+    );
+}
+```
+
+- Use `draw_sprite_region_rotated(tex, region, dest, radians, tint)` to rotate a sprite around `dest`'s center without manually pushing `set_transform`. Non-looping flipbooks (`looping = false`) clamp to the final frame and report `flipbook.is_finished()`.
+
 ## 4. Headless Testing & Visual Verification Loop
 
 Drive deterministic gameplay without a window using `build_headless` + `InputScript`, then opt into GPU rendering and PNG export via `HeadlessRenderer` + `capture_frame` (enable feature `asset-png` for `to_png_bytes` / `save_png`):

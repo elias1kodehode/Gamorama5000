@@ -7,6 +7,7 @@ pub(crate) use text::{PrepareText, TextCommand, TextDraw};
 
 use sprites::SpriteCommand;
 pub(crate) use sprites::{Batch, BatchKind, LayerProjection, SpriteFrame};
+pub use sprites::{Flipbook, SpriteRegion, SpriteSheet, SpriteSource};
 
 use crate::{Camera2d, Transform2d};
 

@@ -151,34 +151,39 @@ interpolation require separate decisions.
 [Native presentation](NATIVE_VIEWPORT_PRESENTATION.md) ·
 [Staged viewport plan](VIEWPORT_RENDERING_IMPLEMENTATION_PLAN.md)
 
-## Phase 2 / Milestone 013 — AI-first game development runtime
+## Phase 2 / Milestone 013 — AI-first game development runtime (Completed)
 
-Following Phase 1 stabilization, Milestone 013 prioritizes runtime
+Following Phase 1 stabilization, Milestone 013 prioritized runtime
 ergonomics, deterministic declarative scenes, and automated verification
 so AI agents can author and test games end to end. `sandbox/src/studio/`
 remains frozen as a human editor during this phase.
 
 | Stage | Scope | Status |
 | --- | --- | --- |
-| 013A — API simplification | Unify the 12 `run*` entrypoints behind a composable `AppBuilder` with configurable update cadence (`013A.1`), followed by physics `u64` user-data tags and unified `PhysicsQueries` facade (`013A.2`). | `013A.1` & `013A.2` implemented |
-| 013B — Headless & visual AI feedback loop | Deterministic CPU-only `HeadlessApp` + `InputScript` (`013B.1`) and opt-in `HeadlessRenderer` offscreen GPU RGBA8/PNG capture (`013B.2`) so agents can visually verify rendered games without a live desktop session. | `013B.1` & `013B.2` implemented |
-| 013C — Bidirectional `scene/json` & AI authoring guide | Round-trip `scene/json` encoding (pretty + compact), bidirectional `SceneCodecs`, authored physics `user_data`, live physics scene capture, and concise [AI Game Authoring Guide](AI_GAME_GUIDE.md). | `013C` implemented |
-| 013D — AI dogfooding | Build and verify a complete 2D game through the public API, declarative scenes, and headless visual loop to uncover and close remaining ergonomic gaps. | Completed (standalone dogfooding surfaced 013E items) |
-| 013E — Post-dogfooding polish | Relax yanked `serde` pin (`1.0.230`), add `physics::{CcdConfig2d, ContactTransition}` and `scene::json::JsonMap` re-exports, flush >64 glyphs in single-shot `HeadlessRenderer` captures, and expand [AI Game Authoring Guide](AI_GAME_GUIDE.md). | `013E` implemented |
-| 013F — Cold-start benchmark polish | Idempotent `texture_registry()`, `Color` accessors & `.with_alpha()`, `AppBuilder::try_with_textures` + `build_headless_with_renderer`, `PhysicsRuntime2d` `user_data` forwarding, `Camera2d` getters, `InputScript::mouse_click`, and expanded [AI Game Authoring Guide](AI_GAME_GUIDE.md). | `013F` implemented |
+| 013A — API simplification | Unify the 12 `run*` entrypoints behind a composable `AppBuilder` with configurable update cadence (`013A.1`), followed by physics `u64` user-data tags and unified `PhysicsQueries` facade (`013A.2`). | Completed |
+| 013B — Headless & visual AI feedback loop | Deterministic CPU-only `HeadlessApp` + `InputScript` (`013B.1`) and opt-in `HeadlessRenderer` offscreen GPU RGBA8/PNG capture (`013B.2`) so agents can visually verify rendered games without a live desktop session. | Completed |
+| 013C — Bidirectional `scene/json` & AI authoring guide | Round-trip `scene/json` encoding (pretty + compact), bidirectional `SceneCodecs`, authored physics `user_data`, live physics scene capture, and concise [AI Game Authoring Guide](AI_GAME_GUIDE.md). | Completed |
+| 013D — AI dogfooding | Build and verify a complete 2D game through the public API, declarative scenes, and headless visual loop to uncover and close remaining ergonomic gaps. | Completed |
+| 013E — Post-dogfooding polish | Relax yanked `serde` pin (`1.0.230`), add `physics::{CcdConfig2d, ContactTransition}` and `scene::json::JsonMap` re-exports, flush >64 glyphs in single-shot `HeadlessRenderer` captures, and expand [AI Game Authoring Guide](AI_GAME_GUIDE.md). | Completed |
+| 013F — Cold-start benchmark polish | Idempotent `texture_registry()`, `Color` accessors & `.with_alpha()`, `AppBuilder::try_with_textures` + `build_headless_with_renderer`, `PhysicsRuntime2d` `user_data` forwarding, `Camera2d` getters, `InputScript::mouse_click`, and expanded [AI Game Authoring Guide](AI_GAME_GUIDE.md). | Completed |
+
+## Milestone 014 — 2D Polish & AI Asset Ergonomics
+
+Milestone 014 builds directly on the validated 013 runtime and cold-start
+benchmark to give AI-authored 2D games crisp animation, procedural sprite
+authoring, retro audio/juice, and a second cold-start benchmark pass.
+
+| Stage | Scope | Status |
+| --- | --- | --- |
+| 014A — Spritesheets, UV sub-regions, & `Flipbook` | Normalized `SpriteRegion` (with `flip_x`/`flip_y`), `draw_sprite_region` / `draw_sprite_region_rotated`, `SpriteSheet` grid slicing, and deterministic `Flipbook` animation. | `014A` implemented |
+| 014B — AI Sprite Authoring Kit | `PixelSprite` ASCII/palette grids with `mirror_x` + auto-outline, `SpriteCanvas` CPU shape-to-texture baker, and optional PNG background-cleanup/trim helpers. | Planned |
+| 014C — Audio & Juice Ergonomics | Dead-simple SFX guide, headless no-op audio parity, tiny procedural retro SFX synth, and lightweight 2D particle bursts. | Planned |
+| 014D — Benchmark v2 | Standalone cold-start game exercising spritesheets, flipbook animation, procedural sprites/audio, and particles. | Planned |
+
+### Future Milestones (015+)
+
+- **UI standardization:** Converge lightweight overlay HUD helpers and retained `WidgetTree` + GCSS patterns into a clear, documented UI contract.
+- **Browser / HTML `scene/json` tooling:** Lightweight web-based scene inspection and editing built directly on the bidirectional `scene/json` schema.
+- **Web / WASM export:** Browser target support for running Gamorama5000 2D games directly on the web.
 
 [Windows smoke check](../README.md#manual-windows-smoke-check)
-
-1. Project foundation
-2. Window management and application lifecycle
-3. Game loop and timing
-4. Input management
-5. GPU initialization and first rendered triangle
-6. 2D rendering
-7. Entity component system
-8. Scene management and serialization
-9. 2D physics
-10. Audio and asset management
-11. First playable game
-12. Visual editor
-13. 3D rendering and physics
