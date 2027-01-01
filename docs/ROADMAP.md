@@ -175,8 +175,8 @@ authoring, retro audio/juice, and a second cold-start benchmark pass.
 
 | Stage | Scope | Status |
 | --- | --- | --- |
-| 014A — Spritesheets, UV sub-regions, & `Flipbook` | Normalized `SpriteRegion` (with `flip_x`/`flip_y`), `draw_sprite_region` / `draw_sprite_region_rotated`, `SpriteSheet` grid slicing, and deterministic `Flipbook` animation. | `014A` implemented |
-| 014B — AI Sprite Authoring Kit | `PixelSprite` ASCII/palette grids with `mirror_x` + auto-outline, `SpriteCanvas` CPU shape-to-texture baker, and optional PNG background-cleanup/trim helpers. | Planned |
+| 014A — Spritesheets, UV sub-regions, & `Flipbook` | Normalized `SpriteRegion` (with `flip_x`/`flip_y`), `draw_sprite_region` / `draw_sprite_region_rotated`, `SpriteSheet` grid slicing, and deterministic `Flipbook` animation. | Completed |
+| 014B — AI Sprite Authoring Kit | `SpriteImage` cleanup/strip-packing, `PixelSprite` ASCII/palette grids with `parse_mirrored_x` + `with_outline`, and `SpriteCanvas` CPU shape-to-texture baker. | `014B` implemented |
 | 014C — Audio & Juice Ergonomics | Dead-simple SFX guide, headless no-op audio parity, tiny procedural retro SFX synth, and lightweight 2D particle bursts. | Planned |
 | 014D — Benchmark v2 | Standalone cold-start game exercising spritesheets, flipbook animation, procedural sprites/audio, and particles. | Planned |
 

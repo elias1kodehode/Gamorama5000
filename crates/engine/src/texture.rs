@@ -170,6 +170,15 @@ impl TextureRegistry<'_> {
         }
         Ok(handle)
     }
+
+    /// Uploads a CPU-authored [`crate::SpriteImage`] as an immutable GPU texture.
+    pub fn register_sprite_image(
+        &mut self,
+        image: &crate::SpriteImage,
+        filter: TextureFilter,
+    ) -> Result<TextureHandle, TextureError> {
+        self.create_rgba8(image.size(), image.rgba(), filter)
+    }
 }
 
 fn image_layout(width: u32, height: u32, limit: u32, actual: usize) -> Result<u32, TextureError> {

@@ -257,6 +257,38 @@ if let Some(region) = walk.current_region(&sheet) {
 
 - Use `draw_sprite_region_rotated(tex, region, dest, radians, tint)` to rotate a sprite around `dest`'s center without manually pushing `set_transform`. Non-looping flipbooks (`looping = false`) clamp to the final frame and report `flipbook.is_finished()`.
 
+### AI Sprite Authoring Kit (`PixelSprite` & `SpriteCanvas`)
+
+Author crisp pixel-art spritesheets or smooth layered emblems in CPU memory and upload in one line (zero manual RGBA byte loops):
+
+```rust
+use gamorama5000_engine::{
+    Color, Flipbook, PixelSprite, SpriteCanvas, SpriteImage, SpriteSheet, TextureFilter,
+};
+
+let hull = Color::rgba(0.2, 0.8, 0.95, 1.0);
+let flame = Color::rgba(1.0, 0.55, 0.1, 1.0);
+let outline = Color::rgba(0.05, 0.06, 0.08, 1.0);
+let pal = [('H', hull), ('F', flame)];
+
+// Author only the left half; mirror_x + 1px padded outline + horizontal strip:
+let f0 = PixelSprite::parse_mirrored_x(&pal, &[".H", "HH", "HF"])?.with_outline(outline);
+let f1 = PixelSprite::parse_mirrored_x(&pal, &[".H", "HH", "H."])?.with_outline(outline);
+let strip = SpriteImage::pack_strip(&[f0, f1]).expect("matching frame sizes");
+let ship_tex = strip.upload(textures, TextureFilter::Nearest)?;
+let ship_sheet = SpriteSheet::grid(ship_tex, 2, 1).expect("2x1 strip");
+let mut thrust_anim = Flipbook::from_range(0..2, 12.0, true).expect("flipbook");
+
+// Smooth vector-style icon baked to texture:
+let mut canvas = SpriteCanvas::new(32, 32).expect("32x32");
+canvas.fill_rounded_rect(2.0, 2.0, 28.0, 28.0, 6.0, Color::rgba(0.15, 0.2, 0.3, 1.0));
+canvas.fill_circle(16.0, 16.0, 8.0, Color::rgba(1.0, 0.8, 0.2, 1.0));
+canvas.stroke_circle(16.0, 16.0, 10.0, 2.0, Color::WHITE);
+let badge_tex = canvas.into_image().upload(textures, TextureFilter::Linear)?;
+```
+
+- External PNG cleanup: load via `SpriteImage::from_decoded_png(&decode_png(bytes)?)` (`asset-png` feature), call `img.flood_fill_transparent_from_corners(tolerance)` to strip solid backgrounds, and `img.trim_transparent()` to crop empty margins.
+
 ## 4. Headless Testing & Visual Verification Loop
 
 Drive deterministic gameplay without a window using `build_headless` + `InputScript`, then opt into GPU rendering and PNG export via `HeadlessRenderer` + `capture_frame` (enable feature `asset-png` for `to_png_bytes` / `save_png`):

@@ -980,6 +980,27 @@ dependencies or changing `ApplicationError`:
   or final-frame clamping (`looping = false`). Re-export all four types at
   crate root (`gamorama5000_engine::{SpriteRegion, SpriteSource, SpriteSheet, Flipbook}`).
 
+## 014B AI Sprite Authoring Kit (`SpriteImage`, `PixelSprite`, `SpriteCanvas`)
+
+- **Owned CPU `SpriteImage` & cleanup pipeline:** Add `SpriteImage` (bounded
+  `<= 4096 x 4096` top-down RGBA8 buffer) with `new_transparent`, `from_rgba`,
+  `from_decoded_png` (`asset-png`), `get_pixel`/`set_pixel`, `flip_horizontal`,
+  `mirror_left_to_right`, padded 4-neighbor `with_outline` (and
+  `with_outline_in_place`), `scale_nearest`, 4-corner BFS
+  `flood_fill_transparent_from_corners(tolerance)`, `trim_transparent`,
+  `pack_strip`, and one-line GPU upload (`SpriteImage::upload` /
+  `TextureRegistry::register_sprite_image`).
+- **ASCII pixel-art builder (`PixelSprite`):** Add `PixelSprite::parse` and
+  `PixelSprite::parse_mirrored_x` with default transparent `.` / `' '` markers
+  and contextual `SpriteParseError` reporting (`Empty`, `RaggedRow`,
+  `UnknownChar`, `TooLarge`).
+- **CPU shape baker (`SpriteCanvas`):** Add deterministic straight-alpha
+  `source-over` rasterization for `clear`, `fill_rect`, `fill_rounded_rect`,
+  `fill_circle`, `stroke_circle`, `stroke_line`, and 2×2 supersampled
+  `fill_polygon` using pure Rust with zero `unsafe` and zero external crates.
+  Re-export `SpriteImage`, `PixelSprite`, `SpriteParseError`, and
+  `SpriteCanvas` at crate root.
+
 ## Future proposals
 
 Procedural audio extensions and explicit backend replacement remain

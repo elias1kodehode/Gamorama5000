@@ -13,6 +13,7 @@ pub mod presentation;
 pub mod profiling;
 mod rendering;
 pub mod scene;
+pub mod sprite_kit;
 #[cfg(feature = "text")]
 pub mod text;
 mod texture;
@@ -37,6 +38,7 @@ pub use input::{
     WheelEvent, WheelPosition,
 };
 pub use rendering::{CaptureError, CapturedFrame, HeadlessRenderer};
+pub use sprite_kit::{PixelSprite, SpriteCanvas, SpriteImage, SpriteParseError};
 pub use texture::{TextureError, TextureFilter, TextureHandle, TextureRegistry};
 pub use timing::RedrawRate;
 pub use transform::{Camera2d, Transform2d};

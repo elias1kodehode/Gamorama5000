@@ -1018,4 +1018,84 @@ mod tests {
             "rotated flipbook frame 2 should be blue at center: {rot_center:?}"
         );
     }
+
+    #[test]
+    fn headless_pixel_sprite_strip_and_flipbook_render_both_frames_crisply() {
+        use crate::{Flipbook, PixelSprite, SpriteImage, SpriteSheet, TextureFilter};
+
+        let mut renderer = match HeadlessRenderer::new() {
+            Ok(renderer) => renderer,
+            Err(CaptureError::AdapterUnavailable(_)) => return,
+            Err(err) => panic!("unexpected headless renderer error: {err}"),
+        };
+
+        let red = Color::rgba(1.0, 0.0, 0.0, 1.0);
+        let cyan = Color::rgba(0.0, 1.0, 1.0, 1.0);
+        let dark = Color::rgba(0.0, 0.0, 0.0, 1.0);
+        let palette = [('R', red), ('C', cyan)];
+
+        let f0 = PixelSprite::parse_mirrored_x(&palette, &[".R", "RR"])
+            .expect("frame 0")
+            .with_outline(dark);
+        let f1 = PixelSprite::parse_mirrored_x(&palette, &[".C", "CC"])
+            .expect("frame 1")
+            .with_outline(dark);
+        let strip = SpriteImage::pack_strip(&[f0, f1]).expect("pack 2-frame strip");
+        let tex = strip
+            .upload(
+                &mut renderer.texture_registry().expect("registry"),
+                TextureFilter::Nearest,
+            )
+            .expect("upload strip");
+        let sheet = SpriteSheet::grid(tex, 2, 1).expect("2x1 sheet");
+
+        let mut app = AppBuilder::new(WindowConfig {
+            title: "PixelSprite Strip".into(),
+            width: 64,
+            height: 64,
+        })
+        .update_rate_hz(10)
+        .expect("10 Hz")
+        .presentation(PresentationConfig {
+            background: Color::rgba(0.0, 0.4, 0.0, 1.0),
+            ..PresentationConfig::default()
+        })
+        .with_state(Flipbook::from_range(0..2, 10.0, true).expect("flipbook"))
+        .build_headless(move |anim, dt, _input, frame| {
+            let region = anim.current_region(&sheet).expect("active frame");
+            assert!(frame.overlay().draw_sprite_region(
+                sheet.texture(),
+                region,
+                [0.0, 0.0, 64.0, 64.0],
+                Color::WHITE,
+            ));
+            anim.advance(dt.as_secs_f64());
+        })
+        .expect("build strip app");
+        app.bind_textures(&renderer);
+
+        // Tick 0 draws frame 0 (red center, black outline around perimeter).
+        app.step();
+        let cap0 = app.capture_frame(&mut renderer).expect("capture frame 0");
+        let center0 = cap0.pixel(32, 36).expect("frame 0 center");
+        assert!(
+            center0[0] > 240 && center0[1] < 20 && center0[2] < 20 && center0[3] == 255,
+            "frame 0 center should be red: {center0:?}"
+        );
+        // Bottom-middle outline row (y = 56..64 is row 3 of 4-row outlined sprite).
+        let outline0 = cap0.pixel(32, 60).expect("frame 0 outline");
+        assert!(
+            outline0[0] < 20 && outline0[1] < 20 && outline0[2] < 20 && outline0[3] == 255,
+            "frame 0 bottom outline should be black: {outline0:?}"
+        );
+
+        // Tick 1 draws frame 1 (cyan center).
+        app.step();
+        let cap1 = app.capture_frame(&mut renderer).expect("capture frame 1");
+        let center1 = cap1.pixel(32, 36).expect("frame 1 center");
+        assert!(
+            center1[0] < 20 && center1[1] > 240 && center1[2] > 240 && center1[3] == 255,
+            "frame 1 center should be cyan: {center1:?}"
+        );
+    }
 }
