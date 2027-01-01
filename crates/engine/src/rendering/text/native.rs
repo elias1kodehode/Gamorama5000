@@ -111,6 +111,21 @@ impl NativeText {
 
     pub fn begin_redraw(&mut self, #[cfg(feature = "profiling")] profile: bool) {
         self.cache.begin_redraw();
+        self.reset_redraw(
+            #[cfg(feature = "profiling")]
+            profile,
+        );
+    }
+
+    pub fn begin_redraw_unbounded(&mut self, #[cfg(feature = "profiling")] profile: bool) {
+        self.cache.begin_redraw_unbounded();
+        self.reset_redraw(
+            #[cfg(feature = "profiling")]
+            profile,
+        );
+    }
+
+    fn reset_redraw(&mut self, #[cfg(feature = "profiling")] profile: bool) {
         self.gpu.pending.clear();
         self.gpu.staging.clear();
         #[cfg(feature = "profiling")]

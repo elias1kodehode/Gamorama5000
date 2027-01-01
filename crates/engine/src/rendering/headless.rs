@@ -320,7 +320,7 @@ impl HeadlessRenderer {
         }
         #[cfg(feature = "text")]
         if let Some(text) = &mut self.core.text {
-            text.begin_redraw(
+            text.begin_redraw_unbounded(
                 #[cfg(feature = "profiling")]
                 false,
             );
@@ -723,5 +723,81 @@ mod tests {
             assert_eq!(decoded.size(), [64, 64]);
             assert_eq!(decoded.rgba(), captured.rgba.as_slice());
         }
+    }
+
+    #[cfg(feature = "text")]
+    #[test]
+    fn headless_app_single_shot_text_capture_renders_more_than_64_unique_glyphs() {
+        use crate::text::{HorizontalAlign, TextStyle};
+
+        let mut renderer = match HeadlessRenderer::new() {
+            Ok(renderer) => renderer,
+            Err(CaptureError::AdapterUnavailable(_)) => return,
+            Err(err) => panic!("unexpected headless renderer error: {err}"),
+        };
+
+        let (mut fonts, font) = crate::text::tests::catalog();
+        let style = TextStyle {
+            size: 16.0,
+            line_align: HorizontalAlign::Start,
+        };
+        // 68 distinct visible glyphs exceed the real-time per-redraw cap of 64.
+        let prefix = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!@#$%&";
+        // Distinct glyphs absent from `prefix`, placed on a separate row to verify
+        // late glyphs (>64th unique glyph) render on the very first capture.
+        let late = "*+=?~^<>[]{}";
+        let prefix_layout = fonts.layout(font, prefix, style).expect("prefix layout");
+        let late_layout = fonts.layout(font, late, style).expect("late layout");
+
+        let config = PresentationConfig {
+            background: Color::rgba(0.0, 0.0, 0.0, 1.0),
+            ..PresentationConfig::default()
+        };
+        let mut app = AppBuilder::new(WindowConfig {
+            title: "Headless Text Flush".into(),
+            width: 512,
+            height: 128,
+        })
+        .presentation(config)
+        .build_headless(move |_, _delta, _input, frame| {
+            frame
+                .overlay()
+                .draw_layout(&prefix_layout, [8.0, 8.0], Color::WHITE)
+                .expect("draw prefix layout");
+            frame
+                .overlay()
+                .draw_layout(&late_layout, [8.0, 64.0], Color::WHITE)
+                .expect("draw late layout");
+        })
+        .expect("build headless text app");
+
+        app.step();
+        let captured = app
+            .capture_frame(&mut renderer)
+            .expect("single-shot capture with >64 unique glyphs");
+
+        let mut prefix_lit = 0usize;
+        for y in 4..40 {
+            for x in 4..500 {
+                let px = captured.pixel(x, y).expect("prefix region pixel");
+                if px[0] > 80 || px[1] > 80 || px[2] > 80 {
+                    prefix_lit += 1;
+                }
+            }
+        }
+        let mut late_lit = 0usize;
+        for y in 60..100 {
+            for x in 4..260 {
+                let px = captured.pixel(x, y).expect("late region pixel");
+                if px[0] > 80 || px[1] > 80 || px[2] > 80 {
+                    late_lit += 1;
+                }
+            }
+        }
+        assert!(prefix_lit > 0, "expected prefix glyphs to render");
+        assert!(
+            late_lit > 0,
+            "expected glyphs past the 64-glyph real-time cap to render on the first capture"
+        );
     }
 }

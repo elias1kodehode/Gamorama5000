@@ -735,3 +735,29 @@ fn bidirectional_scene_codecs_round_trip_entities_and_references() {
             )
     ));
 }
+
+#[test]
+fn json_map_reexport_constructs_bidirectional_object_payloads() {
+    use super::JsonMap;
+
+    let mut map = JsonMap::new();
+    map.insert("kind".into(), JsonValue::String("bumper".into()));
+    map.insert("score".into(), JsonValue::from(100_u64));
+    let payload = JsonValue::Object(map);
+
+    let mut doc = JsonSceneDocument::new();
+    let entity = doc.create_entity().unwrap();
+    doc.add_component(
+        entity,
+        ComponentRecord {
+            key: ComponentKey::new("demo.visual").unwrap(),
+            version: 1,
+            payload,
+        },
+    )
+    .unwrap();
+    let bytes = encode_json(&doc, JsonSceneLimits::default()).unwrap();
+    let parsed = parse_json(&bytes, JsonSceneLimits::default()).unwrap();
+    assert_eq!(single_payload(&parsed)["kind"].as_str(), Some("bumper"));
+    assert_eq!(single_payload(&parsed)["score"].as_u64(), Some(100));
+}

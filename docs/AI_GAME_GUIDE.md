@@ -54,7 +54,7 @@ Physics coordinates are **right-handed meters, Y-up**, counterclockwise radians.
 use gamorama5000_engine::physics::{
     BodyDesc2d, BodyMode2d, CcdConfig2d, ColliderDesc2d, ContactTransition,
     MassProperties2d, Material2d, PhysicsWorld2d, Pose2d, RestitutionCombine2d,
-    Shape2d, StepConfig2d, Velocity2d,
+    SensorTransition2d, Shape2d, StepConfig2d, Velocity2d,
     query::{GeometryFilter2d, QueryMode2d, RotationalSweep2d},
 };
 
@@ -125,7 +125,22 @@ for batch in world.contact_batches() {
     }
 }
 for _batch in world.ccd_impact_batches() {}
+for batch in world.sensor_observation_batches() {
+    for obs in batch.observations {
+        match obs.transition {
+            SensorTransition2d::Enter => { /* continuous sensor entered */ }
+            SensorTransition2d::Exit => { /* continuous sensor exited */ }
+            SensorTransition2d::CoverageLost => {}
+        }
+    }
+}
 ```
+
+### CCD & Continuous Sensor Event Split
+
+- Call `world.set_body_ccd(body, true)` **only on dynamic bodies** (returns `BodyKindMismatch` on static/kinematic bodies). Kinematic partners (such as rotating flippers) automatically participate in rotational CCD against CCD-enabled dynamic bodies.
+- When CCD is enabled, fast impacts may resolve as transient CCD cuts before discrete contact detection—gameplay code should inspect **both** `world.contact_batches()` and `world.ccd_impact_batches()`.
+- Continuous sensors opted in with `world.set_sensor_continuous(collider, true)` emit `SensorTransition2d::Enter` / `SensorTransition2d::Exit` via `world.sensor_observation_batches()` (separate from discrete `ContactTransition::SensorEnter` / `SensorExit` in `contact_batches()`).
 
 ### Unified Query Facade (`world.queries()`)
 
@@ -143,7 +158,53 @@ Zero-allocation borrowed facade accepting `GeometryFilter2d` or `QueryFilter`:
 
 - Inspect tags via `world.body_user_data(id)` / `set_body_user_data(id, tag)` and `world.collider_user_data(cid)` / `set_collider_user_data(cid, tag)` (tag edits never invalidate warm-start caches or motion revisions).
 
-## 3. Headless Testing & Visual Verification Loop
+## 3. Camera, Screen-to-World Aiming, & Text (`text` feature)
+
+### Screen-to-World Aiming
+
+Use `PresentationFrame::pointer()` + `PointerObservation::pick_in(frame.last_presented())` (or `PointerButtonEvent::pick()` for click-time accuracy) to convert cursor positions through the active `Camera2d` and `Visibility2d`:
+
+```rust
+use gamorama5000_engine::{MouseButton, viewport::Pick2d};
+
+if let Some(pointer) = frame.pointer()
+    && let Pick2d::Inside { world } = pointer.pick_in(frame.last_presented())
+{
+    // `world` is presentation world space (Y-down). For Y-up physics at `ppm` px/m:
+    let _physics_aim = [world[0] / ppm, -world[1] / ppm];
+}
+for ev in frame.pointer_button_events() {
+    if ev.pressed && ev.button == MouseButton::Left
+        && let Pick2d::Inside { world } = ev.pick()
+    {
+        let _click_world = world;
+    }
+}
+// Direct conversion with a known `Camera2d` in `LegacyLogical` mode:
+// camera.screen_to_world([cx, cy], (width as f32, height as f32))
+```
+
+### Text & Fonts (`text` feature)
+
+The engine does not embed a default font—supply your own static single-face `.ttf` via `Fonts::load` (`AssetRoot` + `AssetPath`) or `Fonts::register` (`Arc<[u8]>`):
+
+```rust
+use std::sync::Arc;
+use gamorama5000_engine::{
+    Color,
+    assets::{AssetPath, AssetRoot},
+    text::{Fonts, HorizontalAlign, TextStyle},
+};
+
+let mut fonts = Fonts::new();
+let font = fonts.register(Arc::from(ttf_bytes), 0)?; // or: fonts.load(&root, AssetPath::new("fonts/ui.ttf")?, 0)?
+let label = fonts.layout(font, "SCORE 1250", TextStyle { size: 20.0, line_align: HorizontalAlign::Start })?;
+frame.overlay().draw_layout(&label, [16.0, 16.0], Color::WHITE)?;
+```
+
+- Retain `TextLayout` for static strings; cloning is cheap (`Arc`-backed). `HeadlessRenderer::capture_frame` flushes all pending glyphs on the first capture without needing warm-up frames.
+
+## 4. Headless Testing & Visual Verification Loop
 
 Drive deterministic gameplay without a window using `build_headless` + `InputScript`, then opt into GPU rendering and PNG export via `HeadlessRenderer` + `capture_frame` (enable feature `asset-png` for `to_png_bytes` / `save_png`):
 
@@ -177,9 +238,9 @@ captured.save_png("target/verify_tick_60.png")?;
 
 - `build_headless` / `run_headless` are pure CPU (no window, no GPU); `build_headless` rejects `.with_textures(...)` cleanly—register sprites directly on `renderer.texture_registry()?` and call `app.bind_textures(&renderer)` if testing textured draws.
 
-## 4. Declarative `scene/json` (Bidirectional)
+## 5. Declarative `scene/json` (Bidirectional)
 
-Requires Cargo feature `scene-json`. Register custom components with `SceneCodecs::register_bidirectional` and the engine physics schema with `register_json_body_codec`:
+Requires Cargo feature `scene-json`. Import `JsonMap`, `JsonNumber`, and `JsonValue` directly from `gamorama5000_engine::scene::json` (no direct `serde_json` dependency needed). Register custom components with `SceneCodecs::register_bidirectional` and the engine physics schema with `register_json_body_codec`:
 
 ```json
 {
@@ -216,7 +277,7 @@ Round-trip workflow (`gamorama5000_engine::scene::{json, physics}`):
 - **Save live state:** `encode_physics_json_scene(&instance, &codecs, SceneLimits::default())` (or `codecs.encode_instance(&scene_instance, limits)` for pure ECS) → `encode_json(&doc, limits)` (pretty, sorted keys) or `encode_json_compact(&doc, limits)` (compact, sorted keys) → `write_json(path, &doc, limits)`.
 - **Single physics payload:** `decode_json_body(&value)` ↔ `encode_json_body(&authored)`; `AuthoredBody2d::from_world(world, body_id)` snapshots live bodies/colliders + `user_data`.
 
-## 5. Common Pitfalls
+## 6. Common Pitfalls
 
 - **Feature flags (`crates/engine/Cargo.toml`):** Default build (`--no-default-features`) has zero optional crates. Enable features explicitly as needed: `asset-png` (singular! for PNG decode & `CapturedFrame::save_png`), `scene-json`, `text`, `audio`, `audio-files`, `profiling`.
 - **Coordinate conventions:**

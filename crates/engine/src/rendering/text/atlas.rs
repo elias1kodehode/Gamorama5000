@@ -69,6 +69,13 @@ impl Shelf {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) enum RedrawBudget {
+    #[default]
+    Bounded,
+    Unbounded,
+}
+
 #[derive(Default)]
 pub(super) struct Redraw {
     pub hits: u32,
@@ -85,6 +92,7 @@ pub(super) struct Atlas {
     page_occupied: [usize; MAX_PAGES],
     redraw_epoch: u64,
     has_transient_rejections: bool,
+    budget: RedrawBudget,
     pub page_count: usize,
     pub occupied: usize,
     pub redraw: Redraw,
@@ -99,6 +107,7 @@ impl Default for Atlas {
             page_occupied: [0; MAX_PAGES],
             redraw_epoch: 1,
             has_transient_rejections: false,
+            budget: RedrawBudget::Bounded,
             page_count: 0,
             occupied: 0,
             redraw: Redraw::default(),
@@ -113,7 +122,12 @@ impl Atlas {
     }
 
     pub fn begin_redraw(&mut self) {
+        self.begin_redraw_with_budget(RedrawBudget::Bounded);
+    }
+
+    pub fn begin_redraw_with_budget(&mut self, budget: RedrawBudget) {
         self.redraw = Redraw::default();
+        self.budget = budget;
         self.redraw_epoch = self.redraw_epoch.saturating_add(1);
         if self.has_transient_rejections {
             self.clear_transient_rejections();
@@ -151,13 +165,17 @@ impl Atlas {
         {
             return Ok(Some(Entry::Rejected(Rejection::PagesFull)));
         } else {
-            if self.redraw.attempts == MAX_ATTEMPTS || self.redraw.accepted_bytes == MAX_BYTES {
+            if self.budget == RedrawBudget::Bounded
+                && (self.redraw.attempts == MAX_ATTEMPTS || self.redraw.accepted_bytes == MAX_BYTES)
+            {
                 return Ok(None);
             }
             self.redraw.attempts += 1;
             match raster() {
                 Ok((mask, bytes)) => {
-                    if bytes.len() > MAX_BYTES - self.redraw.accepted_bytes {
+                    if self.budget == RedrawBudget::Bounded
+                        && bytes.len() > MAX_BYTES - self.redraw.accepted_bytes
+                    {
                         return Ok(None);
                     }
                     let (tile, next_shelf, reclaimed_page) =

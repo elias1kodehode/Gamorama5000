@@ -348,3 +348,33 @@ fn failed_upload_publishes_nothing_and_retry_reuses_space() {
     };
     assert_eq!(tile.origin, [0, 0]);
 }
+
+#[test]
+fn unbounded_redraw_budget_admits_more_than_64_glyphs_while_bounded_defers() {
+    let (_, face) = catalog();
+    let mut bounded = Atlas::default();
+    bounded.begin_redraw();
+    for id in 0..MAX_ATTEMPTS as u16 {
+        assert!(matches!(
+            admit(&mut bounded, key(face, id), [8, 8]),
+            Some(Entry::Resident(_))
+        ));
+    }
+    // 65th unique glyph defers under real-time bounded budget.
+    assert_eq!(
+        admit(&mut bounded, key(face, MAX_ATTEMPTS as u16), [8, 8]),
+        None
+    );
+
+    let mut unbounded = Atlas::default();
+    unbounded.begin_redraw_with_budget(RedrawBudget::Unbounded);
+    for id in 0..80_u16 {
+        assert!(
+            matches!(
+                admit(&mut unbounded, key(face, id), [8, 8]),
+                Some(Entry::Resident(_))
+            ),
+            "expected glyph {id} to admit under unbounded headless budget"
+        );
+    }
+}

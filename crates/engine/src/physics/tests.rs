@@ -789,4 +789,17 @@ fn user_data_preserved_across_snapshots_forks_restores_and_transactions_without_
         202
     );
 }
+
+#[test]
+fn root_reexports_expose_ccd_contact_and_sensor_transitions() {
+    use crate::physics::{CcdConfig2d, ContactTransition, PhysicsWorld2d, SensorTransition2d};
+
+    let mut world = PhysicsWorld2d::new().unwrap();
+    world.set_ccd_config(CcdConfig2d::default()).unwrap();
+    assert_ne!(
+        ContactTransition::PhysicalBegin,
+        ContactTransition::PhysicalEnd
+    );
+    assert_ne!(SensorTransition2d::Enter, SensorTransition2d::Exit);
+}
 mod materials_and_impulses;

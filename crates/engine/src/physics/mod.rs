@@ -67,10 +67,11 @@ pub use collision::{
     ColliderPair, CollisionDetection, CollisionStats, CollisionStorage, ContactKind,
     ContactManifold2d, ContactPoint2d,
 };
+pub use events::ContactTransition;
 pub use geometry::{Face as ContactFace, Feature as ContactFeature};
 #[cfg(feature = "profiling")]
 pub use simulation::StepTimings;
-pub use simulation::ccd;
+pub use simulation::ccd::{self, CcdConfig2d};
 pub use simulation::execution::{PhysicsExecutionConfig2d, PhysicsExecutor2d};
 pub use simulation::sensors::{
     ContinuousSensorConfig2d, ContinuousSensorStats2d, SensorObservation2d,

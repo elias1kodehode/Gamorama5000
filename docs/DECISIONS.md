@@ -903,6 +903,32 @@ game development workflow:
   verification (`HeadlessApp` + `HeadlessRenderer`), bidirectional `scene/json`,
   and feature/coordinate conventions for `013D` dogfooding.
 
+## 013E Post-dogfooding API, dependency, and headless text polish
+
+Following `013D` standalone game dogfooding, four targeted runtime and
+packaging fixes were implemented:
+
+- **Non-yanked `serde` requirement:** Relax `crates/engine/Cargo.toml`'s
+  `serde` pin from yanked `=1.0.229` to `1.0` and lock `Cargo.lock` to
+  `serde` / `serde_core` / `serde_derive` `1.0.230` so fresh standalone
+  downstream projects resolve cleanly.
+- **Top-level re-exports:** Re-export `CcdConfig2d` and `ContactTransition`
+  at `gamorama5000_engine::physics::*` (alongside existing
+  `SensorTransition2d`) and `JsonMap` (`serde_json::Map`) at
+  `gamorama5000_engine::scene::json::*` so downstream crates need no direct
+  `serde_json` dependency for bidirectional codecs.
+- **Single-shot headless glyph flush:** Add an explicit `RedrawBudget`
+  (`Bounded` vs `Unbounded`) on the text `Atlas` / `NativeText`. Native
+  interactive windows keep the real-time per-redraw budget (`64` attempts /
+  `256 KiB`), while `HeadlessRenderer::render_presentation` uses
+  `begin_redraw_unbounded` so single-shot captures render >64 unique glyphs
+  completely without warm-up frames.
+- **Guide accuracy:** Update [AI Game Authoring Guide](AI_GAME_GUIDE.md) with
+  `JsonMap`, `Fonts` / `TextStyle` / `draw_layout`, the CCD & continuous
+  sensor event split (`contact_batches`, `ccd_impact_batches`,
+  `sensor_observation_batches`), and `PresentationFrame::pointer()` /
+  `Pick2d` screen-to-world aiming.
+
 ## Future proposals
 
 Procedural audio extensions and explicit backend replacement remain

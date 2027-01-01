@@ -121,6 +121,11 @@ impl GlyphCache {
         self.atlas.begin_redraw();
     }
 
+    pub(super) fn begin_redraw_unbounded(&mut self) {
+        self.atlas
+            .begin_redraw_with_budget(atlas::RedrawBudget::Unbounded);
+    }
+
     /// Upload must accept the complete initialized tile before it can be referenced.
     pub(super) fn prepare<E>(
         &mut self,
