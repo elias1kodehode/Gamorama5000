@@ -1024,6 +1024,35 @@ dependencies or changing `ApplicationError`:
   `SfxSpec`, `ParticleShape`, `ParticleBurstConfig`, and `ParticleSystem2d`
   at crate root.
 
+## 014E Benchmark v2 packaging, continuous sensor JSON, query tags, sRGB colors, and 60 Hz timing
+
+Following the Milestone 014 Benchmark v2 (`Scrapyard Skirmish v2`) cold-start
+run, five concrete packaging, schema, and ergonomic items were resolved:
+
+- **Direct vendored `kira` path dependency:** Point `crates/engine/Cargo.toml`
+  directly to `path = "../../third_party/kira-0.12.6"`, remove the workspace
+  `[patch.crates-io]` override, and exclude `third_party/kira-0.12.6` from
+  workspace members in root `Cargo.toml` so standalone downstream projects
+  enabling `features = ["audio"]` compile cleanly without workspace patches.
+- **Authored `"continuous_sensor"` in `scene/json`:** Add optional
+  `"continuous_sensor": bool` (default `false`, requiring `"sensor": true`)
+  on `gamorama5000.physics_body2d` colliders and `AuthoredBody2d`, enabling
+  `set_sensor_continuous(collider, true)` during `instantiate_physics` and
+  preserving it through `AuthoredBody2d::from_world` and
+  `encode_physics_json_scene` (omitted when `false`).
+- **Borrow-free query hit `user_data`:** Populate `body_user_data: u64` and
+  `collider_user_data: u64` directly on `#[non_exhaustive]` `GeometryHit2d`
+  and expose `GeometryQueryResult2d::{body_user_data, collider_user_data}`
+  so callers can inspect tags while holding a `queries()` result without
+  re-borrowing the world.
+- **sRGB color constructors:** Add `Color::srgb(r, g, b, a)` and
+  `Color::srgb_u8(r, g, b, a)` using IEC 61966-2-1 sRGB-to-linear conversion
+  with linear clamped alpha.
+- **Rounded-up `update_interval_from_hz` (`div_ceil`):** Align
+  `UPDATE_INTERVAL` and `update_interval_from_hz` with `RedrawRate::interval`
+  using `1_000_000_000_u64.div_ceil(hz)` (`16_666_667 ns` at 60 Hz) so a
+  60 Hz `AppBuilder` tick always steps a 60 Hz `FixedStepScheduler` on tick 0.
+
 ## Future proposals
 
 Procedural audio extensions and explicit backend replacement remain

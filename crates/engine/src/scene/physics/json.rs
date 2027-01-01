@@ -93,7 +93,7 @@ fn tag(value: &JsonValue, key: &str) -> Result<u64, DecodeError> {
         .ok_or_else(|| invalid(key, "must be an unsigned 64-bit integer"))
 }
 
-fn collider(value: &JsonValue) -> Result<ColliderDesc2d, DecodeError> {
+fn collider(value: &JsonValue) -> Result<(ColliderDesc2d, bool), DecodeError> {
     let object = value
         .as_object()
         .ok_or_else(|| invalid("collider", "must be an object"))?;
@@ -102,6 +102,7 @@ fn collider(value: &JsonValue) -> Result<ColliderDesc2d, DecodeError> {
         "friction",
         "restitution",
         "sensor",
+        "continuous_sensor",
         "category",
         "mask",
         "user_data",
@@ -132,8 +133,17 @@ fn collider(value: &JsonValue) -> Result<ColliderDesc2d, DecodeError> {
         |v, k| v.as_bool().ok_or_else(|| invalid(k, "must be a boolean")),
         false,
     )?;
+    let continuous_sensor = optional(
+        object,
+        "continuous_sensor",
+        |v, k| v.as_bool().ok_or_else(|| invalid(k, "must be a boolean")),
+        false,
+    )?;
+    if continuous_sensor && !desc.sensor {
+        return Err(invalid("continuous_sensor", "requires sensor to be true"));
+    }
     desc.user_data = optional(object, "user_data", tag, 0)?;
-    Ok(desc)
+    Ok((desc, continuous_sensor))
 }
 
 /// Decode one strict version 1 JSON `gamorama5000.physics_body2d` payload.
@@ -180,6 +190,10 @@ pub fn decode_json_body(value: &JsonValue) -> Result<AuthoredBody2d, DecodeError
         }
         _ => return Err(invalid("mode", "must be static, kinematic or dynamic")),
     };
+    let (collider, continuous_sensor) = match object.get("collider").map(collider).transpose()? {
+        Some((desc, continuous)) => (Some(desc), continuous),
+        None => (None, false),
+    };
     Ok(AuthoredBody2d {
         body: BodyDesc2d {
             mode,
@@ -188,8 +202,9 @@ pub fn decode_json_body(value: &JsonValue) -> Result<AuthoredBody2d, DecodeError
                 angle: optional(object, "angle", number, 0.0)?,
             },
         },
-        collider: object.get("collider").map(collider).transpose()?,
+        collider,
         user_data: optional(object, "user_data", tag, 0)?,
+        continuous_sensor,
     })
 }
 
@@ -207,7 +222,10 @@ fn json_pair(values: [f64; 2], field: &str) -> Result<JsonValue, EncodeError> {
     ]))
 }
 
-fn encode_collider(desc: &ColliderDesc2d) -> Result<JsonValue, EncodeError> {
+fn encode_collider(
+    desc: &ColliderDesc2d,
+    continuous_sensor: bool,
+) -> Result<JsonValue, EncodeError> {
     let mut object = Map::new();
     match desc.shape {
         Shape2d::Circle { radius } => {
@@ -237,6 +255,9 @@ fn encode_collider(desc: &ColliderDesc2d) -> Result<JsonValue, EncodeError> {
     }
     if desc.sensor {
         object.insert("sensor".into(), JsonValue::Bool(true));
+    }
+    if continuous_sensor {
+        object.insert("continuous_sensor".into(), JsonValue::Bool(true));
     }
     let default_filter = CollisionFilter2d::default();
     if desc.filter.category != default_filter.category {
@@ -309,7 +330,10 @@ pub fn encode_json_body(authored: &AuthoredBody2d) -> Result<JsonValue, EncodeEr
         object.insert("user_data".into(), JsonValue::from(authored.user_data));
     }
     if let Some(collider) = &authored.collider {
-        object.insert("collider".into(), encode_collider(collider)?);
+        object.insert(
+            "collider".into(),
+            encode_collider(collider, authored.continuous_sensor)?,
+        );
     }
     Ok(JsonValue::Object(object))
 }

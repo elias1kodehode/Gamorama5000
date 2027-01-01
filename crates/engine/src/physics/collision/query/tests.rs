@@ -807,3 +807,58 @@ fn unified_queries_facade_matches_spatial_geometry_and_rotational_queries() {
     assert_eq!(facade_sweep.bounds, direct_sweep.bounds);
     assert_eq!(facade_sweep.angular_samples, direct_sweep.angular_samples);
 }
+
+#[test]
+fn query_result_exposes_body_and_collider_user_data_without_reborrowing_world() {
+    let mut w = PhysicsWorld2d::new().unwrap();
+    let target = w
+        .create_body(
+            BodyDesc2d::new(
+                Pose2d {
+                    position: [2.0, 0.0],
+                    angle: 0.0,
+                },
+                BodyMode2d::Static,
+            )
+            .with_user_data(707),
+        )
+        .unwrap();
+    let target_col = w
+        .attach_collider(target, ball(0.5).with_user_data(808))
+        .unwrap();
+
+    if let Ok(res) = w.queries().ray(
+        [0.0, 0.0],
+        [1.0, 0.0],
+        5.0,
+        QueryMode2d::Closest,
+        GeometryFilter2d::default(),
+    ) {
+        let hit = res.hits[0];
+        assert_eq!(hit.body, target);
+        assert_eq!(hit.collider, target_col);
+        assert_eq!(hit.body_user_data, 707);
+        assert_eq!(hit.collider_user_data, 808);
+        assert_eq!(res.body_user_data(hit.body), Some(707));
+        assert_eq!(res.collider_user_data(hit.collider), Some(808));
+    } else {
+        panic!("expected ray hit");
+    }
+
+    if let Ok(res) = w.queries().shape_overlap(
+        Pose2d {
+            position: [2.1, 0.0],
+            angle: 0.0,
+        },
+        Shape2d::Circle { radius: 0.3 },
+        GeometryFilter2d::default(),
+    ) {
+        let hit = res.hits[0];
+        assert_eq!(hit.body_user_data, 707);
+        assert_eq!(hit.collider_user_data, 808);
+        assert_eq!(res.body_user_data(target), Some(707));
+        assert_eq!(res.collider_user_data(target_col), Some(808));
+    } else {
+        panic!("expected overlap hit");
+    }
+}

@@ -23,17 +23,48 @@ fn clamp_channel(component: f32) -> f32 {
     }
 }
 
+fn srgb_to_linear(channel: f32) -> f32 {
+    let c = clamp_channel(channel);
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
 impl Color {
     const BLACK: Self = Self([0.0, 0.0, 0.0, 1.0]);
     /// Opaque white, also the neutral sprite tint.
     pub const WHITE: Self = Self([1.0; 4]);
 
-    /// Creates a color from red, green, blue, and opacity, in that order.
+    /// Creates a color from linear-light red, green, blue, and straight alpha.
     ///
     /// Each component is clamped to `0.0..=1.0`. NaN components become `0.0`.
-    /// RGB values are linear, and alpha ranges from transparent to opaque.
+    /// For standard sRGB UI/palette colors, prefer [`Color::srgb`] or [`Color::srgb_u8`].
     pub fn rgba(r: f32, g: f32, b: f32, a: f32) -> Self {
         Self([r, g, b, a].map(clamp_channel))
+    }
+
+    /// Creates a color from sRGB `0.0..=1.0` red, green, blue, and straight
+    /// linear alpha, converting RGB to linear light via IEC 61966-2-1.
+    pub fn srgb(r: f32, g: f32, b: f32, a: f32) -> Self {
+        Self([
+            srgb_to_linear(r),
+            srgb_to_linear(g),
+            srgb_to_linear(b),
+            clamp_channel(a),
+        ])
+    }
+
+    /// Creates a color from 8-bit sRGB `0..=255` red, green, blue, and straight
+    /// alpha, converting RGB to linear light via IEC 61966-2-1.
+    pub fn srgb_u8(r: u8, g: u8, b: u8, a: u8) -> Self {
+        Self::srgb(
+            f32::from(r) / 255.0,
+            f32::from(g) / 255.0,
+            f32::from(b) / 255.0,
+            f32::from(a) / 255.0,
+        )
     }
 
     /// Returns the linear RGBA components `[r, g, b, a]`.
@@ -576,6 +607,39 @@ mod tests {
         assert_eq!(base.with_alpha(2.0).a(), 1.0);
         assert_eq!(base.with_alpha(f32::NAN).a(), 0.0);
         assert_eq!(base.with_alpha(f32::INFINITY).a(), 1.0);
+    }
+
+    #[test]
+    fn srgb_helpers_convert_gamma_and_preserve_endpoints_and_alpha() {
+        let black = Color::srgb(0.0, 0.0, 0.0, 1.0);
+        assert_eq!(black.components(), [0.0, 0.0, 0.0, 1.0]);
+        let white = Color::srgb(1.0, 1.0, 1.0, 1.0);
+        assert!((white.r() - 1.0).abs() < 1e-6);
+        assert!((white.g() - 1.0).abs() < 1e-6);
+        assert!((white.b() - 1.0).abs() < 1e-6);
+        assert_eq!(white.a(), 1.0);
+
+        let mid = Color::srgb(0.5, 0.5, 0.5, 0.5);
+        assert!((mid.r() - 0.21404114).abs() < 1e-4, "mid r={}", mid.r());
+        assert_eq!(mid.a(), 0.5);
+
+        let clamped = Color::srgb(-0.5, 2.0, f32::NAN, 1.5);
+        assert_eq!(clamped.r(), 0.0);
+        assert!((clamped.g() - 1.0).abs() < 1e-6);
+        assert_eq!(clamped.b(), 0.0);
+        assert_eq!(clamped.a(), 1.0);
+
+        let u8_black = Color::srgb_u8(0, 0, 0, 255);
+        assert_eq!(u8_black.components(), [0.0, 0.0, 0.0, 1.0]);
+        let u8_white = Color::srgb_u8(255, 255, 255, 128);
+        assert!((u8_white.r() - 1.0).abs() < 1e-6);
+        assert!((u8_white.a() - (128.0 / 255.0)).abs() < 1e-6);
+        let u8_mid = Color::srgb_u8(128, 128, 128, 255);
+        assert!(
+            (u8_mid.r() - 0.21586).abs() < 1e-3,
+            "u8 mid r={}",
+            u8_mid.r()
+        );
     }
 
     #[test]

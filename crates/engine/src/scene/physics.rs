@@ -39,15 +39,20 @@ pub struct AuthoredBody2d {
     pub collider: Option<ColliderDesc2d>,
     /// Optional application-owned body tag (defaults to `0`).
     pub user_data: u64,
+    /// Opts an attached sensor collider into continuous sensor observation
+    /// (`set_sensor_continuous(collider, true)`) during instantiation.
+    pub continuous_sensor: bool,
 }
 
 impl AuthoredBody2d {
-    /// Construct an authored body description with default `user_data` (`0`).
+    /// Construct an authored body description with default `user_data` (`0`)
+    /// and `continuous_sensor` (`false`).
     pub fn new(body: BodyDesc2d, collider: Option<ColliderDesc2d>) -> Self {
         Self {
             body,
             collider,
             user_data: 0,
+            continuous_sensor: false,
         }
     }
 
@@ -57,9 +62,15 @@ impl AuthoredBody2d {
         self
     }
 
+    /// Opt the attached sensor collider into continuous sensor observation.
+    pub fn with_continuous_sensor(mut self, continuous_sensor: bool) -> Self {
+        self.continuous_sensor = continuous_sensor;
+        self
+    }
+
     /// Capture a live body (and optional attached collider) from `world` into
-    /// an authored description, preserving pose, velocity, mass, collider, and
-    /// `user_data` tags.
+    /// an authored description, preserving pose, velocity, mass, collider,
+    /// `user_data` tags, and continuous sensor opt-in.
     pub fn from_world(world: &PhysicsWorld2d, id: BodyId) -> Result<Self, PhysicsError> {
         let state = world.body(id)?;
         let mode = match state.kind {
@@ -74,9 +85,12 @@ impl AuthoredBody2d {
                     .expect("dynamic body state carries mass properties"),
             },
         };
-        let collider = match state.collider {
-            Some(collider_id) => Some(world.collider(collider_id)?.desc),
-            None => None,
+        let (collider, continuous_sensor) = match state.collider {
+            Some(collider_id) => (
+                Some(world.collider(collider_id)?.desc),
+                world.sensor_continuous_enabled(collider_id)?,
+            ),
+            None => (None, false),
         };
         Ok(Self {
             body: BodyDesc2d {
@@ -85,6 +99,7 @@ impl AuthoredBody2d {
             },
             collider,
             user_data: state.user_data,
+            continuous_sensor,
         })
     }
 }
@@ -320,9 +335,14 @@ fn build<P>(
             .create_body(authored.body.with_user_data(authored.user_data))
             .map_err(|e| at("create body", RuntimeError::Physics(e)))?;
         if let Some(collider) = authored.collider {
-            runtime
+            let collider_id = runtime
                 .attach_collider(body, collider)
                 .map_err(|e| at("attach collider", RuntimeError::Physics(e)))?;
+            if authored.continuous_sensor {
+                runtime
+                    .set_sensor_continuous(collider_id, true)
+                    .map_err(|e| at("enable continuous sensor", RuntimeError::Physics(e)))?;
+            }
         }
         times.physics_construction += elapsed(phase);
         let phase = profile.then(Instant::now);

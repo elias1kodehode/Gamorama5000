@@ -1,6 +1,9 @@
 use std::time::{Duration, Instant};
 
-pub(crate) const UPDATE_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 60);
+/// Default fixed update interval (60 Hz), rounded up to the nearest nanosecond
+/// (`16_666_667 ns`) so a 60 Hz update tick always meets or exceeds a 60 Hz
+/// `FixedStepScheduler` step on tick 0.
+pub(crate) const UPDATE_INTERVAL: Duration = Duration::from_nanos(1_000_000_000_u64.div_ceil(60));
 const MIN_UPDATE_RATE_HZ: u16 = 1;
 const MAX_UPDATE_RATE_HZ: u16 = 1000;
 const MIN_UPDATE_INTERVAL: Duration = Duration::from_millis(1);
@@ -11,7 +14,9 @@ pub(crate) fn update_interval_from_hz(hz: u16) -> Result<Duration, &'static str>
     if !(MIN_UPDATE_RATE_HZ..=MAX_UPDATE_RATE_HZ).contains(&hz) {
         return Err("update rate must be between 1 and 1000 Hz");
     }
-    Ok(Duration::from_nanos(1_000_000_000 / u64::from(hz)))
+    Ok(Duration::from_nanos(
+        1_000_000_000_u64.div_ceil(u64::from(hz)),
+    ))
 }
 
 pub(crate) fn validate_update_interval(interval: Duration) -> Result<Duration, &'static str> {
@@ -252,7 +257,7 @@ mod tests {
         assert_eq!(update_interval_from_hz(1000), Ok(Duration::from_millis(1)));
         assert_eq!(
             update_interval_from_hz(120),
-            Ok(Duration::from_nanos(1_000_000_000 / 120))
+            Ok(Duration::from_nanos(1_000_000_000_u64.div_ceil(120)))
         );
 
         assert!(validate_update_interval(Duration::ZERO).is_err());

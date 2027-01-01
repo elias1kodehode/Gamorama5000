@@ -44,7 +44,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 - Order rule (enforced at compile time): call `.presentation(...)` before `.redraw(...)`, and `.with_state(...)` / `.with_textures(...)` / `.try_with_textures(...)` before `.redraw(...)`.
-- Drawing primitives on `Draw2d` / `DrawLayer2d`: `fill_rectangle`, `stroke_rectangle`, `fill_circle`, `stroke_circle`, `draw_line`, `fill_triangle`, `draw_sprite`, plus `set_transform(Transform2d)` / `reset_transform()`. Inspect or fade colors with `color.components()`, `color.r()`/`g()`/`b()`/`a()`, and `color.with_alpha(alpha)`.
+- Drawing primitives on `Draw2d` / `DrawLayer2d`: `fill_rectangle`, `stroke_rectangle`, `fill_circle`, `stroke_circle`, `draw_line`, `fill_triangle`, `draw_sprite`, plus `set_transform(Transform2d)` / `reset_transform()`.
+- **Colors (`sRGB` vs linear):** `Color::rgba(r, g, b, a)` expects **linear-light** RGB. For standard hex/UI/palette sRGB colors, use `Color::srgb(r, g, b, a)` or `Color::srgb_u8(r, g, b, a)` so panels and HUDs match expected perceptual brightness. Inspect or fade colors with `color.components()`, `color.r()`/`g()`/`b()`/`a()`, and `color.with_alpha(alpha)`.
+- **Shared native + headless update adapter:** Write one `fn tick(game: &mut Game, dt: Duration, input: &InputState, frame: &mut PresentationFrame) -> bool` returning `true` to quit, then wrap it in a 3-line native closure (`if tick(g, dt, i, f) || w.close_request().is_some() { w.request_exit(); }`) for `run_interactive` and `|g, dt, i, f| { tick(g, dt, i, f); }` for `build_headless_with_renderer`.
 
 ## 2. 2D Physics Cheat Sheet (`gamorama5000_engine::physics`)
 
@@ -157,6 +159,7 @@ Zero-allocation borrowed facade accepting `GeometryFilter2d` or `QueryFilter`:
 | `rotational_sweep` | `world.queries().rotational_sweep(RotationalSweep2d { .. }, filter)` |
 
 - Inspect tags via `world.body_user_data(id)` / `set_body_user_data(id, tag)` and `world.collider_user_data(cid)` / `set_collider_user_data(cid, tag)` (tag edits never invalidate warm-start caches or motion revisions).
+- While holding a `GeometryQueryResult2d` from `ray(...)` / `shape_overlap(...)` / `point(...)` / `shape_cast(...)`, read tags directly via `hit.body_user_data` / `hit.collider_user_data` or `res.body_user_data(hit.body)` / `res.collider_user_data(hit.collider)` without re-borrowing `world` or `runtime`.
 
 ## 3. Camera, Screen-to-World Aiming, & Text (`text` feature)
 
@@ -383,7 +386,10 @@ Requires Cargo feature `scene-json`. Import `JsonMap`, `JsonNumber`, and `JsonVa
         { "key": "game.visual", "version": 1, "data": { "color": [1.0, 0.3, 0.2, 1.0], "kind": "bumper" } },
         { "key": "gamorama5000.physics_body2d", "version": 1, "data": {
           "mode": "static", "position": [0.0, 1.5], "user_data": 1001,
-          "collider": { "shape": "circle", "radius": 0.45, "restitution": 0.95, "user_data": 9001 }
+          "collider": {
+            "shape": "circle", "radius": 0.45, "restitution": 0.95,
+            "sensor": true, "continuous_sensor": true, "user_data": 9001
+          }
         }}
       ]
     },
@@ -409,11 +415,12 @@ Round-trip workflow (`gamorama5000_engine::scene::{json, physics}`):
   - Spawn/despawn coupled entity+body: `let (entity, body) = runtime.spawn_bound(desc, collider)?;` and `runtime.despawn(entity)?;`
   - Read/update `u64` tags directly: `runtime.body_user_data(body)?`, `runtime.set_body_user_data(body, tag)?`, `runtime.collider_user_data(col)?`, `runtime.set_collider_user_data(col, tag)?`.
 - **Save live state:** `encode_physics_json_scene(&scene, &codecs, SceneLimits::default())` (or `codecs.encode_instance(&scene_instance, limits)` for pure ECS) → `encode_json(&doc, limits)` (pretty, sorted keys) or `encode_json_compact(&doc, limits)` (compact, sorted keys) → `write_json(path, &doc, limits)`.
-- **Single physics payload:** `decode_json_body(&value)` ↔ `encode_json_body(&authored)`; `AuthoredBody2d::from_world(world, body_id)` snapshots live bodies/colliders + `user_data`.
+- **Single physics payload:** `decode_json_body(&value)` ↔ `encode_json_body(&authored)`; `AuthoredBody2d::from_world(world, body_id)` snapshots live bodies/colliders + `user_data` + `continuous_sensor` (set `"sensor": true, "continuous_sensor": true` on a collider to auto-enable continuous sensor observation during `instantiate_physics`).
 
 ## 6. Common Pitfalls
 
 - **Feature flags (`crates/engine/Cargo.toml`):** Default build (`--no-default-features`) has zero optional crates. Enable features explicitly as needed: `asset-png` (singular! for PNG decode & `CapturedFrame::save_png`), `scene-json`, `text`, `audio`, `audio-files`, `profiling`.
+- **Update rate vs. physics cadence:** `AppBuilder::update_rate_hz` rounds up (`div_ceil`, so 60 Hz = `16_666_667 ns`), guaranteeing a 60 Hz `PhysicsRuntime2d` steps on tick 0; for fast projectiles or tight collisions, `StepConfig2d { frequency_hz: 120, .. }` gives two sub-steps per 60 Hz frame.
 - **Coordinate conventions:**
   - `PhysicsWorld2d`: meters, **Y-up**, CCW radians.
   - `PresentationFrame::world()` with default `LegacyLogical` + camera `[0, 0]`: world `(0, 0)` maps to the **viewport center**, logical pixels, **Y-down** (`PresentationScale2d` flips Y and angle when reading physics poses).

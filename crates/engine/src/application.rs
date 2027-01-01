@@ -2640,7 +2640,7 @@ mod tests {
         assert_eq!(a.window_start(), WindowStart::Maximized);
         assert_eq!(
             a.configured_update_interval(),
-            Duration::from_nanos(1_000_000_000 / 120)
+            Duration::from_nanos(1_000_000_000_u64.div_ceil(120))
         );
         assert_eq!(a.presentation_config().visibility, presentation.visibility);
         assert_eq!(a.presentation_config().background, presentation.background);
@@ -3010,5 +3010,36 @@ mod tests {
                 (MouseButton::Left, false, Some([140.0, 85.0])),
             ]
         );
+    }
+
+    #[test]
+    fn headless_60hz_update_steps_60hz_physics_runtime_on_tick_0() {
+        use crate::physics::StepConfig2d;
+        use crate::physics::runtime::{PhysicsRuntime2d, PresentationScale2d};
+
+        let runtime = PhysicsRuntime2d::new(
+            StepConfig2d {
+                frequency_hz: 60,
+                ..StepConfig2d::default()
+            },
+            PresentationScale2d::default(),
+            4,
+        )
+        .unwrap();
+
+        let report = AppBuilder::new(WindowConfig {
+            title: "60Hz Sync".into(),
+            width: 320,
+            height: 240,
+        })
+        .update_rate_hz(60)
+        .unwrap()
+        .with_state(runtime)
+        .run_headless(1, &InputScript::new(), |runtime, dt, _, _| {
+            let outcome = runtime.update(dt, false, |_| Ok(())).unwrap();
+            assert_eq!(outcome.schedule.completed, 1);
+        })
+        .unwrap();
+        assert_eq!(report.state.physics().completed_ticks(), 1);
     }
 }

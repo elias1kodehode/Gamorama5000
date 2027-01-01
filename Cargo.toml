@@ -1,7 +1,4 @@
 [workspace]
 members = ["crates/engine", "sandbox", "benchmark"]
-exclude = ["experiments/ecs"]
+exclude = ["experiments/ecs", "third_party/kira-0.12.6"]
 resolver = "3"
-
-[patch.crates-io]
-kira = { path = "third_party/kira-0.12.6" }

@@ -227,6 +227,10 @@ pub struct GeometryHit2d {
     pub body: BodyId,
     pub sensor: bool,
     pub impact: Option<QueryImpact2d>,
+    /// Application-owned `u64` tag copied from the hit body (defaults to `0`).
+    pub body_user_data: u64,
+    /// Application-owned `u64` tag copied from the hit collider (defaults to `0`).
+    pub collider_user_data: u64,
 }
 
 /// Results sorted by collider ID for point and overlap queries, or by
@@ -235,6 +239,26 @@ pub struct GeometryHit2d {
 pub struct GeometryQueryResult2d<'world> {
     pub hits: &'world [GeometryHit2d],
     pub stats: QueryStats,
+}
+
+impl GeometryQueryResult2d<'_> {
+    /// Returns the `u64` user-data tag of `body` if present in `self.hits`,
+    /// avoiding a separate borrow of the physics world while inspecting results.
+    pub fn body_user_data(&self, body: BodyId) -> Option<u64> {
+        self.hits
+            .iter()
+            .find(|hit| hit.body == body)
+            .map(|hit| hit.body_user_data)
+    }
+
+    /// Returns the `u64` user-data tag of `collider` if present in `self.hits`,
+    /// avoiding a separate borrow of the physics world while inspecting results.
+    pub fn collider_user_data(&self, collider: ColliderId) -> Option<u64> {
+        self.hits
+            .iter()
+            .find(|hit| hit.collider == collider)
+            .map(|hit| hit.collider_user_data)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -562,11 +586,27 @@ impl PhysicsWorld2d {
                 }
                 .then_with(|| a.collider.cmp(&b.collider))
             },
-            |collider, body, sensor, impact| GeometryHit2d {
-                collider,
-                body,
-                sensor,
-                impact,
+            |collider, body, sensor, impact| {
+                let body_user_data = self
+                    .state
+                    .bodies
+                    .index(body.local)
+                    .map(|row| self.state.bodies.get(row).user_data)
+                    .unwrap_or(0);
+                let collider_user_data = self
+                    .state
+                    .colliders
+                    .index(collider.local)
+                    .map(|row| self.state.colliders.get(row).desc.user_data)
+                    .unwrap_or(0);
+                GeometryHit2d {
+                    collider,
+                    body,
+                    sensor,
+                    impact,
+                    body_user_data,
+                    collider_user_data,
+                }
             },
         )?;
         times.total = super::elapsed(start);

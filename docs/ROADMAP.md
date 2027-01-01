@@ -167,9 +167,9 @@ remains frozen as a human editor during this phase.
 | 013E — Post-dogfooding polish | Relax yanked `serde` pin (`1.0.230`), add `physics::{CcdConfig2d, ContactTransition}` and `scene::json::JsonMap` re-exports, flush >64 glyphs in single-shot `HeadlessRenderer` captures, and expand [AI Game Authoring Guide](AI_GAME_GUIDE.md). | Completed |
 | 013F — Cold-start benchmark polish | Idempotent `texture_registry()`, `Color` accessors & `.with_alpha()`, `AppBuilder::try_with_textures` + `build_headless_with_renderer`, `PhysicsRuntime2d` `user_data` forwarding, `Camera2d` getters, `InputScript::mouse_click`, and expanded [AI Game Authoring Guide](AI_GAME_GUIDE.md). | Completed |
 
-## Milestone 014 — 2D Polish & AI Asset Ergonomics
+## Milestone 014 — 2D Polish & AI Asset Ergonomics (Completed)
 
-Milestone 014 builds directly on the validated 013 runtime and cold-start
+Milestone 014 built directly on the validated 013 runtime and cold-start
 benchmark to give AI-authored 2D games crisp animation, procedural sprite
 authoring, retro audio/juice, and a second cold-start benchmark pass.
 
@@ -177,8 +177,9 @@ authoring, retro audio/juice, and a second cold-start benchmark pass.
 | --- | --- | --- |
 | 014A — Spritesheets, UV sub-regions, & `Flipbook` | Normalized `SpriteRegion` (with `flip_x`/`flip_y`), `draw_sprite_region` / `draw_sprite_region_rotated`, `SpriteSheet` grid slicing, and deterministic `Flipbook` animation. | Completed |
 | 014B — AI Sprite Authoring Kit | `SpriteImage` cleanup/strip-packing, `PixelSprite` ASCII/palette grids with `parse_mirrored_x` + `with_outline`, and `SpriteCanvas` CPU shape-to-texture baker. | Completed |
-| 014C — Audio & Juice Ergonomics | Pure-Rust procedural retro SFX synth (`SfxSpec` + `Waveform`), headless-safe `AudioSystem::new_silent()` / `new_or_silent()` + `load_sfx` / `load_wav_bytes`, and deterministic `ParticleSystem2d` bursts. | `014C` implemented |
-| 014D — Benchmark v2 | Standalone cold-start game exercising spritesheets, flipbook animation, procedural sprites/audio, and particles. | Planned |
+| 014C — Audio & Juice Ergonomics | Pure-Rust procedural retro SFX synth (`SfxSpec` + `Waveform`), headless-safe `AudioSystem::new_silent()` / `new_or_silent()` + `load_sfx` / `load_wav_bytes`, and deterministic `ParticleSystem2d` bursts. | Completed |
+| 014D — Benchmark v2 | Standalone cold-start game (`Scrapyard Skirmish v2`) exercising spritesheets, flipbook animation, procedural sprites/audio, and particles. | Completed |
+| 014E — Benchmark v2 polish | Direct vendored `kira` path dependency, `"continuous_sensor"` in `scene/json`, `GeometryHit2d` / `GeometryQueryResult2d` `user_data`, `Color::srgb` / `srgb_u8`, `div_ceil` 60 Hz update interval, and expanded [AI Game Authoring Guide](AI_GAME_GUIDE.md). | Completed |
 
 ### Future Milestones (015+)
 

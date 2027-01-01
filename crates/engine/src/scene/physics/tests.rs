@@ -714,4 +714,101 @@ mod json {
             assert_eq!(encode_json_body(&decoded_a).unwrap(), payload_a);
         }
     }
+
+    #[test]
+    fn json_continuous_sensor_validates_instantiates_and_round_trips() {
+        use crate::scene::SceneLimits;
+
+        // continuous_sensor: true without sensor: true is rejected with contextual error.
+        let invalid = one(
+            r#"{"mode":"static","collider":{"shape":"box","half_extents":[1,1],"continuous_sensor":true}}"#,
+            1,
+        );
+        let err = instantiate_physics(&invalid, &codecs(), PhysicsSceneConfig::default())
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(err.contains("continuous_sensor"), "{err}");
+
+        // Valid continuous sensor enables sensor_continuous_enabled in PhysicsWorld2d.
+        let valid = one(
+            r#"{"mode":"static","position":[2,0],"user_data":50,"collider":{"shape":"box","half_extents":[1,0.5],"sensor":true,"continuous_sensor":true,"user_data":51}}"#,
+            1,
+        );
+        let registry = codecs();
+        let inst = instantiate_physics(&valid, &registry, PhysicsSceneConfig::default()).unwrap();
+        let id = SceneEntityId::new(1).unwrap();
+        let body = inst.body_for(id).unwrap();
+        let collider = inst
+            .runtime()
+            .physics()
+            .body(body)
+            .unwrap()
+            .collider
+            .unwrap();
+        assert!(
+            inst.runtime()
+                .physics()
+                .sensor_continuous_enabled(collider)
+                .unwrap()
+        );
+
+        // Round-trips cleanly through encode_physics_json_scene -> encode_json -> parse_json -> instantiate_physics.
+        let captured = encode_physics_json_scene(&inst, &registry, SceneLimits::default()).unwrap();
+        let limits = JsonSceneLimits::default();
+        let bytes1 = encode_json(&captured, limits).unwrap();
+        let text = std::str::from_utf8(&bytes1).unwrap();
+        assert!(text.contains("\"continuous_sensor\": true"), "{text}");
+
+        let reparsed = parse_json(&bytes1, limits).unwrap();
+        assert_eq!(encode_json(&reparsed, limits).unwrap(), bytes1);
+        let reinst =
+            instantiate_physics(&reparsed, &registry, PhysicsSceneConfig::default()).unwrap();
+        let rbody = reinst.body_for(id).unwrap();
+        let rcol = reinst
+            .runtime()
+            .physics()
+            .body(rbody)
+            .unwrap()
+            .collider
+            .unwrap();
+        assert!(
+            reinst
+                .runtime()
+                .physics()
+                .sensor_continuous_enabled(rcol)
+                .unwrap()
+        );
+
+        // Regular sensor (continuous_sensor omitted/false) omits the field when encoded.
+        let regular = one(
+            r#"{"mode":"static","collider":{"shape":"circle","radius":0.5,"sensor":true}}"#,
+            1,
+        );
+        let reg_inst =
+            instantiate_physics(&regular, &registry, PhysicsSceneConfig::default()).unwrap();
+        let reg_body = reg_inst.body_for(id).unwrap();
+        let reg_col = reg_inst
+            .runtime()
+            .physics()
+            .body(reg_body)
+            .unwrap()
+            .collider
+            .unwrap();
+        assert!(
+            !reg_inst
+                .runtime()
+                .physics()
+                .sensor_continuous_enabled(reg_col)
+                .unwrap()
+        );
+        let reg_doc =
+            encode_physics_json_scene(&reg_inst, &registry, SceneLimits::default()).unwrap();
+        let reg_bytes = encode_json(&reg_doc, limits).unwrap();
+        assert!(
+            !std::str::from_utf8(&reg_bytes)
+                .unwrap()
+                .contains("continuous_sensor")
+        );
+    }
 }

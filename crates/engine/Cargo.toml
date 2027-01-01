@@ -12,7 +12,7 @@ scene-json = ["dep:serde", "dep:serde_json"]
 text = ["dep:swash", "dep:unicode-segmentation"]
 
 [dependencies]
-kira = { version = "=0.12.6", optional = true, default-features = false, features = ["cpal"] }
+kira = { path = "../../third_party/kira-0.12.6", optional = true, default-features = false, features = ["cpal"] }
 symphonia = { version = "=0.6.1", optional = true, default-features = false, features = ["wav", "pcm", "ogg", "vorbis"] }
 png = { version = "=0.18.1", optional = true, default-features = false }
 pollster = "1.0.3"
