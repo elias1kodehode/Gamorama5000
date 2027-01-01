@@ -178,6 +178,14 @@ impl InputScript {
         self.at(tick, ScriptAction::CursorMove(x, y))
     }
 
+    /// Schedules moving the cursor to logical coordinates `(x, y)` and clicking
+    /// `button` (press followed by release) before `tick`.
+    pub fn mouse_click(self, tick: u64, x: f64, y: f64, button: MouseButton) -> Self {
+        self.cursor_move(tick, x, y)
+            .mouse_down(tick, button)
+            .mouse_up(tick, button)
+    }
+
     /// Schedules the cursor leaving the client area before `tick`.
     pub fn cursor_leave(self, tick: u64) -> Self {
         self.at(tick, ScriptAction::CursorLeave)

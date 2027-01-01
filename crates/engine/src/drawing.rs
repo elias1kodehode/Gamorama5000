@@ -14,6 +14,14 @@ use crate::{Camera2d, Transform2d};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Color([f32; 4]);
 
+fn clamp_channel(component: f32) -> f32 {
+    if component.is_nan() {
+        0.0
+    } else {
+        component.clamp(0.0, 1.0)
+    }
+}
+
 impl Color {
     const BLACK: Self = Self([0.0, 0.0, 0.0, 1.0]);
     /// Opaque white, also the neutral sprite tint.
@@ -24,17 +32,38 @@ impl Color {
     /// Each component is clamped to `0.0..=1.0`. NaN components become `0.0`.
     /// RGB values are linear, and alpha ranges from transparent to opaque.
     pub fn rgba(r: f32, g: f32, b: f32, a: f32) -> Self {
-        Self([r, g, b, a].map(|component| {
-            if component.is_nan() {
-                0.0
-            } else {
-                component.clamp(0.0, 1.0)
-            }
-        }))
+        Self([r, g, b, a].map(clamp_channel))
     }
 
-    pub(crate) fn components(self) -> [f32; 4] {
+    /// Returns the linear RGBA components `[r, g, b, a]`.
+    pub const fn components(self) -> [f32; 4] {
         self.0
+    }
+
+    /// Returns the linear red channel in `0.0..=1.0`.
+    pub const fn r(self) -> f32 {
+        self.0[0]
+    }
+
+    /// Returns the linear green channel in `0.0..=1.0`.
+    pub const fn g(self) -> f32 {
+        self.0[1]
+    }
+
+    /// Returns the linear blue channel in `0.0..=1.0`.
+    pub const fn b(self) -> f32 {
+        self.0[2]
+    }
+
+    /// Returns the straight alpha channel in `0.0..=1.0`.
+    pub const fn a(self) -> f32 {
+        self.0[3]
+    }
+
+    /// Returns a copy of this color with `alpha` clamped to `0.0..=1.0`
+    /// (NaN becomes `0.0`), matching [`Color::rgba`].
+    pub fn with_alpha(self, alpha: f32) -> Self {
+        Self([self.0[0], self.0[1], self.0[2], clamp_channel(alpha)])
     }
 }
 
@@ -529,6 +558,23 @@ mod tests {
             Color::rgba(f32::NEG_INFINITY, f32::INFINITY, 0.25, f32::NAN).components(),
             [0.0, 1.0, 0.25, 0.0]
         );
+    }
+
+    #[test]
+    fn color_accessors_and_with_alpha_preserve_rgb_and_clamp() {
+        let base = Color::rgba(0.2, 0.4, 0.6, 0.8);
+        assert_eq!(base.components(), [0.2, 0.4, 0.6, 0.8]);
+        assert_eq!(
+            (base.r(), base.g(), base.b(), base.a()),
+            (0.2, 0.4, 0.6, 0.8)
+        );
+
+        let faded = base.with_alpha(0.25);
+        assert_eq!(faded.components(), [0.2, 0.4, 0.6, 0.25]);
+        assert_eq!(base.with_alpha(-1.0).a(), 0.0);
+        assert_eq!(base.with_alpha(2.0).a(), 1.0);
+        assert_eq!(base.with_alpha(f32::NAN).a(), 0.0);
+        assert_eq!(base.with_alpha(f32::INFINITY).a(), 1.0);
     }
 
     #[test]

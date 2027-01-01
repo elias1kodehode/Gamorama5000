@@ -800,4 +800,115 @@ mod tests {
             "expected glyphs past the 64-glyph real-time cap to render on the first capture"
         );
     }
+
+    #[test]
+    fn headless_renderer_texture_registry_is_idempotent_and_preserves_handles() {
+        use crate::TextureFilter;
+
+        let mut renderer = match HeadlessRenderer::new() {
+            Ok(renderer) => renderer,
+            Err(CaptureError::AdapterUnavailable(_)) => return,
+            Err(err) => panic!("unexpected headless renderer error: {err}"),
+        };
+
+        let red = [255, 0, 0, 255].repeat(4);
+        let green = [0, 255, 0, 255].repeat(4);
+
+        let first = renderer
+            .texture_registry()
+            .expect("first texture_registry")
+            .create_rgba8([2, 2], &red, TextureFilter::Nearest)
+            .expect("register first texture");
+        let owner_after_first = renderer.texture_owner();
+        assert!(owner_after_first.is_some());
+
+        let second = renderer
+            .texture_registry()
+            .expect("second texture_registry")
+            .create_rgba8([2, 2], &green, TextureFilter::Nearest)
+            .expect("register second texture");
+        assert_eq!(renderer.texture_owner(), owner_after_first);
+
+        let mut app = AppBuilder::new(WindowConfig {
+            title: "Idempotent Textures".into(),
+            width: 64,
+            height: 32,
+        })
+        .presentation(PresentationConfig::default())
+        .build_headless(move |_, _delta, _input, frame| {
+            frame
+                .overlay()
+                .draw_sprite(first, [0.0, 0.0, 32.0, 32.0], Color::WHITE);
+            frame
+                .overlay()
+                .draw_sprite(second, [32.0, 0.0, 32.0, 32.0], Color::WHITE);
+        })
+        .expect("build headless sprite app");
+        app.bind_textures(&renderer);
+        app.step();
+
+        let captured = app
+            .capture_frame(&mut renderer)
+            .expect("capture idempotent sprite frame");
+        let left = captured.pixel(16, 16).expect("left sprite pixel");
+        let right = captured.pixel(48, 16).expect("right sprite pixel");
+        assert!(
+            left[0] > 240 && left[1] < 20 && left[2] < 20 && left[3] == 255,
+            "first handle should remain valid after second texture_registry call: {left:?}"
+        );
+        assert!(
+            right[1] > 240 && right[0] < 20 && right[2] < 20 && right[3] == 255,
+            "second handle should render cleanly: {right:?}"
+        );
+    }
+
+    #[test]
+    fn app_builder_try_with_textures_and_build_headless_with_renderer_work_end_to_end() {
+        use crate::{ApplicationError, TextureFilter};
+
+        let mut renderer = match HeadlessRenderer::new() {
+            Ok(renderer) => renderer,
+            Err(CaptureError::AdapterUnavailable(_)) => return,
+            Err(err) => panic!("unexpected headless renderer error: {err}"),
+        };
+
+        let err = AppBuilder::new(WindowConfig {
+            title: "Failing Init".into(),
+            width: 32,
+            height: 32,
+        })
+        .presentation(PresentationConfig::default())
+        .try_with_textures(|_textures| Err::<(), &str>("custom startup error"))
+        .build_headless_with_renderer(&mut renderer, |_, _, _, _| {});
+        assert!(matches!(
+            err,
+            Err(ApplicationError::GraphicsInitialization(msg)) if msg.contains("custom startup error")
+        ));
+
+        let blue = [0, 0, 255, 255].repeat(4);
+        let mut app = AppBuilder::new(WindowConfig {
+            title: "Shared Init".into(),
+            width: 32,
+            height: 32,
+        })
+        .presentation(PresentationConfig::default())
+        .try_with_textures(move |textures| -> Result<_, Box<dyn std::error::Error>> {
+            Ok(textures.create_rgba8([2, 2], &blue, TextureFilter::Nearest)?)
+        })
+        .build_headless_with_renderer(&mut renderer, |handle, _delta, _input, frame| {
+            frame
+                .overlay()
+                .draw_sprite(*handle, [0.0, 0.0, 32.0, 32.0], Color::WHITE);
+        })
+        .expect("build headless app with renderer");
+        app.step();
+        let captured = app
+            .capture_frame(&mut renderer)
+            .expect("capture shared-init sprite frame");
+        let px = captured.pixel(16, 16).expect("center pixel");
+        assert!(
+            px[2] > 240 && px[0] < 20 && px[1] < 20 && px[3] == 255,
+            "expected blue sprite from try_with_textures: {px:?}"
+        );
+    }
 }

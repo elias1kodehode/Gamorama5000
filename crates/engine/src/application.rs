@@ -259,28 +259,49 @@ pub struct PresentedRedrawMode<'a, T> {
     redraw: Redraw<'a, T>,
 }
 
-type InitCallback<'a, T> = Box<dyn FnOnce(&mut Renderer) -> Result<T, TextureError> + 'a>;
+type InitCallback<'a, T> = Box<dyn FnOnce(&mut Renderer) -> Result<T, String> + 'a>;
+type TextureInit<'a, T> = Box<dyn FnOnce(&mut TextureRegistry<'_>) -> Result<T, String> + 'a>;
 
 enum Initializer<'a, T> {
     Ready(T),
-    WithRenderer(InitCallback<'a, T>),
+    WithTextures(TextureInit<'a, T>),
 }
 
 impl<'a, T: 'a> Initializer<'a, T> {
     fn into_callback(self) -> InitCallback<'a, T> {
         match self {
             Self::Ready(state) => Box::new(move |_| Ok(state)),
-            Self::WithRenderer(init) => init,
+            Self::WithTextures(init) => Box::new(move |renderer| {
+                let mut registry = renderer.texture_registry().map_err(|e| e.to_string())?;
+                init(&mut registry)
+            }),
         }
     }
 
     fn into_headless_state(self) -> Result<T, ApplicationError> {
         match self {
             Self::Ready(state) => Ok(state),
-            Self::WithRenderer(_) => Err(ApplicationError::InvalidConfig(
-                "headless execution does not support startup GPU texture registration; use with_state instead"
+            Self::WithTextures(_) => Err(ApplicationError::InvalidConfig(
+                "headless execution does not support startup GPU texture registration; use with_state or build_headless_with_renderer instead"
                     .to_owned(),
             )),
+        }
+    }
+
+    fn into_headless_state_with_renderer(
+        self,
+        renderer: &mut HeadlessRenderer,
+    ) -> Result<(T, bool), ApplicationError> {
+        match self {
+            Self::Ready(state) => Ok((state, false)),
+            Self::WithTextures(init) => {
+                let mut registry = renderer
+                    .texture_registry()
+                    .map_err(|e| ApplicationError::GraphicsInitialization(e.to_string()))?;
+                let state =
+                    init(&mut registry).map_err(ApplicationError::GraphicsInitialization)?;
+                Ok((state, true))
+            }
         }
     }
 }
@@ -824,12 +845,23 @@ impl<'a, M: sealed::AcceptsState> AppBuilder<'a, (), M> {
         self,
         initialize: impl FnOnce(&mut TextureRegistry<'_>) -> Result<T, TextureError> + 'a,
     ) -> AppBuilder<'a, T, M> {
+        self.try_with_textures(initialize)
+    }
+
+    /// Registers immutable GPU textures and initializes application state `T`,
+    /// accepting any `Display` error (such as `Box<dyn Error>`, `AssetError`,
+    /// `FontError`, `PhysicsError`, or `TextureError`) and surfacing failures as
+    /// [`ApplicationError::GraphicsInitialization`].
+    pub fn try_with_textures<T: 'a, E: fmt::Display>(
+        self,
+        initialize: impl FnOnce(&mut TextureRegistry<'_>) -> Result<T, E> + 'a,
+    ) -> AppBuilder<'a, T, M> {
         AppBuilder {
             window: self.window,
             start: self.start,
             update_interval: self.update_interval,
-            initialize: Initializer::WithRenderer(Box::new(move |renderer| {
-                initialize(&mut renderer.texture_registry()?)
+            initialize: Initializer::WithTextures(Box::new(move |textures| {
+                initialize(textures).map_err(|err| err.to_string())
             })),
             mode: self.mode,
         }
@@ -851,7 +883,9 @@ impl<'a, T: 'a> AppBuilder<'a, T, LegacyMode> {
     /// Builds a deterministic CPU-only [`HeadlessApp`] without opening a window
     /// or initializing a GPU device.
     ///
-    /// Returns [`ApplicationError::InvalidConfig`] if `with_textures` was used.
+    /// Returns [`ApplicationError::InvalidConfig`] if `with_textures` or
+    /// `try_with_textures` was used; use [`Self::build_headless_with_renderer`]
+    /// to initialize GPU textures on a [`HeadlessRenderer`].
     pub fn build_headless<F>(
         self,
         update: F,
@@ -867,6 +901,28 @@ impl<'a, T: 'a> AppBuilder<'a, T, LegacyMode> {
             update,
             None,
         ))
+    }
+
+    /// Builds a [`HeadlessApp`] using `renderer` to execute any startup
+    /// `with_textures` / `try_with_textures` initializer and automatically
+    /// binds the renderer's texture owner to the headless app.
+    pub fn build_headless_with_renderer<F>(
+        self,
+        renderer: &mut HeadlessRenderer,
+        update: F,
+    ) -> Result<HeadlessApp<T, F, LegacyMode>, ApplicationError>
+    where
+        F: FnMut(&mut T, Duration, &InputState, &mut Draw2d),
+    {
+        let (state, bound) = self
+            .initialize
+            .into_headless_state_with_renderer(renderer)?;
+        let mut app =
+            HeadlessApp::new_common(self.window, self.update_interval, state, update, None);
+        if bound {
+            app.bind_textures(renderer);
+        }
+        Ok(app)
     }
 
     /// Runs `ticks` deterministic fixed-delta updates headlessly using `script`.
@@ -980,7 +1036,9 @@ impl<'a, T: 'a> AppBuilder<'a, T, PresentedMode> {
     /// Builds a deterministic CPU-only [`HeadlessApp`] in configured presentation
     /// mode without opening a window or initializing a GPU device.
     ///
-    /// Returns [`ApplicationError::InvalidConfig`] if `with_textures` was used.
+    /// Returns [`ApplicationError::InvalidConfig`] if `with_textures` or
+    /// `try_with_textures` was used; use [`Self::build_headless_with_renderer`]
+    /// to initialize GPU textures on a [`HeadlessRenderer`].
     pub fn build_headless<F>(
         self,
         update: F,
@@ -996,6 +1054,33 @@ impl<'a, T: 'a> AppBuilder<'a, T, PresentedMode> {
             update,
             Some(self.mode.config),
         ))
+    }
+
+    /// Builds a [`HeadlessApp`] in configured presentation mode using
+    /// `renderer` to execute any startup `with_textures` / `try_with_textures`
+    /// initializer and automatically binds the renderer's texture owner.
+    pub fn build_headless_with_renderer<F>(
+        self,
+        renderer: &mut HeadlessRenderer,
+        update: F,
+    ) -> Result<HeadlessApp<T, F, PresentedMode>, ApplicationError>
+    where
+        F: FnMut(&mut T, Duration, &InputState, &mut PresentationFrame),
+    {
+        let (state, bound) = self
+            .initialize
+            .into_headless_state_with_renderer(renderer)?;
+        let mut app = HeadlessApp::new_common(
+            self.window,
+            self.update_interval,
+            state,
+            update,
+            Some(self.mode.config),
+        );
+        if bound {
+            app.bind_textures(renderer);
+        }
+        Ok(app)
     }
 
     /// Runs `ticks` deterministic fixed-delta updates headlessly in configured
@@ -1658,7 +1743,7 @@ impl ProfileObserver<'_> {
 
 impl<I, F, T> ApplicationHandler for Application<'_, I, F, T>
 where
-    I: FnOnce(&mut Renderer) -> Result<T, TextureError>,
+    I: FnOnce(&mut Renderer) -> Result<T, String>,
     F: FnMut(
         &mut T,
         Duration,
@@ -2870,5 +2955,60 @@ mod tests {
             .unwrap();
         assert_eq!(report.ticks, 3);
         assert_eq!(report.command_count, 1);
+    }
+
+    #[test]
+    fn headless_input_script_mouse_click_moves_cursor_and_emits_press_and_release() {
+        #[derive(Default)]
+        struct ClickLog {
+            tick_seen: Option<u64>,
+            tick: u64,
+            cursor: Option<(f64, f64)>,
+            pressed: bool,
+            released: bool,
+            held_after: bool,
+            frame_events: Vec<(MouseButton, bool, Option<[f64; 2]>)>,
+        }
+
+        let script = InputScript::new().mouse_click(1, 140.0, 85.0, MouseButton::Left);
+        let report = AppBuilder::new(WindowConfig {
+            title: "Click Test".into(),
+            width: 320,
+            height: 240,
+        })
+        .presentation(PresentationConfig::default())
+        .with_state(ClickLog::default())
+        .run_headless(3, &script, |log, _, input, frame| {
+            let tick = log.tick;
+            log.tick += 1;
+            if tick == 1 {
+                log.tick_seen = Some(tick);
+                log.cursor = input.cursor_position();
+                log.pressed = input.is_mouse_button_pressed(MouseButton::Left);
+                log.released = input.is_mouse_button_released(MouseButton::Left);
+                log.held_after = input.is_mouse_button_down(MouseButton::Left);
+                for ev in frame.pointer_button_events() {
+                    log.frame_events.push((
+                        ev.button,
+                        ev.pressed,
+                        ev.position().map(|p| p.logical().0),
+                    ));
+                }
+            }
+        })
+        .unwrap();
+
+        assert_eq!(report.state.tick_seen, Some(1));
+        assert_eq!(report.state.cursor, Some((140.0, 85.0)));
+        assert!(report.state.pressed);
+        assert!(report.state.released);
+        assert!(!report.state.held_after);
+        assert_eq!(
+            report.state.frame_events,
+            vec![
+                (MouseButton::Left, true, Some([140.0, 85.0])),
+                (MouseButton::Left, false, Some([140.0, 85.0])),
+            ]
+        );
     }
 }

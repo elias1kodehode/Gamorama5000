@@ -126,6 +126,21 @@ impl Camera2d {
         })
     }
 
+    /// Returns the world-space position looked at by the camera center.
+    pub const fn position(&self) -> [f64; 2] {
+        self.position
+    }
+
+    /// Returns the camera's clockwise rotation angle in radians (`(-π, π]`).
+    pub fn rotation(&self) -> f64 {
+        self.rotation[1].atan2(self.rotation[0])
+    }
+
+    /// Returns the positive camera zoom factor (logical pixels per world unit).
+    pub const fn zoom(&self) -> f64 {
+        self.zoom
+    }
+
     /// Converts a world point to logical client coordinates. A non-finite
     /// point, invalid viewport or unrepresentable result returns `None`.
     pub fn world_to_screen(self, world: [f64; 2], viewport: (f32, f32)) -> Option<[f64; 2]> {
@@ -343,5 +358,16 @@ mod tests {
                 .screen_to_world([f64::NAN, 0.0], (200.0, 100.0))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn camera_getters_return_position_rotation_and_zoom() {
+        let camera = Camera2d::new([-12.5, 34.0], 0.75, 2.25).unwrap();
+        assert_eq!(camera.position(), [-12.5, 34.0]);
+        assert!((camera.rotation() - 0.75).abs() < 1e-12);
+        assert_eq!(camera.zoom(), 2.25);
+
+        let negative = Camera2d::new([0.0, 0.0], -FRAC_PI_2, 1.0).unwrap();
+        assert!((negative.rotation() + FRAC_PI_2).abs() < 1e-12);
     }
 }

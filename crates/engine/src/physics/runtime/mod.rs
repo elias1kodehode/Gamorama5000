@@ -580,6 +580,26 @@ impl PhysicsRuntime2d {
         self.physics.create_body(desc)
     }
 
+    pub fn body_user_data(&self, body: BodyId) -> Result<u64, PhysicsError> {
+        self.physics.body_user_data(body)
+    }
+
+    pub fn set_body_user_data(&mut self, body: BodyId, user_data: u64) -> Result<(), PhysicsError> {
+        self.physics.set_body_user_data(body, user_data)
+    }
+
+    pub fn collider_user_data(&self, collider: ColliderId) -> Result<u64, PhysicsError> {
+        self.physics.collider_user_data(collider)
+    }
+
+    pub fn set_collider_user_data(
+        &mut self,
+        collider: ColliderId,
+        user_data: u64,
+    ) -> Result<(), PhysicsError> {
+        self.physics.set_collider_user_data(collider, user_data)
+    }
+
     pub fn attach_collider(
         &mut self,
         body: BodyId,

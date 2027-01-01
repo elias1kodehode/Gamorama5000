@@ -533,3 +533,34 @@ fn integrated_fixture_replays_and_publishes_static_dynamic_and_kinematic_poses()
     }
     assert_eq!(replay(), replay());
 }
+
+#[test]
+fn runtime_forwards_body_and_collider_user_data_getters_and_setters() {
+    let mut r = runtime([0.0, -9.81]);
+    let (_entity, body) = r
+        .spawn_bound(
+            BodyDesc2d::new(Pose2d::default(), BodyMode2d::Static).with_user_data(11),
+            Some(ColliderDesc2d::new(Shape2d::Circle { radius: 0.5 }).with_user_data(22)),
+        )
+        .unwrap();
+    let collider = r.physics().body(body).unwrap().collider.unwrap();
+    assert_eq!(r.body_user_data(body).unwrap(), 11);
+    assert_eq!(r.collider_user_data(collider).unwrap(), 22);
+
+    r.set_body_user_data(body, 101).unwrap();
+    r.set_collider_user_data(collider, 202).unwrap();
+    assert_eq!(r.body_user_data(body).unwrap(), 101);
+    assert_eq!(r.collider_user_data(collider).unwrap(), 202);
+    assert_eq!(r.physics().body_user_data(body).unwrap(), 101);
+    assert_eq!(r.physics().collider_user_data(collider).unwrap(), 202);
+
+    r.destroy_body(body).unwrap();
+    assert!(matches!(
+        r.body_user_data(body),
+        Err(PhysicsError::StaleIdentity)
+    ));
+    assert!(matches!(
+        r.collider_user_data(collider),
+        Err(PhysicsError::StaleIdentity)
+    ));
+}

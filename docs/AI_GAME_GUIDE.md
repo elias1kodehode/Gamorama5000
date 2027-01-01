@@ -43,8 +43,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-- Order rule (enforced at compile time): call `.presentation(...)` before `.redraw(...)`, and `.with_state(...)` / `.with_textures(...)` before `.redraw(...)`.
-- Drawing primitives on `Draw2d` / `DrawLayer2d`: `fill_rectangle`, `stroke_rectangle`, `fill_circle`, `stroke_circle`, `draw_line`, `fill_triangle`, `draw_sprite`, plus `set_transform(Transform2d)` / `reset_transform()`.
+- Order rule (enforced at compile time): call `.presentation(...)` before `.redraw(...)`, and `.with_state(...)` / `.with_textures(...)` / `.try_with_textures(...)` before `.redraw(...)`.
+- Drawing primitives on `Draw2d` / `DrawLayer2d`: `fill_rectangle`, `stroke_rectangle`, `fill_circle`, `stroke_circle`, `draw_line`, `fill_triangle`, `draw_sprite`, plus `set_transform(Transform2d)` / `reset_transform()`. Inspect or fade colors with `color.components()`, `color.r()`/`g()`/`b()`/`a()`, and `color.with_alpha(alpha)`.
 
 ## 2. 2D Physics Cheat Sheet (`gamorama5000_engine::physics`)
 
@@ -162,16 +162,23 @@ Zero-allocation borrowed facade accepting `GeometryFilter2d` or `QueryFilter`:
 
 ### Screen-to-World Aiming
 
-Use `PresentationFrame::pointer()` + `PointerObservation::pick_in(frame.last_presented())` (or `PointerButtonEvent::pick()` for click-time accuracy) to convert cursor positions through the active `Camera2d` and `Visibility2d`:
+Use `PresentationFrame::pointer()` + `PointerObservation::pick_in(frame.last_presented())` (or `PointerButtonEvent::pick()` for click-time accuracy) to convert cursor positions through the active `Camera2d` and `Visibility2d`. Note that `frame.last_presented()` is `None` on tick 0 (`Pick2d::Unavailable`), so fall back to `camera.screen_to_world(...)` when aiming must work before the first presented frame. Read back camera state with `camera.position()`, `camera.rotation()`, and `camera.zoom()`:
 
 ```rust
 use gamorama5000_engine::{MouseButton, viewport::Pick2d};
 
-if let Some(pointer) = frame.pointer()
-    && let Pick2d::Inside { world } = pointer.pick_in(frame.last_presented())
-{
-    // `world` is presentation world space (Y-down). For Y-up physics at `ppm` px/m:
-    let _physics_aim = [world[0] / ppm, -world[1] / ppm];
+if let Some(pointer) = frame.pointer() {
+    let world = match pointer.pick_in(frame.last_presented()) {
+        Pick2d::Inside { world } => Some(world),
+        _ => frame.metrics().and_then(|m| {
+            let [w, h] = m.logical_size();
+            camera.screen_to_world(pointer.logical().0, (w as f32, h as f32))
+        }),
+    };
+    if let Some(world) = world {
+        // `world` is presentation world space (Y-down). For Y-up physics at `ppm` px/m:
+        let _physics_aim = [world[0] / ppm, -world[1] / ppm];
+    }
 }
 for ev in frame.pointer_button_events() {
     if ev.pressed && ev.button == MouseButton::Left
@@ -180,29 +187,50 @@ for ev in frame.pointer_button_events() {
         let _click_world = world;
     }
 }
-// Direct conversion with a known `Camera2d` in `LegacyLogical` mode:
-// camera.screen_to_world([cx, cy], (width as f32, height as f32))
 ```
 
-### Text & Fonts (`text` feature)
+### Text, Fonts (`text` feature), & UI Choice
 
-The engine does not embed a default font—supply your own static single-face `.ttf` via `Fonts::load` (`AssetRoot` + `AssetPath`) or `Fonts::register` (`Arc<[u8]>`):
+The engine does not embed a default font—supply your own static single-face `.ttf` via `Fonts::load` (`AssetRoot` + `AssetPath`) or `Fonts::register` (`Arc<[u8]>`). Use `TextLayout::anchor_in(...)` to center or align text inside HUD/button rectangles:
 
 ```rust
 use std::sync::Arc;
 use gamorama5000_engine::{
     Color,
-    assets::{AssetPath, AssetRoot},
-    text::{Fonts, HorizontalAlign, TextStyle},
+    text::{Fonts, HorizontalAlign, TextStyle, VerticalAlign},
 };
 
 let mut fonts = Fonts::new();
 let font = fonts.register(Arc::from(ttf_bytes), 0)?; // or: fonts.load(&root, AssetPath::new("fonts/ui.ttf")?, 0)?
-let label = fonts.layout(font, "SCORE 1250", TextStyle { size: 20.0, line_align: HorizontalAlign::Start })?;
-frame.overlay().draw_layout(&label, [16.0, 16.0], Color::WHITE)?;
+let label = fonts.layout(font, "START", TextStyle { size: 20.0, line_align: HorizontalAlign::Center })?;
+let btn_rect = [380.0, 260.0, 200.0, 48.0];
+let anchor = label.anchor_in(btn_rect, HorizontalAlign::Center, VerticalAlign::Middle)?;
+frame.overlay().fill_rectangle(btn_rect[0], btn_rect[1], btn_rect[2], btn_rect[3], Color::rgba(0.15, 0.2, 0.3, 1.0));
+frame.overlay().draw_layout(&label, anchor, Color::WHITE)?;
 ```
 
-- Retain `TextLayout` for static strings; cloning is cheap (`Arc`-backed). `HeadlessRenderer::capture_frame` flushes all pending glyphs on the first capture without needing warm-up frames.
+- Retain `TextLayout` for static strings; cloning is cheap (`Arc`-backed). `HeadlessRenderer::capture_frame` flushes all pending glyphs on the first capture without warm-up frames.
+- **UI choice:** For lightweight game HUDs, menus, and a handful of clickable buttons, manual `frame.overlay()` rectangles + `label.anchor_in(...)` + `InputState` hit-testing is simplest and zero-ceremony. Reach for `gamorama5000_engine::ui` (`WidgetTree` + GCSS stylesheets) when you need focus management, text inputs, scrolling containers, tabs, or popups.
+
+### Sprites (Shared Native & Headless Pattern)
+
+Use `AppBuilder::try_with_textures` (accepts any `Display` error such as `Box<dyn Error>`) to share one startup initializer across native windows and headless captures:
+
+```rust
+use gamorama5000_engine::{AppBuilder, HeadlessRenderer, TextureFilter, WindowConfig, presentation::PresentationConfig};
+
+let builder = AppBuilder::new(WindowConfig { title: "Sprites".into(), width: 640, height: 360 })
+    .presentation(PresentationConfig::default())
+    .try_with_textures(|textures| -> Result<_, Box<dyn std::error::Error>> {
+        let hero = textures.create_rgba8([2, 2], &[255; 16], TextureFilter::Nearest)?;
+        Ok(hero)
+    });
+// Native:   builder.run_interactive(update)?;
+// Headless: let mut renderer = HeadlessRenderer::new()?;
+//           let mut app = builder.build_headless_with_renderer(&mut renderer, update)?;
+```
+
+- `HeadlessRenderer::texture_registry()` is idempotent—calling it multiple times reuses the same `TextureStore` and preserves earlier `TextureHandle`s. If using `build_headless` + manual registration on `renderer.texture_registry()?`, call `app.bind_textures(&renderer)` before stepping.
 
 ## 4. Headless Testing & Visual Verification Loop
 
@@ -210,11 +238,13 @@ Drive deterministic gameplay without a window using `build_headless` + `InputScr
 
 ```rust
 use gamorama5000_engine::{
-    AppBuilder, Color, HeadlessRenderer, InputScript, Key, WindowConfig,
+    AppBuilder, Color, HeadlessRenderer, InputScript, Key, MouseButton, WindowConfig,
     presentation::PresentationConfig,
 };
 
-let script = InputScript::new().key_hold(0, 30, Key::D).key_down(35, Key::Space).key_up(36, Key::Space);
+let script = InputScript::new()
+    .key_hold(0, 30, Key::D)
+    .mouse_click(35, 160.0, 90.0, MouseButton::Left);
 let mut app = AppBuilder::new(WindowConfig { title: "Headless Verify".into(), width: 320, height: 180 })
     .update_rate_hz(60)?
     .presentation(PresentationConfig::default())
@@ -236,7 +266,7 @@ let _center_px = captured.pixel(160, 90);
 captured.save_png("target/verify_tick_60.png")?;
 ```
 
-- `build_headless` / `run_headless` are pure CPU (no window, no GPU); `build_headless` rejects `.with_textures(...)` cleanly—register sprites directly on `renderer.texture_registry()?` and call `app.bind_textures(&renderer)` if testing textured draws.
+- `build_headless` / `run_headless` are pure CPU (no window, no GPU) and reject `.with_textures(...)` / `.try_with_textures(...)`; use `build_headless_with_renderer(&mut renderer, update)` when testing sprite-backed apps. Use `InputScript::mouse_click(tick, x, y, button)` to click overlay buttons in one step.
 
 ## 5. Declarative `scene/json` (Bidirectional)
 
@@ -273,8 +303,12 @@ Requires Cargo feature `scene-json`. Import `JsonMap`, `JsonNumber`, and `JsonVa
 
 Round-trip workflow (`gamorama5000_engine::scene::{json, physics}`):
 
-- **Load:** `parse_json(bytes, limits)` (or `read_json(path, limits)`) → `instantiate_physics(&doc, &codecs, PhysicsSceneConfig::default())`.
-- **Save live state:** `encode_physics_json_scene(&instance, &codecs, SceneLimits::default())` (or `codecs.encode_instance(&scene_instance, limits)` for pure ECS) → `encode_json(&doc, limits)` (pretty, sorted keys) or `encode_json_compact(&doc, limits)` (compact, sorted keys) → `write_json(path, &doc, limits)`.
+- **Load & run (`PhysicsRuntime2d`):** `parse_json(bytes, limits)` (or `read_json(path, limits)`) → `let mut scene = instantiate_physics(&doc, &codecs, PhysicsSceneConfig::default())?;`. `scene.runtime_mut()` returns `&mut PhysicsRuntime2d`, which manages ECS + physics together:
+  - Step fixed simulation: `runtime.update(dt, false, |_inputs| Ok(()))?;`
+  - Query shapes/rays: `runtime.queries().ray(...)` / `runtime.queries().shape_overlap(...)`
+  - Spawn/despawn coupled entity+body: `let (entity, body) = runtime.spawn_bound(desc, collider)?;` and `runtime.despawn(entity)?;`
+  - Read/update `u64` tags directly: `runtime.body_user_data(body)?`, `runtime.set_body_user_data(body, tag)?`, `runtime.collider_user_data(col)?`, `runtime.set_collider_user_data(col, tag)?`.
+- **Save live state:** `encode_physics_json_scene(&scene, &codecs, SceneLimits::default())` (or `codecs.encode_instance(&scene_instance, limits)` for pure ECS) → `encode_json(&doc, limits)` (pretty, sorted keys) or `encode_json_compact(&doc, limits)` (compact, sorted keys) → `write_json(path, &doc, limits)`.
 - **Single physics payload:** `decode_json_body(&value)` ↔ `encode_json_body(&authored)`; `AuthoredBody2d::from_world(world, body_id)` snapshots live bodies/colliders + `user_data`.
 
 ## 6. Common Pitfalls

@@ -179,10 +179,16 @@ impl RenderCore {
     }
 
     fn texture_registry(&mut self) -> Result<TextureRegistry<'_>, TextureError> {
-        let sprites = self.sprites.insert(sprites::SpriteRenderer::new(
-            &self.device,
-            self.pipeline_format,
-        )?);
+        if self.sprites.is_none() {
+            self.sprites = Some(sprites::SpriteRenderer::new(
+                &self.device,
+                self.pipeline_format,
+            )?);
+        }
+        let sprites = self
+            .sprites
+            .as_mut()
+            .expect("sprite renderer initialized above");
         Ok(TextureRegistry {
             store: &mut sprites.store,
             device: &self.device,

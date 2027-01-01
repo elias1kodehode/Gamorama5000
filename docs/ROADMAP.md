@@ -165,6 +165,7 @@ remains frozen as a human editor during this phase.
 | 013C — Bidirectional `scene/json` & AI authoring guide | Round-trip `scene/json` encoding (pretty + compact), bidirectional `SceneCodecs`, authored physics `user_data`, live physics scene capture, and concise [AI Game Authoring Guide](AI_GAME_GUIDE.md). | `013C` implemented |
 | 013D — AI dogfooding | Build and verify a complete 2D game through the public API, declarative scenes, and headless visual loop to uncover and close remaining ergonomic gaps. | Completed (standalone dogfooding surfaced 013E items) |
 | 013E — Post-dogfooding polish | Relax yanked `serde` pin (`1.0.230`), add `physics::{CcdConfig2d, ContactTransition}` and `scene::json::JsonMap` re-exports, flush >64 glyphs in single-shot `HeadlessRenderer` captures, and expand [AI Game Authoring Guide](AI_GAME_GUIDE.md). | `013E` implemented |
+| 013F — Cold-start benchmark polish | Idempotent `texture_registry()`, `Color` accessors & `.with_alpha()`, `AppBuilder::try_with_textures` + `build_headless_with_renderer`, `PhysicsRuntime2d` `user_data` forwarding, `Camera2d` getters, `InputScript::mouse_click`, and expanded [AI Game Authoring Guide](AI_GAME_GUIDE.md). | `013F` implemented |
 
 [Windows smoke check](../README.md#manual-windows-smoke-check)
 

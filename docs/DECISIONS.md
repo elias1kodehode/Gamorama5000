@@ -929,6 +929,35 @@ packaging fixes were implemented:
   `sensor_observation_batches`), and `PresentationFrame::pointer()` /
   `Pick2d` screen-to-world aiming.
 
+## 013F Cold-start benchmark ergonomics and native/headless parity
+
+Following the Scrapyard Skirmish cold-start benchmark, seven API, runtime
+parity, and documentation friction items were addressed without adding
+dependencies or changing `ApplicationError`:
+
+- **Idempotent `texture_registry()`:** `RenderCore::texture_registry` now
+  reuses an existing `SpriteRenderer` / `TextureStore` on repeat calls
+  instead of replacing it, preserving all previously issued `TextureHandle`s
+  across `HeadlessRenderer::texture_registry()` calls.
+- **`Color` accessors & `.with_alpha()`:** Expose `pub const fn` accessors
+  `components`, `r`, `g`, `b`, `a` and `Color::with_alpha(f32)` using the
+  same clamping and NaN handling as `Color::rgba`.
+- **Shared native & headless texture startup:** Add
+  `AppBuilder::try_with_textures` (accepting any `Display` error and
+  reporting startup failures via `ApplicationError::GraphicsInitialization`)
+  and `AppBuilder::build_headless_with_renderer` (running startup texture
+  initializers on a `HeadlessRenderer` and binding its texture owner),
+  keeping `with_textures` and CPU-only `build_headless` backward-compatible.
+- **Physics, camera, & scripted-input conveniences:** Forward
+  `body_user_data`, `set_body_user_data`, `collider_user_data`, and
+  `set_collider_user_data` on `PhysicsRuntime2d`; expose `position`,
+  `rotation`, and `zoom` getters on `Camera2d`; add
+  `InputScript::mouse_click(tick, x, y, button)`.
+- **Guide coverage:** Expand [AI Game Authoring Guide](AI_GAME_GUIDE.md)
+  with tick-0 picking fallback, `PhysicsRuntime2d` scene runtime usage,
+  shared native/headless sprites, `TextLayout::anchor_in`, and UI choice
+  guidance.
+
 ## Future proposals
 
 Procedural audio extensions and explicit backend replacement remain
