@@ -1001,6 +1001,29 @@ dependencies or changing `ApplicationError`:
   Re-export `SpriteImage`, `PixelSprite`, `SpriteParseError`, and
   `SpriteCanvas` at crate root.
 
+## 014C Procedural retro SFX synth, silent audio parity, and `ParticleSystem2d`
+
+- **Pure-Rust procedural SFX synth (`sfx.rs`):** Provide `Waveform` (`Sine`,
+  `Square`, `Triangle`, `Sawtooth`, seeded `Noise`) and `SfxSpec` (with
+  `laser`, `jump`, `hit`, `explosion`, `pickup`, and `ui_click` presets,
+  exponential/linear pitch sweeps, attack/decay envelopes, `synthesize_f32`,
+  `synthesize_pcm`, and 44-byte RIFF/WAVE `encode_wav`) unconditionally so
+  sound synthesis works and tests cleanly under `--no-default-features`.
+- **Headless-safe `AudioSystem` parity (`audio.rs`):** Add
+  `AudioSystem::new_silent()`, `AudioSystem::new_or_silent()`,
+  `AudioStatus::Silent`, `AudioSystem::load_sfx(&SfxSpec)`, and in-memory
+  16-bit PCM `AudioSystem::load_wav_bytes` (working under `--features audio`
+  without `audio-files` or audio hardware). Preserve `AudioSystem::disabled()`'s
+  existing `AudioError::Unavailable` playback contract while letting games
+  share one struct across native and headless runs.
+- **Deterministic 2D particle bursts (`particles.rs`):** Add bounded
+  `ParticleSystem2d` (`new(max_particles, seed)`, `emit_burst`, `update`,
+  `draw(&mut DrawLayer2d)`, `draw_legacy(&mut Draw2d)`, `active_count`,
+  `clear`) and `ParticleBurstConfig` (`sparks`, `explosion`, `puff`) using a
+  seeded deterministic PRNG and swap-remove expiration. Re-export `Waveform`,
+  `SfxSpec`, `ParticleShape`, `ParticleBurstConfig`, and `ParticleSystem2d`
+  at crate root.
+
 ## Future proposals
 
 Procedural audio extensions and explicit backend replacement remain

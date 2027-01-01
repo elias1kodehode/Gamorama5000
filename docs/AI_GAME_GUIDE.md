@@ -289,6 +289,49 @@ let badge_tex = canvas.into_image().upload(textures, TextureFilter::Linear)?;
 
 - External PNG cleanup: load via `SpriteImage::from_decoded_png(&decode_png(bytes)?)` (`asset-png` feature), call `img.flood_fill_transparent_from_corners(tolerance)` to strip solid backgrounds, and `img.trim_transparent()` to crop empty margins.
 
+### Procedural Retro SFX & Headless-Safe Audio
+
+Synthesize crisp deterministic retro SFX with `SfxSpec` (available even under `--no-default-features`), and pair with `AudioSystem::new_or_silent()` / `AudioSystem::new_silent()` (under the `audio` feature) so native runs play sound and headless tests run cleanly with zero `Option<AudioSystem>` boilerplate:
+
+```rust
+use gamorama5000_engine::SfxSpec;
+#[cfg(feature = "audio")]
+use gamorama5000_engine::audio::{AudioSystem, PlayOptions};
+
+// Presets: SfxSpec::laser(), jump(), hit(), explosion(), pickup(), ui_click()
+// Custom:  SfxSpec { waveform: Waveform::Sawtooth, ..SfxSpec::laser() }
+#[cfg(feature = "audio")]
+{
+    let mut audio = AudioSystem::new_or_silent()?; // headless tests: AudioSystem::new_silent()?
+    let laser = audio.load_sfx(&SfxSpec::laser())?;
+    let hit = audio.load_sfx(&SfxSpec::hit())?;
+    let _ = audio.play(laser, PlayOptions::default());
+    let _ = audio.play(hit, PlayOptions { gain: 0.7, pan: -0.3, ..PlayOptions::default() });
+    audio.poll(); // call once per tick to reclaim finished voices
+}
+```
+
+- `SfxSpec::synthesize_pcm(44_100)` produces mono `Vec<i16>` and `SfxSpec::encode_wav(44_100)` produces standard RIFF/WAVE bytes (also accepted by `audio.load_wav_bytes(&wav, SoundClass::Effect)`).
+
+### 2D Particle Bursts (`ParticleSystem2d`)
+
+Emit bounded, deterministic radial or directional particle bursts with zero external dependencies:
+
+```rust
+use gamorama5000_engine::{Color, ParticleBurstConfig, ParticleSystem2d};
+
+let mut particles = ParticleSystem2d::new(256, 1337);
+particles.emit_burst([0.0, 0.0], &ParticleBurstConfig::explosion());
+particles.emit_burst([24.0, -8.0], &ParticleBurstConfig::sparks(Color::rgba(0.3, 0.9, 1.0, 1.0)));
+
+// Inside update(state, dt, input, frame):
+particles.update(dt.as_secs_f64());
+let mut world = frame.world();
+particles.draw(&mut world);
+```
+
+- Presets: `ParticleBurstConfig::explosion()`, `ParticleBurstConfig::sparks(color)`, `ParticleBurstConfig::puff(color)`. Set `angle_min`/`angle_max` to a narrow cone for thrusters or directional impact sparks.
+
 ## 4. Headless Testing & Visual Verification Loop
 
 Drive deterministic gameplay without a window using `build_headless` + `InputScript`, then opt into GPU rendering and PNG export via `HeadlessRenderer` + `capture_frame` (enable feature `asset-png` for `to_png_bytes` / `save_png`):

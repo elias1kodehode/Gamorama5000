@@ -86,6 +86,8 @@ impl Default for PlayOptions {
 pub enum AudioStatus {
     /// Native output initialized. Use `AudioSystem::native_health` for availability.
     Native,
+    /// Headless silent no-op output: load and play calls succeed without audio hardware.
+    Silent,
     Disabled,
     Closing,
     Closed,
@@ -220,9 +222,19 @@ impl SoundRecord {
 
 type SoundStore = Slots<SoundRecord, SOUND_LIMIT>;
 
+enum VoiceBackend {
+    Kira {
+        control: StaticSoundHandle,
+        lifetime: Weak<()>,
+    },
+    Silent {
+        paused: bool,
+        looping: bool,
+    },
+}
+
 struct VoiceRecord {
-    control: StaticSoundHandle,
-    lifetime: Weak<()>,
+    backend: VoiceBackend,
     class: SoundClass,
     stopped: bool,
     pause_requested: bool,
@@ -232,11 +244,16 @@ type VoiceStore = Slots<VoiceRecord, VOICE_LIMIT>;
 
 impl VoiceRecord {
     fn visible(&self) -> bool {
-        !self.stopped
-            && !matches!(
-                self.control.state(),
+        if self.stopped {
+            return false;
+        }
+        match &self.backend {
+            VoiceBackend::Kira { control, .. } => !matches!(
+                control.state(),
                 PlaybackState::Stopped | PlaybackState::Stopping
-            )
+            ),
+            VoiceBackend::Silent { .. } => true,
+        }
     }
 }
 
@@ -245,6 +262,7 @@ enum Output {
     Native(Box<native::Native>),
     #[cfg(test)]
     Headless(Box<mix::Mixer<tests::Capture>>),
+    Silent,
     Disabled,
 }
 
@@ -260,7 +278,7 @@ impl Output {
                 .native
                 .as_ref()
                 .map(|control| control.health),
-            Self::Disabled => None,
+            Self::Silent | Self::Disabled => None,
         }
     }
 
@@ -277,7 +295,7 @@ impl Output {
                     ShutdownStatus::Complete
                 }
             }
-            Self::Disabled => {
+            Self::Silent | Self::Disabled => {
                 let _ = timeout;
                 ShutdownStatus::Complete
             }
@@ -299,7 +317,7 @@ impl Output {
                     health::drain_errors(report, control.dropped, || control.errors.pop_front());
                 }
             }
-            Self::Disabled => {
+            Self::Silent | Self::Disabled => {
                 let _ = report;
             }
         }
@@ -311,7 +329,7 @@ impl Output {
             Self::Native(session) => Some(&mut session.mixer.tracks),
             #[cfg(test)]
             Self::Headless(session) => Some(&mut session.tracks),
-            Self::Disabled => None,
+            Self::Silent | Self::Disabled => None,
         }
     }
 
@@ -321,7 +339,7 @@ impl Output {
             Self::Native(session) => session.mixer.set_level(group, gain),
             #[cfg(test)]
             Self::Headless(session) => session.set_level(group, gain),
-            Self::Disabled => {
+            Self::Silent | Self::Disabled => {
                 let _ = (group, gain);
             }
         }
@@ -369,6 +387,20 @@ impl AudioSystem {
         Ok(system)
     }
 
+    /// Opens the default device, falling back to [`Self::new_silent`] if no
+    /// native audio output device is available.
+    pub fn new_or_silent() -> Result<Self, AudioError> {
+        Self::open().or_else(|_| Self::new_silent())
+    }
+
+    /// Creates a headless silent audio system that accepts sound loading and
+    /// playback calls as clean no-ops without opening any OS audio device.
+    pub fn new_silent() -> Result<Self, AudioError> {
+        let mut system = Self::disabled()?;
+        system.output = Output::Silent;
+        Ok(system)
+    }
+
     /// Creates a headless asset owner. Playback returns Unavailable.
     pub fn disabled() -> Result<Self, AudioError> {
         let owner = slots::owner()?;
@@ -412,6 +444,7 @@ impl AudioSystem {
             Output::Native(_) => AudioStatus::Native,
             #[cfg(test)]
             Output::Headless(_) => AudioStatus::Headless,
+            Output::Silent => AudioStatus::Silent,
             Output::Disabled => AudioStatus::Disabled,
         }
     }
@@ -453,6 +486,25 @@ impl AudioSystem {
             },
         );
         Ok(SoundHandle(id))
+    }
+
+    /// Synthesizes a procedural [`crate::SfxSpec`] at 44,100 Hz mono and
+    /// registers it as a [`SoundClass::Effect`].
+    pub fn load_sfx(&mut self, spec: &crate::SfxSpec) -> Result<SoundHandle, AudioError> {
+        const SFX_SAMPLE_RATE: u32 = 44_100;
+        let samples = spec.synthesize_f32(SFX_SAMPLE_RATE);
+        self.insert_pcm(SFX_SAMPLE_RATE, 1, &samples, SoundClass::Effect)
+    }
+
+    /// Decodes uncompressed 16-bit PCM RIFF/WAVE bytes (mono or stereo) in
+    /// memory without requiring the `audio-files` feature or filesystem access.
+    pub fn load_wav_bytes(
+        &mut self,
+        wav_bytes: &[u8],
+        class: SoundClass,
+    ) -> Result<SoundHandle, AudioError> {
+        let (rate, channels, samples) = parse_pcm16_wav(wav_bytes)?;
+        self.insert_pcm(rate, channels, &samples, class)
     }
 
     pub fn sound_info(&mut self, handle: SoundHandle) -> Result<SoundInfo, AudioError> {
@@ -501,11 +553,45 @@ impl AudioSystem {
         validate_rate(options.rate)?;
         validate_pan(options.pan)?;
         self.maintain();
-        let sound = self.live_sound(handle)?;
-        let class = sound.class;
+        let (class, sample_rate, frames) = {
+            let sound = self.live_sound(handle)?;
+            (
+                sound.class,
+                sound.samples.rate,
+                sound.samples.frames.clone(),
+            )
+        };
+        if matches!(self.output, Output::Silent) {
+            if self.occupied_voices(class) >= class.voice_limit() {
+                // Reclaim finished/one-shot silent voices so long headless runs
+                // firing many SFX never hit spurious voice-slot exhaustion.
+                self.voices.retain(|voice| {
+                    voice.class != class
+                        || matches!(voice.backend, VoiceBackend::Silent { looping: true, .. })
+                            && !voice.stopped
+                });
+            }
+            if self.occupied_voices(class) >= class.voice_limit() {
+                return Err(AudioError::Capacity("voice class"));
+            }
+            let id = self.voices.reserve()?;
+            self.voices.insert(
+                id,
+                VoiceRecord {
+                    backend: VoiceBackend::Silent {
+                        paused: false,
+                        looping: options.looping,
+                    },
+                    class,
+                    stopped: false,
+                    pause_requested: false,
+                },
+            );
+            return Ok(VoiceHandle(id));
+        }
         let data = StaticSoundData {
-            sample_rate: sound.samples.rate,
-            frames: sound.samples.frames.clone(),
+            sample_rate,
+            frames,
             settings: StaticSoundSettings::new()
                 .volume(db(options.gain))
                 .playback_rate(options.rate)
@@ -539,8 +625,7 @@ impl AudioSystem {
         self.voices.insert(
             id,
             VoiceRecord {
-                control,
-                lifetime,
+                backend: VoiceBackend::Kira { control, lifetime },
                 class,
                 stopped: false,
                 pause_requested: false,
@@ -551,10 +636,16 @@ impl AudioSystem {
 
     pub fn voice_state(&mut self, handle: VoiceHandle) -> Result<VoiceState, AudioError> {
         let voice = self.live_voice(handle)?;
+        let (paused, position_seconds) = match &voice.backend {
+            VoiceBackend::Kira { control, .. } => {
+                (control.state() == PlaybackState::Paused, control.position())
+            }
+            VoiceBackend::Silent { paused, .. } => (*paused, 0.0),
+        };
         Ok(VoiceState {
-            paused: voice.control.state() == PlaybackState::Paused,
+            paused,
             pause_requested: voice.pause_requested,
-            position_seconds: voice.control.position(),
+            position_seconds,
         })
     }
 
@@ -567,39 +658,49 @@ impl AudioSystem {
     /// Invalidates the external voice handle as soon as stop is requested.
     pub fn stop(&mut self, handle: VoiceHandle) -> Result<(), AudioError> {
         let voice = self.live_voice(handle)?;
-        voice.control.stop(Tween::default());
+        if let VoiceBackend::Kira { control, .. } = &mut voice.backend {
+            control.stop(Tween::default());
+        }
         voice.stopped = true;
         Ok(())
     }
 
     pub fn set_gain(&mut self, handle: VoiceHandle, gain: f32) -> Result<(), AudioError> {
         validate_gain(gain)?;
-        self.live_voice(handle)?
-            .control
-            .set_volume(db(gain), Tween::default());
+        if let VoiceBackend::Kira { control, .. } = &mut self.live_voice(handle)?.backend {
+            control.set_volume(db(gain), Tween::default());
+        }
         Ok(())
     }
 
     pub fn set_rate(&mut self, handle: VoiceHandle, rate: f64) -> Result<(), AudioError> {
         validate_rate(rate)?;
-        self.live_voice(handle)?
-            .control
-            .set_playback_rate(rate, Tween::default());
+        if let VoiceBackend::Kira { control, .. } = &mut self.live_voice(handle)?.backend {
+            control.set_playback_rate(rate, Tween::default());
+        }
         Ok(())
     }
 
     pub fn set_pan(&mut self, handle: VoiceHandle, pan: f32) -> Result<(), AudioError> {
         validate_pan(pan)?;
-        self.live_voice(handle)?
-            .control
-            .set_panning(pan, Tween::default());
+        if let VoiceBackend::Kira { control, .. } = &mut self.live_voice(handle)?.backend {
+            control.set_panning(pan, Tween::default());
+        }
         Ok(())
     }
 
     pub fn set_looping(&mut self, handle: VoiceHandle, looping: bool) -> Result<(), AudioError> {
-        self.live_voice(handle)?
-            .control
-            .set_loop_region(looping.then_some(kira::sound::Region::from(..)));
+        match &mut self.live_voice(handle)?.backend {
+            VoiceBackend::Kira { control, .. } => {
+                control.set_loop_region(looping.then_some(kira::sound::Region::from(..)));
+            }
+            VoiceBackend::Silent {
+                looping: silent_loop,
+                ..
+            } => {
+                *silent_loop = looping;
+            }
+        }
         Ok(())
     }
 
@@ -682,16 +783,26 @@ impl AudioSystem {
             }
         }
         self.voices.retain(|voice| {
-            let keep = voice.lifetime.strong_count() != 0;
+            let keep = match &voice.backend {
+                VoiceBackend::Kira { lifetime, .. } => lifetime.strong_count() != 0,
+                VoiceBackend::Silent { looping, .. } => *looping && !voice.stopped,
+            };
             report.reclaimed_voices += usize::from(!keep);
             keep
         });
         self.reclaim_sounds(&mut report);
         for voice in self.voices.iter_mut().filter(|voice| voice.visible()) {
-            match (voice.pause_requested, voice.control.state()) {
-                (true, PlaybackState::Playing) => voice.control.pause(Tween::default()),
-                (false, PlaybackState::Paused) => voice.control.resume(Tween::default()),
-                _ => {}
+            match &mut voice.backend {
+                VoiceBackend::Kira { control, .. } => {
+                    match (voice.pause_requested, control.state()) {
+                        (true, PlaybackState::Playing) => control.pause(Tween::default()),
+                        (false, PlaybackState::Paused) => control.resume(Tween::default()),
+                        _ => {}
+                    }
+                }
+                VoiceBackend::Silent { paused, .. } => {
+                    *paused = voice.pause_requested;
+                }
             }
         }
         report
@@ -815,6 +926,63 @@ fn validate_rate(rate: f64) -> Result<(), AudioError> {
     } else {
         Err(AudioError::InvalidPlayback("rate must be in [0.25, 4]"))
     }
+}
+
+fn parse_pcm16_wav(bytes: &[u8]) -> Result<(u32, u8, Vec<f32>), AudioError> {
+    if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return Err(AudioError::InvalidPcm("expected RIFF/WAVE header"));
+    }
+    let mut offset = 12usize;
+    let mut fmt_info: Option<(u16, u16, u32, u16)> = None;
+    let mut data_slice: Option<&[u8]> = None;
+    while offset + 8 <= bytes.len() {
+        let id = &bytes[offset..offset + 4];
+        let size = u32::from_le_bytes([
+            bytes[offset + 4],
+            bytes[offset + 5],
+            bytes[offset + 6],
+            bytes[offset + 7],
+        ]) as usize;
+        let payload_start = offset + 8;
+        let payload_end = payload_start
+            .checked_add(size)
+            .filter(|&end| end <= bytes.len())
+            .ok_or(AudioError::InvalidPcm("truncated WAV chunk"))?;
+        let chunk = &bytes[payload_start..payload_end];
+        if id == b"fmt " && chunk.len() >= 16 {
+            let format = u16::from_le_bytes([chunk[0], chunk[1]]);
+            let channels = u16::from_le_bytes([chunk[2], chunk[3]]);
+            let rate = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+            let bits = u16::from_le_bytes([chunk[14], chunk[15]]);
+            fmt_info = Some((format, channels, rate, bits));
+        } else if id == b"data" {
+            data_slice = Some(chunk);
+            break;
+        }
+        // WAV chunks are word-aligned (padded to even byte count).
+        offset = payload_end.saturating_add(size & 1);
+    }
+    let (format, channels, rate, bits) =
+        fmt_info.ok_or(AudioError::InvalidPcm("WAV missing fmt chunk"))?;
+    if format != 1 || bits != 16 || !(1..=2).contains(&channels) {
+        return Err(AudioError::InvalidPcm(
+            "WAV must be uncompressed 16-bit mono or stereo PCM",
+        ));
+    }
+    let data = data_slice.ok_or(AudioError::InvalidPcm("WAV missing data chunk"))?;
+    if !data.len().is_multiple_of(2 * usize::from(channels)) {
+        return Err(AudioError::InvalidPcm("incomplete PCM16 WAV sample frame"));
+    }
+    let samples: Vec<f32> = data
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&pair| {
+            let raw = i16::from_le_bytes(pair);
+            (f32::from(raw) / 32_768.0).clamp(-1.0, 1.0)
+        })
+        .collect();
+    Ok((rate, channels as u8, samples))
 }
 
 fn manager_settings<B: Backend>() -> AudioManagerSettings<B>

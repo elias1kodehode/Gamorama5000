@@ -134,8 +134,10 @@ impl AudioSystem {
     ) -> Result<(), AudioError> {
         let levels = listener.levels(source)?;
         let voice = self.live_voice(voice)?;
-        voice.control.set_volume(db(levels.gain), Tween::default());
-        voice.control.set_panning(levels.pan, Tween::default());
+        if let super::VoiceBackend::Kira { control, .. } = &mut voice.backend {
+            control.set_volume(db(levels.gain), Tween::default());
+            control.set_panning(levels.pan, Tween::default());
+        }
         Ok(())
     }
 }

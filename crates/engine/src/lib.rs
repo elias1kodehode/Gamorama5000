@@ -7,12 +7,14 @@ pub mod audio;
 mod drawing;
 pub mod ecs;
 mod input;
+pub mod particles;
 pub mod physics;
 pub mod presentation;
 #[cfg(feature = "profiling")]
 pub mod profiling;
 mod rendering;
 pub mod scene;
+pub mod sfx;
 pub mod sprite_kit;
 #[cfg(feature = "text")]
 pub mod text;
@@ -37,7 +39,9 @@ pub use input::{
     KeyTransition, Modifiers, MouseButton, PointerLocation, ScriptAction, ScrollPhase, WheelDelta,
     WheelEvent, WheelPosition,
 };
+pub use particles::{ParticleBurstConfig, ParticleShape, ParticleSystem2d};
 pub use rendering::{CaptureError, CapturedFrame, HeadlessRenderer};
+pub use sfx::{SfxSpec, Waveform};
 pub use sprite_kit::{PixelSprite, SpriteCanvas, SpriteImage, SpriteParseError};
 pub use texture::{TextureError, TextureFilter, TextureHandle, TextureRegistry};
 pub use timing::RedrawRate;

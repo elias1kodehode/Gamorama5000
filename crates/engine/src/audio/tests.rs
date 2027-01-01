@@ -466,3 +466,54 @@ fn native_drop_retains_protection_and_blocks_replacement() {
     );
     println!("partial track initialization held the native permit until confirmed worker exit");
 }
+
+#[test]
+fn silent_audio_loads_sfx_and_wav_bytes_and_plays_without_hardware() {
+    use crate::SfxSpec;
+
+    let mut audio = AudioSystem::new_silent().unwrap();
+    assert_eq!(audio.status(), AudioStatus::Silent);
+
+    let laser = audio.load_sfx(&SfxSpec::laser()).unwrap();
+    let info = audio.sound_info(laser).unwrap();
+    assert_eq!(info.class, SoundClass::Effect);
+    assert_eq!(info.sample_rate, 44_100);
+    assert!(info.frames > 0);
+
+    let wav = SfxSpec::pickup().encode_wav(22_050);
+    let pickup = audio.load_wav_bytes(&wav, SoundClass::Effect).unwrap();
+    assert_eq!(audio.sound_info(pickup).unwrap().sample_rate, 22_050);
+    assert!(
+        audio
+            .load_wav_bytes(b"not a wav", SoundClass::Effect)
+            .is_err()
+    );
+
+    // Voice controls validate and succeed cleanly on silent output.
+    let v = audio.play(laser, PlayOptions::default()).unwrap();
+    audio.set_gain(v, 0.5).unwrap();
+    audio.set_pan(v, -0.25).unwrap();
+    audio.set_rate(v, 1.25).unwrap();
+    assert!(audio.set_gain(v, 2.0).is_err());
+    audio.set_paused(v, true).unwrap();
+    assert!(audio.voice_state(v).unwrap().pause_requested);
+    audio.stop(v).unwrap();
+    assert!(matches!(audio.voice_state(v), Err(AudioError::StaleHandle)));
+
+    // Firing many one-shot SFX in a headless loop never hits spurious voice exhaustion.
+    for _ in 0..64 {
+        audio.play(pickup, PlayOptions::default()).unwrap();
+    }
+    let report = audio.poll();
+    assert!(report.reclaimed_voices > 0);
+    assert_eq!(audio.occupied_voices(SoundClass::Effect), 0);
+
+    // Looping silent voice stays alive across poll until stopped.
+    let music_voice = audio.play(laser, looping()).unwrap();
+    audio.poll();
+    assert_eq!(audio.occupied_voices(SoundClass::Effect), 1);
+    audio.stop(music_voice).unwrap();
+    audio.poll();
+    assert_eq!(audio.occupied_voices(SoundClass::Effect), 0);
+    assert_eq!(audio.shutdown(Duration::ZERO), ShutdownStatus::Complete);
+}

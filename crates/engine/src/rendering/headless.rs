@@ -1098,4 +1098,80 @@ mod tests {
             "frame 1 center should be cyan: {center1:?}"
         );
     }
+
+    #[test]
+    fn headless_particle_burst_renders_visible_pixels_then_clears_after_expiry() {
+        use crate::{ParticleBurstConfig, ParticleSystem2d};
+
+        let mut renderer = match HeadlessRenderer::new() {
+            Ok(renderer) => renderer,
+            Err(CaptureError::AdapterUnavailable(_)) => return,
+            Err(err) => panic!("unexpected headless renderer error: {err}"),
+        };
+
+        let mut system = ParticleSystem2d::new(64, 123);
+        let cfg = ParticleBurstConfig {
+            count: 24,
+            speed_min: 10.0,
+            speed_max: 35.0,
+            lifetime_min: 0.15,
+            lifetime_max: 0.25,
+            size_start: 8.0,
+            size_end: 4.0,
+            color_start: Color::rgba(1.0, 0.9, 0.1, 1.0),
+            color_end: Color::rgba(1.0, 0.2, 0.0, 0.0),
+            ..ParticleBurstConfig::explosion()
+        };
+        system.emit_burst([0.0, 0.0], &cfg);
+
+        let mut app = AppBuilder::new(WindowConfig {
+            title: "Particle Burst".into(),
+            width: 64,
+            height: 64,
+        })
+        .update_rate_hz(60)
+        .expect("60 Hz")
+        .presentation(PresentationConfig {
+            background: Color::rgba(0.0, 0.0, 0.0, 1.0),
+            ..PresentationConfig::default()
+        })
+        .with_state(system)
+        .build_headless(|particles, dt, _input, frame| {
+            particles.update(dt.as_secs_f64());
+            let mut world = frame.world();
+            particles.draw(&mut world);
+        })
+        .expect("build particle app");
+
+        // After 3 ticks (~0.05s), bright yellow/orange particles must be visible.
+        app.step_ticks(3);
+        assert!(app.state().active_count() > 0);
+        let mid = app.capture_frame(&mut renderer).expect("capture mid-burst");
+        let lit_mid = mid
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| px[0] > 100)
+            .count();
+        assert!(lit_mid > 0, "expected visible particle pixels mid-burst");
+
+        // After 30 more ticks (~0.55s total), all particles expire and screen returns to black.
+        app.step_ticks(30);
+        assert_eq!(app.state().active_count(), 0);
+        let end = app
+            .capture_frame(&mut renderer)
+            .expect("capture post-expiry");
+        let lit_end = end
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| px[0] > 10 || px[1] > 10 || px[2] > 10)
+            .count();
+        assert_eq!(
+            lit_end, 0,
+            "expected black background after particle expiry"
+        );
+    }
 }
