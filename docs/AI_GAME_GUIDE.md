@@ -270,7 +270,55 @@ if !ui.consumed_pointer() && input.is_mouse_button_pressed(MouseButton::Left) {
 }
 ```
 
-- **UI choice (`OverlayUi` vs `WidgetTree`):** Use `OverlayUi` for game HUDs, meters, and modal menus (Title / Pause / Game Over). Reach for `gamorama5000_engine::ui` (`WidgetTree` + GCSS stylesheets) when you need text input fields, keyboard focus traversal, scrolling containers, tabs, popups, or editor layouts.
+- **UI choice (`OverlayUi` vs `WidgetTree`):** Use `OverlayUi` for quick HUDs, meters, and pause/title overlays. Use `UiScreen` / `WidgetTree` + `dark_theme_stylesheet()` when you need text inputs, keyboard focus/Tab navigation, checkboxes, or scrollable lists.
+
+### Retained UI Screens (`UiScreen` / `WidgetTree` + `dark_theme_stylesheet`)
+
+For richer forms, settings menus, text fields, toggles, and scrollable lists, build once with `UiScreen` (or `UiBuilder::new(&mut tree)` + `dark_theme_stylesheet()`) and drive routing, layout, and painting in one line per tick:
+
+```rust
+use gamorama5000_engine::{Key, MouseButton, UiScreen};
+
+// Setup (once, with `features = ["builtin-font"]`; or `UiScreen::with_dark_theme(font, fonts)`):
+let mut screen = UiScreen::with_builtin_dark()?;
+let mut name_field = None;
+let mut invert_toggle = None;
+let mut apply_btn = None;
+let mut back_btn = None;
+
+screen.build().card_sized("settings", 380.0, 270.0, |ui| {
+    ui.title("Settings");
+    ui.label("Callsign");
+    name_field = Some(ui.text_field("name", "Pilot", 32));
+    invert_toggle = Some(ui.checkbox("invert", "Invert Y-Axis", false));
+    ui.row("actions", |ui| {
+        apply_btn = Some(ui.primary_button("apply", "Apply"));
+        back_btn = Some(ui.button("back", "Back"));
+    });
+});
+let (name_field, invert_toggle, apply_btn, back_btn) =
+    (name_field.unwrap(), invert_toggle.unwrap(), apply_btn.unwrap(), back_btn.unwrap());
+
+// Per tick (use `update_and_draw_interactive(frame, input, window)` in native apps for IME/clipboard):
+let ui_report = screen.update_and_draw(frame, input);
+if ui_report.was_activated(apply_btn) {
+    let callsign = screen.field_text(name_field).unwrap_or("");
+    let invert_y = screen.is_checked(invert_toggle);
+    game.apply_settings(callsign, invert_y);
+}
+if ui_report.was_activated(back_btn) {
+    game.show_settings = false;
+}
+if !ui_report.consumed_pointer && input.is_mouse_button_pressed(MouseButton::Left) {
+    game.fire_weapon();
+}
+if !ui_report.consumed_keyboard && input.is_key_down(Key::W) {
+    game.move_forward();
+}
+```
+
+- Built-in GCSS classes in `DARK_THEME_GCSS` / `dark_theme_stylesheet()`: `.scrim`, `.card`, `.panel`, `.column`, `.row`, `.title`, `.label`, `.subtitle`, `.btn`, `.btn-primary`, `.btn-danger`, `.field`, `.toggle` (`checkbox`), `.scroll-list`, `.list-item`. `:root` uses `pointer-events: none` so clicks outside floating cards pass through to the world; wrap a card in `ui.scrim("modal", |ui| { ... })` or call `screen.set_modal(Some(card))` to block all background clicks.
+- Callers managing `WidgetTree` and `WidgetPainter` directly can use `UiBuilder::new(&mut tree)` and `tree.drive_presentation(frame, input, &mut painter)`.
 
 ### Sprites (Shared Native & Headless Pattern)
 

@@ -1076,6 +1076,30 @@ run, five concrete packaging, schema, and ergonomic items were resolved:
   (`if !ui.consumed_pointer()`), while keeping `ui::ButtonResponse`,
   `WidgetTree`, and GCSS intact for complex forms and editor UIs.
 
+## 015B Retained UI dark-mode GCSS preset, fluent `UiBuilder`, and `PresentationFrame` driver
+
+- **Built-in GCSS dark-mode preset (`ui/presets.rs`):** Add validated
+  `DARK_THEME_GCSS` and `dark_theme_stylesheet()` harmonized with
+  `OverlayTheme::dark()` (using custom properties and `13px..=22px` font sizes,
+  covering `.scrim`, `.card`, `.panel`, `.column`, `.row`, `.title`, `.label`,
+  `.subtitle`, `.btn`, `.btn-primary`, `.btn-danger`, `.field`, `.toggle` /
+  `checkbox`, `.scroll-list`, and `.list-item` with `:hover`, `:active`,
+  `:focus`, `:checked`, `:selected`, and `:disabled` rules). Set
+  `pointer-events: none` on `:root` so floating retained cards pass outside
+  world clicks through cleanly while `.scrim` or `set_modal` blocks them.
+- **Fluent `UiBuilder`, `UiScreen`, and `WidgetTree::drive_presentation` (`ui/screen.rs`):**
+  Provide `UiBuilder` for constructing retained hierarchies (`scrim`, `card`,
+  `card_sized`, `panel`, `row`, `column`, `scroll_list`, `title`, `label`,
+  `muted_label`, `button`, `primary_button`, `danger_button`, `list_item`,
+  `checkbox`, `text_field`) while returning every underlying `WidgetId`.
+  Provide `UiScreen` (owning `WidgetTree`, `WidgetPainter`, and per-field
+  `TextBuffer`s, with `with_dark_theme` and `#[cfg(feature = "builtin-font")]
+  with_builtin_dark`) plus `WidgetTree::drive_presentation` to run pre-routing
+  measured layout, ordered event/text-buffer routing, checkbox toggling,
+  post-routing layout refresh, overlay painting, and `UiFrameReport`
+  (`activated`, `actions`, `consumed_pointer`, `consumed_keyboard`, `focused`,
+  `hovered`) in one call across both native and headless runners.
+
 ## Future proposals
 
 Procedural audio extensions and explicit backend replacement remain

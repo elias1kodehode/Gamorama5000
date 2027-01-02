@@ -6,7 +6,9 @@ pub mod edit;
 pub mod gcss;
 mod geometry;
 mod paint;
+pub mod presets;
 mod rounded;
+pub mod screen;
 #[cfg(test)]
 mod studio_tests;
 pub mod tree;
@@ -22,7 +24,9 @@ pub use crate::overlay_ui::{
 };
 pub use geometry::{UiRect, UiScale};
 pub use paint::{ButtonAppearance, ButtonStyle, PanelStyle, UiDrawError, UiPainter};
+pub use presets::{DARK_THEME_GCSS, dark_theme_stylesheet};
 pub use rounded::clipped_triangle;
+pub use screen::{UiBuilder, UiFrameReport, UiScreen};
 
 use crate::presentation::{PointerButtonEvent, PresentationFrame};
 use crate::viewport::{LogicalPoint, PresentationIdentity};

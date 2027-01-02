@@ -183,12 +183,12 @@ authoring, retro audio/juice, and a second cold-start benchmark pass.
 
 ## Planned Milestones 015–018
 
-### Milestone 015 — AI-Ergonomic UI & Built-in Typography
+### Milestone 015 — AI-Ergonomic UI & Built-in Typography (Completed)
 
 | Stage | Scope | Status |
 | --- | --- | --- |
 | 015A — `builtin-font` & `OverlayUi` | Opt-in `builtin-font` Cargo feature (`Fonts::with_builtin` / `Fonts::load_builtin` embedding SIL OFL Noto Sans Regular) and immediate-style `OverlayUi` game HUD/menu kit (`scrim`, `panel`, `label`, `progress_bar`, `button`, `button_styled`, `centered_rect`, automatic `consumed_pointer()` world-click gating). | Completed |
-| 015B — Retained `WidgetTree` + GCSS ergonomics | Presets, compact layout helpers, and streamlined authoring patterns for complex forms, settings screens, and editor UIs built on `WidgetTree` + GCSS. | Planned |
+| 015B — Retained `WidgetTree` + GCSS ergonomics | Built-in `DARK_THEME_GCSS` / `dark_theme_stylesheet()` preset, fluent `UiBuilder` & `UiScreen` (auto-managed `TextBuffer` fields and checkbox toggles), and one-line `PresentationFrame` driver (`UiScreen::update_and_draw` / `WidgetTree::drive_presentation`) returning `UiFrameReport` with `consumed_pointer` / `consumed_keyboard` gating. | Completed |
 
 ### Milestone 016 — Browser-Native AI Tooling
 

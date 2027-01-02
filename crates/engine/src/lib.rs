@@ -48,6 +48,8 @@ pub use sprite_kit::{PixelSprite, SpriteCanvas, SpriteImage, SpriteParseError};
 pub use texture::{TextureError, TextureFilter, TextureHandle, TextureRegistry};
 pub use timing::RedrawRate;
 pub use transform::{Camera2d, Transform2d};
+#[cfg(feature = "text")]
+pub use ui::{DARK_THEME_GCSS, UiBuilder, UiFrameReport, UiScreen, dark_theme_stylesheet};
 
 /// The display name shared by applications that use the engine.
 pub const ENGINE_NAME: &str = "Gamorama5000";
