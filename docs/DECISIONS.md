@@ -1119,6 +1119,26 @@ run, five concrete packaging, schema, and ergonomic items were resolved:
   Rust unit test through `parse_json` -> `instantiate_physics` ->
   `encode_physics_json_scene`.
 
+## 016B Deterministic headless replay recorder (`ReplayRecorder`) and offline replay scrubber
+
+- **Headless replay recording (`replay.rs`):** Add deterministic, allocation-light
+  `ReplayRecorder`, `ReplayTrace`, `ReplayFrame`, `ReplayBody`, `ReplayRay`,
+  `ReplayEvent`, and `ReplayMetric` unconditionally (working under
+  `--no-default-features` and `--all-features`). Encode world-token-independent
+  deterministic body IDs from `(generation, slot)` so identical `PhysicsWorld2d`
+  runs produce bit-exact traces, deduplicate physics event batches across ticks,
+  and gate JSON serialization (`to_json_pretty`, `from_json_str`,
+  `write_json_file`) behind the existing `scene-json` feature without adding
+  dependencies or enabling `serde/derive`.
+- **Offline HTML replay scrubber (`tools/replay-scrubber.html` &
+  `tools/sample_replay.json`):** Ship a zero-dependency, 100% offline timeline
+  scrubber matching `tools/scene-inspector.html`'s dark-mode Y-up canvas with
+  Play/Pause/Step/Speed/Loop controls, event markers on the timeline, velocity
+  vectors, motion trails, raycasts, event flashes, live selected-body readouts,
+  frame metrics, and a filterable jump-to-tick event log. Embed the engine-generated
+  60-tick `tools/sample_replay.json` fixture and verify it via a `scene-json`
+  Rust unit test.
+
 ## Future proposals
 
 Procedural audio extensions and explicit backend replacement remain

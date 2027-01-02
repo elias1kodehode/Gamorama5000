@@ -14,6 +14,7 @@ pub mod presentation;
 #[cfg(feature = "profiling")]
 pub mod profiling;
 mod rendering;
+pub mod replay;
 pub mod scene;
 pub mod sfx;
 pub mod sprite_kit;
@@ -43,6 +44,12 @@ pub use input::{
 pub use overlay_ui::{ButtonResponse, OverlayButtonStyle, OverlayTheme, OverlayUi};
 pub use particles::{ParticleBurstConfig, ParticleShape, ParticleSystem2d};
 pub use rendering::{CaptureError, CapturedFrame, HeadlessRenderer};
+#[cfg(feature = "scene-json")]
+pub use replay::ReplayJsonError;
+pub use replay::{
+    REPLAY_FORMAT_VERSION, ReplayBody, ReplayBodyKind, ReplayCollider, ReplayColliderShape,
+    ReplayEvent, ReplayFrame, ReplayMetric, ReplayRay, ReplayRecorder, ReplayTrace,
+};
 pub use sfx::{SfxSpec, Waveform};
 pub use sprite_kit::{PixelSprite, SpriteCanvas, SpriteImage, SpriteParseError};
 pub use texture::{TextureError, TextureFilter, TextureHandle, TextureRegistry};

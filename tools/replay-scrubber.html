@@ -1,0 +1,1093 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Gamorama5000 — Headless Physics Replay Scrubber</title>
+<style>
+  :root {
+    --bg-canvas: #0b0e16;
+    --bg-panel: #131826;
+    --bg-surface: #1b2234;
+    --bg-input: #0e1320;
+    --bg-hover: #242e46;
+    --border: #2e3a56;
+    --border-strong: #495c84;
+    --text: #e8eef8;
+    --text-muted: #8f9fba;
+    --accent: #2cb27e;
+    --accent-hover: #38c991;
+    --cyan: #38bdf8;
+    --violet: #a78bfa;
+    --amber: #f59e0b;
+    --danger: #f43f5e;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: var(--bg-canvas); color: var(--text);
+    font-family: var(--sans); font-size: 13px; overflow: hidden;
+    user-select: none;
+  }
+
+  .app {
+    display: grid;
+    grid-template-rows: 46px 1fr 86px 26px;
+    grid-template-columns: 1fr 340px;
+    grid-template-areas:
+      "top top"
+      "main right"
+      "timeline right"
+      "status status";
+    width: 100vw; height: 100vh;
+  }
+
+  /* Top Toolbar */
+  .topbar {
+    grid-area: top;
+    display: flex; align-items: center; gap: 7px; padding: 0 12px;
+    background: var(--bg-panel); border-bottom: 1px solid var(--border);
+    overflow-x: auto;
+  }
+  .brand {
+    display: flex; align-items: center; gap: 8px; font-weight: 700;
+    letter-spacing: 0.02em; white-space: nowrap; margin-right: 4px;
+  }
+  .brand-badge {
+    background: linear-gradient(135deg, #38bdf8, #2cb27e);
+    color: #061318; font-size: 10px; font-weight: 800; padding: 2px 6px;
+    border-radius: 4px; letter-spacing: 0.05em;
+  }
+  .divider { width: 1px; height: 22px; background: var(--border); flex-shrink: 0; }
+
+  button, select {
+    font-family: inherit; font-size: 12px; color: var(--text);
+    background: var(--bg-surface); border: 1px solid var(--border);
+    border-radius: 5px; padding: 5px 9px; cursor: pointer;
+    white-space: nowrap; transition: background 0.12s, border-color 0.12s;
+  }
+  button:hover:not(:disabled) { background: var(--bg-hover); border-color: var(--border-strong); }
+  button:disabled { opacity: 0.4; cursor: not-allowed; }
+  button.primary { background: var(--accent); border-color: #62dfb0; color: #05160f; font-weight: 600; }
+  button.primary:hover:not(:disabled) { background: var(--accent-hover); }
+  button.toggle-btn.active {
+    background: rgba(56, 189, 248, 0.18); border-color: var(--cyan); color: #bae6fd;
+  }
+  button.small { padding: 3px 7px; font-size: 11px; }
+
+  /* Viewport */
+  .viewport-wrap {
+    grid-area: main; position: relative; overflow: hidden; background: var(--bg-canvas);
+  }
+  canvas { display: block; width: 100%; height: 100%; cursor: crosshair; }
+  .canvas-hud {
+    position: absolute; top: 10px; left: 10px; display: flex; gap: 6px; flex-wrap: wrap;
+    pointer-events: none;
+  }
+  .hud-chip {
+    background: rgba(19, 24, 38, 0.88); border: 1px solid var(--border);
+    padding: 4px 8px; border-radius: 5px; font-family: var(--mono); font-size: 11px;
+    color: var(--text-muted);
+  }
+  .hud-chip strong { color: var(--text); }
+  .legend {
+    position: absolute; bottom: 10px; left: 10px; display: flex; gap: 10px; flex-wrap: wrap;
+    background: rgba(19, 24, 38, 0.86); border: 1px solid var(--border);
+    padding: 5px 9px; border-radius: 5px; font-size: 11px; color: var(--text-muted);
+    pointer-events: none;
+  }
+  .legend span { display: inline-flex; align-items: center; gap: 5px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+  .dot.static { background: var(--amber); }
+  .dot.dynamic { background: var(--cyan); }
+  .dot.kinematic { background: var(--violet); }
+  .dot.sensor { background: var(--accent); }
+  .dot.ray { background: #f472b6; }
+
+  /* Timeline Dock */
+  .timeline {
+    grid-area: timeline;
+    background: var(--bg-panel); border-top: 1px solid var(--border);
+    padding: 8px 14px; display: flex; flex-direction: column; gap: 7px;
+  }
+  .transport-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  }
+  .transport-left, .transport-right { display: flex; align-items: center; gap: 6px; }
+  .time-readout {
+    font-family: var(--mono); font-size: 12px; color: var(--text);
+    background: var(--bg-input); border: 1px solid var(--border);
+    padding: 4px 9px; border-radius: 5px;
+  }
+  .scrubber-wrap { position: relative; height: 30px; display: flex; flex-direction: column; justify-content: center; }
+  .marker-track {
+    position: relative; height: 9px; margin: 0 7px 2px;
+    background: rgba(46, 58, 86, 0.35); border-radius: 4px; overflow: hidden;
+  }
+  .marker-tick {
+    position: absolute; top: 0; bottom: 0; width: 4px; margin-left: -2px;
+    border-radius: 2px; cursor: pointer;
+  }
+  .marker-tick.impact { background: var(--amber); }
+  .marker-tick.sensor { background: var(--accent); }
+  .marker-tick.custom { background: var(--cyan); }
+  input[type="range"] {
+    width: 100%; margin: 0; accent-color: var(--cyan); cursor: pointer;
+  }
+
+  /* Right Sidebar */
+  .sidebar {
+    grid-area: right; background: var(--bg-panel); border-left: 1px solid var(--border);
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  .section-head {
+    padding: 8px 12px; border-bottom: 1px solid var(--border);
+    font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em;
+    color: var(--text-muted); display: flex; align-items: center; justify-content: space-between;
+    background: rgba(27, 34, 52, 0.55);
+  }
+  .body-panel {
+    padding: 10px 12px; border-bottom: 1px solid var(--border);
+    font-family: var(--mono); font-size: 11.5px;
+  }
+  .kv-grid { display: grid; grid-template-columns: 115px 1fr; gap: 4px 8px; }
+  .kv-k { color: var(--text-muted); }
+  .kv-v { color: var(--text); text-align: right; overflow: hidden; text-overflow: ellipsis; }
+  .metrics-panel {
+    padding: 8px 12px; border-bottom: 1px solid var(--border);
+    display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
+  }
+  .metric-card {
+    background: var(--bg-surface); border: 1px solid var(--border);
+    border-radius: 5px; padding: 6px 8px;
+  }
+  .metric-key { font-size: 10px; color: var(--text-muted); text-transform: uppercase; font-family: var(--mono); }
+  .metric-val { font-size: 15px; font-weight: 700; color: var(--cyan); font-family: var(--mono); margin-top: 2px; }
+
+  .filter-bar {
+    padding: 7px 12px; border-bottom: 1px solid var(--border);
+    display: flex; gap: 4px; flex-wrap: wrap;
+  }
+  .pill {
+    padding: 2px 7px; font-size: 11px; border-radius: 99px;
+    background: var(--bg-surface); border: 1px solid var(--border); color: var(--text-muted);
+  }
+  .pill.active { background: rgba(44, 178, 126, 0.22); border-color: var(--accent); color: #a7f3d0; }
+
+  .event-log { flex: 1; overflow-y: auto; padding: 6px; font-family: var(--mono); font-size: 11px; }
+  .event-row {
+    display: flex; align-items: center; gap: 7px; padding: 6px 8px;
+    border-radius: 5px; cursor: pointer; border: 1px solid transparent; margin-bottom: 3px;
+  }
+  .event-row:hover { background: var(--bg-surface); }
+  .event-row.current { background: rgba(56, 189, 248, 0.16); border-color: var(--cyan); }
+  .ev-badge {
+    font-size: 10px; font-weight: 700; padding: 1px 5px; border-radius: 4px; flex-shrink: 0;
+  }
+  .ev-badge.contact { background: rgba(245, 158, 11, 0.22); color: #fcd34d; }
+  .ev-badge.ccd { background: rgba(244, 63, 94, 0.24); color: #fda4af; }
+  .ev-badge.sensor { background: rgba(44, 178, 126, 0.24); color: #6ee7b7; }
+  .ev-badge.custom { background: rgba(56, 189, 248, 0.22); color: #bae6fd; }
+  .ev-tick { color: var(--text-muted); flex-shrink: 0; width: 42px; }
+  .ev-msg { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  /* Status Bar */
+  .statusbar {
+    grid-area: status; background: var(--bg-panel); border-top: 1px solid var(--border);
+    padding: 0 12px; display: flex; align-items: center; justify-content: space-between;
+    font-family: var(--mono); font-size: 11px; color: var(--text-muted);
+  }
+  .drop-overlay {
+    position: fixed; inset: 0; background: rgba(11, 14, 22, 0.84);
+    border: 3px dashed var(--cyan); z-index: 50; display: none;
+    align-items: center; justify-content: center; flex-direction: column; gap: 8px;
+    font-size: 18px; font-weight: 700; color: #bae6fd;
+  }
+  .drop-overlay.active { display: flex; }
+  .toast {
+    position: fixed; bottom: 38px; right: 18px; background: #102a20;
+    border: 1px solid var(--accent); color: #d1fae5; padding: 7px 13px;
+    border-radius: 6px; font-size: 12px; font-weight: 600; z-index: 60;
+    opacity: 0; transform: translateY(8px); transition: all 0.18s; pointer-events: none;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- Top Toolbar -->
+  <header class="topbar">
+    <div class="brand">
+      <span>Gamorama5000</span>
+      <span class="brand-badge">REPLAY SCRUBBER</span>
+    </div>
+    <input id="fileInput" type="file" accept=".json,application/json" style="display:none" />
+    <button id="btnOpen">Open Trace JSON</button>
+    <button id="btnSample" class="primary">Load Sample Replay</button>
+    <div class="divider"></div>
+    <button id="btnFit">Fit View</button>
+    <button id="btnVel" class="toggle-btn active">Velocity</button>
+    <button id="btnTrails" class="toggle-btn active">Trails</button>
+    <button id="btnRays" class="toggle-btn active">Raycasts</button>
+    <button id="btnEvents" class="toggle-btn active">Event Flashes</button>
+    <button id="btnLabels" class="toggle-btn active">Labels / Tags</button>
+    <button id="btnGrid" class="toggle-btn active">Grid</button>
+  </header>
+
+  <!-- Center 2D Viewport -->
+  <main class="viewport-wrap">
+    <canvas id="canvas"></canvas>
+    <div class="canvas-hud">
+      <div class="hud-chip">Trace: <strong id="traceTitle">—</strong></div>
+      <div class="hud-chip">World (Y-up): <strong id="cursorCoords">0.00, 0.00 m</strong></div>
+      <div class="hud-chip">Zoom: <strong id="zoomReadout">52 px/m</strong></div>
+    </div>
+    <div class="legend">
+      <span><i class="dot static"></i>Static</span>
+      <span><i class="dot dynamic"></i>Dynamic</span>
+      <span><i class="dot kinematic"></i>Kinematic</span>
+      <span><i class="dot sensor"></i>Sensor / Continuous</span>
+      <span><i class="dot ray"></i>Raycast</span>
+    </div>
+  </main>
+
+  <!-- Bottom Timeline Scrubber -->
+  <section class="timeline">
+    <div class="transport-row">
+      <div class="transport-left">
+        <button id="btnStart" title="Jump to start (Home)">|&lt;</button>
+        <button id="btnPrev" title="Previous tick (Left Arrow)">&lt;</button>
+        <button id="btnPlay" class="primary" title="Play / Pause (Space)">Play</button>
+        <button id="btnNext" title="Next tick (Right Arrow)">&gt;</button>
+        <button id="btnEnd" title="Jump to end (End)">&gt;|</button>
+        <select id="speedSelect" title="Playback speed">
+          <option value="0.25">0.25x</option>
+          <option value="0.5">0.5x</option>
+          <option value="1" selected>1x</option>
+          <option value="2">2x</option>
+        </select>
+        <button id="btnLoop" class="toggle-btn active">Loop</button>
+      </div>
+      <div class="transport-right">
+        <span id="timeReadout" class="time-readout">Tick 0 / 0 · 0.000 s</span>
+      </div>
+    </div>
+    <div class="scrubber-wrap">
+      <div id="markerTrack" class="marker-track"></div>
+      <input id="timelineSlider" type="range" min="0" max="0" value="0" />
+    </div>
+  </section>
+
+  <!-- Right Sidebar -->
+  <aside class="sidebar">
+    <div class="section-head">
+      <span>Selected Body</span>
+      <select id="bodySelect" style="width:140px;padding:2px 6px;font-size:11px"></select>
+    </div>
+    <div id="bodyPanel" class="body-panel"></div>
+
+    <div class="section-head">
+      <span>Frame Metrics</span>
+      <span id="metricCount" style="font-family:var(--mono)">0</span>
+    </div>
+    <div id="metricsPanel" class="metrics-panel"></div>
+
+    <div class="section-head">
+      <span>Event Log</span>
+      <span id="eventCount" style="font-family:var(--mono)">0</span>
+    </div>
+    <div id="eventFilters" class="filter-bar">
+      <button class="pill active" data-filter="all">All</button>
+      <button class="pill" data-filter="contact">Contact</button>
+      <button class="pill" data-filter="ccd">CCD</button>
+      <button class="pill" data-filter="sensor">Sensor</button>
+      <button class="pill" data-filter="custom">Custom</button>
+    </div>
+    <div id="eventLog" class="event-log"></div>
+  </aside>
+
+  <!-- Status Bar -->
+  <footer class="statusbar">
+    <span id="statusInfo">Sample Replay loaded · Drag-and-drop any ReplayTrace JSON to inspect</span>
+    <span>Keys: Space Play/Pause · Left/Right Step · Home/End · Wheel Zoom · Drag Pan</span>
+  </footer>
+</div>
+
+<div id="dropOverlay" class="drop-overlay">
+  <div>Drop a Gamorama5000 ReplayTrace JSON file</div>
+  <div style="font-size:13px;font-weight:400;color:#8f9fba">Recorded via ReplayRecorder::write_json_file</div>
+</div>
+<div id="toast" class="toast"></div>
+
+<script>
+(() => {
+  "use strict";
+
+  const SAMPLE_REPLAY = {"format_version":1,"frames":[{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":0,"angular_velocity":1.5,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[3.2,-6.5],"mode":"dynamic","position":[-2.4,2.6],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":7.24},{"key":"score","value":0}],"rays":[{"end":[-0.8541059120532253,-0.5400973661418855],"hit":false,"label":"vel_lookahead","origin":[-2.4,2.6]}],"tick":0},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":0.025,"angular_velocity":1.5,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[3.2,-6.6635],"mode":"dynamic","position":[-2.3466666666666667,2.488941666666667],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":7.39},{"key":"score","value":0}],"rays":[{"end":[-0.8315230299184622,-0.6661082156682268],"hit":false,"label":"vel_lookahead","origin":[-2.3466666666666667,2.488941666666667]}],"tick":1},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":0.05,"angular_velocity":1.5,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[3.2,-6.827],"mode":"dynamic","position":[-2.2933333333333334,2.3751583333333337],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":7.54},{"key":"score","value":0}],"rays":[{"end":[-0.8078742327241122,-0.7939758166226514],"hit":false,"label":"vel_lookahead","origin":[-2.2933333333333334,2.3751583333333337]}],"tick":2},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":0.07500000000000001,"angular_velocity":1.5,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[3.2,-6.9905],"mode":"dynamic","position":[-2.24,2.2586500000000003],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":7.69},{"key":"score","value":0}],"rays":[{"end":[-0.7980469973849496,-0.8913413952439093],"hit":true,"label":"vel_lookahead","origin":[-2.24,2.2586500000000003]}],"tick":3},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":0.1,"angular_velocity":1.5,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[3.2,-7.154],"mode":"dynamic","position":[-2.186666666666667,2.139416666666667],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":7.84},{"key":"score","value":0}],"rays":[{"end":[-0.8381702375397708,-0.8753156627001504],"hit":true,"label":"vel_lookahead","origin":[-2.186666666666667,2.139416666666667]}],"tick":4},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":0.125,"angular_velocity":1.5,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[3.2,-7.3175],"mode":"dynamic","position":[-2.1333333333333337,2.017458333333334],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":7.99},{"key":"score","value":0}],"rays":[{"end":[-0.8746771624282348,-0.8607343324785601],"hit":true,"label":"vel_lookahead","origin":[-2.1333333333333337,2.017458333333334]}],"tick":5},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":0.15,"angular_velocity":1.5,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[3.2,-7.481],"mode":"dynamic","position":[-2.0800000000000005,1.8927750000000005],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":8.14},{"key":"score","value":0}],"rays":[{"end":[-0.907853736447654,-0.8474831867609691],"hit":true,"label":"vel_lookahead","origin":[-2.0800000000000005,1.8927750000000005]}],"tick":6},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":0.175,"angular_velocity":1.5,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[3.2,-7.6445],"mode":"dynamic","position":[-2.0266666666666673,1.7653666666666672],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":8.29},{"key":"score","value":0}],"rays":[{"end":[-0.9379565476878213,-0.8354597410001412],"hit":true,"label":"vel_lookahead","origin":[-2.0266666666666673,1.7653666666666672]}],"tick":7},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":0.19999999999999998,"angular_velocity":1.5,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[3.2,-7.808],"mode":"dynamic","position":[-1.973333333333334,1.6352333333333338],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":8.44},{"key":"score","value":0}],"rays":[{"end":[-0.9652164856607712,-0.8245717749877195],"hit":true,"label":"vel_lookahead","origin":[-1.973333333333334,1.6352333333333338]}],"tick":8},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":0.22499999999999998,"angular_velocity":1.5,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[3.2,-7.9715],"mode":"dynamic","position":[-1.9200000000000008,1.5023750000000005],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":8.59},{"key":"score","value":0}],"rays":[{"end":[-0.9898418800123929,-0.8147360792128795],"hit":true,"label":"vel_lookahead","origin":[-1.9200000000000008,1.5023750000000005]}],"tick":9},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":0.24999999999999997,"angular_velocity":1.5,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[3.2,-8.135],"mode":"dynamic","position":[-1.8666666666666676,1.366791666666667],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":8.74},{"key":"score","value":0}],"rays":[{"end":[-1.0120211901848548,-0.8058773805769406],"hit":true,"label":"vel_lookahead","origin":[-1.8666666666666676,1.366791666666667]}],"tick":10},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":0.27499999999999997,"angular_velocity":1.5,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[3.2,-8.2985],"mode":"dynamic","position":[-1.8133333333333344,1.2284833333333338],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":8.89},{"key":"score","value":0}],"rays":[{"end":[-1.0319253192362514,-0.7979274182243665],"hit":true,"label":"vel_lookahead","origin":[-1.8133333333333344,1.2284833333333338]}],"tick":11},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":0.3,"angular_velocity":1.5,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[3.2,-8.462000000000002],"mode":"dynamic","position":[-1.7600000000000011,1.0874500000000005],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":9.05},{"key":"score","value":0}],"rays":[{"end":[-1.049709611694884,-0.7908241455743441],"hit":true,"label":"vel_lookahead","origin":[-1.7600000000000011,1.0874500000000005]}],"tick":12},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":0.325,"angular_velocity":1.5,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[3.2,-8.625500000000002],"mode":"dynamic","position":[-1.7066666666666679,0.943691666666667],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":9.2},{"key":"score","value":0}],"rays":[{"end":[-1.0655155846660378,-0.7845110388947196],"hit":true,"label":"vel_lookahead","origin":[-1.7066666666666679,0.943691666666667]}],"tick":13},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":0.35000000000000003,"angular_velocity":1.5,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[3.2,-8.789000000000003],"mode":"dynamic","position":[-1.6533333333333347,0.7972083333333336],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":9.35},{"key":"score","value":0}],"rays":[{"end":[-1.0794724328379735,-0.7789364961834572],"hit":true,"label":"vel_lookahead","origin":[-1.6533333333333347,0.7972083333333336]}],"tick":14},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":0.37500000000000006,"angular_velocity":1.5,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[3.2,-8.952500000000004],"mode":"dynamic","position":[-1.6000000000000014,0.6480000000000002],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":9.51},{"key":"score","value":0}],"rays":[{"end":[-1.0916983411061185,-0.7740533128898394],"hit":true,"label":"vel_lookahead","origin":[-1.6000000000000014,0.6480000000000002]}],"tick":15},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":0.4000000000000001,"angular_velocity":1.5,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[3.2,-9.116000000000005],"mode":"dynamic","position":[-1.5466666666666682,0.4960666666666668],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":9.66},{"key":"score","value":0}],"rays":[{"end":[-1.102301632907368,-0.76981822325514],"hit":true,"label":"vel_lookahead","origin":[-1.5466666666666682,0.4960666666666668]}],"tick":16},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":0.4250000000000001,"angular_velocity":1.5,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[3.2,-9.279500000000006],"mode":"dynamic","position":[-1.493333333333335,0.3414083333333334],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":9.82},{"key":"score","value":0}],"rays":[{"end":[-1.111381777764167,-0.7661914978866963],"hit":true,"label":"vel_lookahead","origin":[-1.493333333333335,0.3414083333333334]}],"tick":17},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":0.4500000000000001,"angular_velocity":1.5,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[3.2,-9.443000000000007],"mode":"dynamic","position":[-1.4400000000000017,0.184025],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":9.97},{"key":"score","value":0}],"rays":[{"end":[-1.1190302777734351,-0.7631365896829596],"hit":true,"label":"vel_lookahead","origin":[-1.4400000000000017,0.184025]}],"tick":18},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":0.47500000000000014,"angular_velocity":1.5,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[3.2,-9.606500000000008],"mode":"dynamic","position":[-1.3866666666666685,0.02391666666666653],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":10.13},{"key":"score","value":0}],"rays":[{"end":[-1.1253314496759386,-0.7606198214650361],"hit":true,"label":"vel_lookahead","origin":[-1.3866666666666685,0.02391666666666653]}],"tick":19},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":0.5000000000000001,"angular_velocity":1.5,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[3.2,-9.770000000000008],"mode":"dynamic","position":[-1.3333333333333353,-0.13891666666666694],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":10.28},{"key":"score","value":0}],"rays":[{"end":[-1.1303631165793426,-0.7586101096937015],"hit":true,"label":"vel_lookahead","origin":[-1.3333333333333353,-0.13891666666666694]}],"tick":20},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":0.5250000000000001,"angular_velocity":1.5,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[3.2,-9.93350000000001],"mode":"dynamic","position":[-1.280000000000002,-0.3044750000000004],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":10.44},{"key":"score","value":0}],"rays":[{"end":[-1.134197221281426,-0.7570787195003055],"hit":true,"label":"vel_lookahead","origin":[-1.280000000000002,-0.3044750000000004]}],"tick":21},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":0.4567022290491384,"angular_velocity":-4.853609044263984,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[7.999929358180822,4.918095391657149],"mode":"dynamic","position":[-1.1561834646440068,-0.2522734213885434],"user_data":1}],"events":[{"bodies":[2,5],"fraction":0.11894700821961386,"position":[-1.4034783238561666,-0.6495244214850031],"type":"ccd_impact"},{"kind":"score","message":"+50 CCD Impact","position":[-1.4034783238561666,-0.6495244214850031],"type":"custom"}],"metrics":[{"key":"ball_speed","value":9.39},{"key":"score","value":50}],"rays":[{"end":[1.8254418318271952,1.5807324682482076],"hit":false,"label":"vel_lookahead","origin":[-1.1561834646440068,-0.2522734213885434]}],"tick":22},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":0.375808744978072,"angular_velocity":-4.853609044263984,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[7.999929358180822,4.754595391657149],"mode":"dynamic","position":[-1.0228513086743265,-0.17303016486092426],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":9.31},{"key":"score","value":50}],"rays":[{"end":[1.9858743888686068,1.6151447921678308],"hit":false,"label":"vel_lookahead","origin":[-1.0228513086743265,-0.17303016486092426]}],"tick":23},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":0.2949152609070056,"angular_velocity":-4.853609044263984,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[7.999929358180822,4.591095391657149],"mode":"dynamic","position":[-0.8895191527046461,-0.09651190833330511],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":9.22},{"key":"score","value":50}],"rays":[{"end":[2.1461053157241525,1.64560866346314],"hit":false,"label":"vel_lookahead","origin":[-0.8895191527046461,-0.09651190833330511]}],"tick":24},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":0.2140217768359392,"angular_velocity":-4.853609044263984,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[7.999929358180822,4.427595391657149],"mode":"dynamic","position":[-0.7561869967349657,-0.02271865180568597],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":9.14},{"key":"score","value":50}],"rays":[{"end":[2.3060911863637936,1.6721124103705298],"hit":false,"label":"vel_lookahead","origin":[-0.7561869967349657,-0.02271865180568597]}],"tick":25},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":0.1331282927648728,"angular_velocity":-4.853609044263984,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[7.999929358180822,4.264095391657149],"mode":"dynamic","position":[-0.6228548407652853,0.04834960472193317],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":9.07},{"key":"score","value":50}],"rays":[{"end":[2.465786524621118,1.6946468184789198],"hit":false,"label":"vel_lookahead","origin":[-0.6228548407652853,0.04834960472193317]}],"tick":26},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":0.05223480869380641,"angular_velocity":-4.853609044263984,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[7.999929358180822,4.100595391657149],"mode":"dynamic","position":[-0.4895226847956049,0.11669286124955232],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":8.99},{"key":"score","value":50}],"rays":[{"end":[2.6251438762539188,1.7132053771666473],"hit":false,"label":"vel_lookahead","origin":[-0.4895226847956049,0.11669286124955232]}],"tick":27},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":-0.028658675377259996,"angular_velocity":-4.853609044263984,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[7.999929358180822,3.9370953916571487],"mode":"dynamic","position":[-0.3561905288259245,0.18231111777717146],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":8.92},{"key":"score","value":50}],"rays":[{"end":[2.784113904751701,1.7277845288887008],"hit":false,"label":"vel_lookahead","origin":[-0.3561905288259245,0.18231111777717146]}],"tick":28},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":-0.1095521594483264,"angular_velocity":-4.853609044263984,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[7.999929358180822,3.7735953916571487],"mode":"dynamic","position":[-0.22285837285624413,0.2452043743047906],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":8.85},{"key":"score","value":50}],"rays":[{"end":[2.94264551250838,1.7383839186803056],"hit":false,"label":"vel_lookahead","origin":[-0.22285837285624413,0.2452043743047906]}],"tick":29},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":-0.1904456435193928,"angular_velocity":-4.853609044263984,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[7.999929358180822,3.6100953916571488],"mode":"dynamic","position":[-0.08952621688656376,0.30537263083240973],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":8.78},{"key":"score","value":50}],"rays":[{"end":[3.100685988767656,1.7450066408831733],"hit":false,"label":"vel_lookahead","origin":[-0.08952621688656376,0.30537263083240973]}],"tick":30},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":-0.2713391275904592,"angular_velocity":-4.853609044263984,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[7.999929358180822,3.446595391657149],"mode":"dynamic","position":[0.04380593908311661,0.3628158873600289],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":8.71},{"key":"score","value":50}],"rays":[{"end":[3.258181185473945,1.7476594797522895],"hit":false,"label":"vel_lookahead","origin":[0.04380593908311661,0.3628158873600289]}],"tick":31},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":-0.3522326116615256,"angular_velocity":-4.853609044263984,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[7.999929358180822,3.283095391657149],"mode":"dynamic","position":[0.17713809505279698,0.41753414388764803],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":8.65},{"key":"score","value":50}],"rays":[{"end":[3.4150757218204726,1.7463531402758363],"hit":false,"label":"vel_lookahead","origin":[0.17713809505279698,0.41753414388764803]}],"tick":32},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":-0.433126095732592,"angular_velocity":-4.853609044263984,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[7.999929358180822,3.119595391657149],"mode":"dynamic","position":[0.3104702510224774,0.4695274004152672],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":8.59},{"key":"score","value":50}],"rays":[{"end":[3.571313217877159,1.7411024652519287],"hit":false,"label":"vel_lookahead","origin":[0.3104702510224774,0.4695274004152672]}],"tick":33},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":-0.5140195798036584,"angular_velocity":-4.853609044263984,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[7.999929358180822,2.956095391657149],"mode":"dynamic","position":[0.4438024069921578,0.5187956569428863],"user_data":1}],"events":[{"bodies":[4,5],"continuous":true,"position":[0.7219012034960789,0.10939782847144316],"type":"sensor_enter"},{"kind":"gate","message":"+250 Continuous Gate","position":[0.7219012034960789,0.10939782847144316],"type":"custom"}],"metrics":[{"key":"ball_speed","value":8.53},{"key":"score","value":300}],"rays":[{"end":[3.726836557205486,1.7319266344276132],"hit":false,"label":"vel_lookahead","origin":[0.4438024069921578,0.5187956569428863]}],"tick":34},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":-0.5949130638747249,"angular_velocity":-4.853609044263984,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[7.999929358180822,2.792595391657149],"mode":"dynamic","position":[0.5771345629618382,0.5653389134705055],"user_data":1}],"events":[{"bodies":[4,5],"continuous":false,"position":[0.788567281480919,0.13266945673525274],"type":"sensor_enter"}],"metrics":[{"key":"ball_speed","value":8.47},{"key":"score","value":300}],"rays":[{"end":[3.881588177829596,1.7188493413329522],"hit":false,"label":"vel_lookahead","origin":[0.5771345629618382,0.5653389134705055]}],"tick":35},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":-0.6758065479457913,"angular_velocity":-4.853609044263984,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[7.999929358180822,2.629095391657149],"mode":"dynamic","position":[0.7104667189315186,0.6091571699981246],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":8.42},{"key":"score","value":300}],"rays":[{"end":[4.035510390339365,1.7018989433511118],"hit":false,"label":"vel_lookahead","origin":[0.7104667189315186,0.6091571699981246]}],"tick":36},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":-0.7567000320168578,"angular_velocity":-4.853609044263984,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[7.999929358180822,2.465595391657149],"mode":"dynamic","position":[0.843798874901199,0.6502504265257438],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":8.37},{"key":"score","value":300}],"rays":[{"end":[4.188545721262406,1.6811085805686552],"hit":false,"label":"vel_lookahead","origin":[0.843798874901199,0.6502504265257438]}],"tick":37},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":-0.8375935160879242,"angular_velocity":-4.853609044263984,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[7.999929358180822,2.302095391657149],"mode":"dynamic","position":[0.9771310308708794,0.6886186830533629],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":8.32},{"key":"score","value":300}],"rays":[{"end":[4.340637279171424,1.656516259061895],"hit":false,"label":"vel_lookahead","origin":[0.9771310308708794,0.6886186830533629]}],"tick":38},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":-0.9184870001589907,"angular_velocity":-4.853609044263984,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[7.999929358180822,2.138595391657149],"mode":"dynamic","position":[1.1104631868405597,0.7242619395809821],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":8.28},{"key":"score","value":300}],"rays":[{"end":[4.491729140307914,1.6281648945061815],"hit":false,"label":"vel_lookahead","origin":[1.1104631868405597,0.7242619395809821]}],"tick":39},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":-0.9993804842300571,"angular_velocity":-4.853609044263984,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[7.999929358180822,1.975095391657149],"mode":"dynamic","position":[1.24379534281024,0.7571801961086012],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":8.24},{"key":"score","value":300}],"rays":[{"end":[4.64176674982288,1.5961023123533344],"hit":false,"label":"vel_lookahead","origin":[1.24379534281024,0.7571801961086012]}],"tick":40},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":-1.0802739683011235,"angular_velocity":-4.853609044263984,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[7.999929358180822,1.811595391657149],"mode":"dynamic","position":[1.3771274987799202,0.7873734526362204],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":8.2},{"key":"score","value":300}],"rays":[{"end":[4.790697334082397,1.5603812013121483],"hit":false,"label":"vel_lookahead","origin":[1.3771274987799202,0.7873734526362204]}],"tick":41},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":-1.16116745237219,"angular_velocity":-4.853609044263984,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[7.999929358180822,1.648095391657149],"mode":"dynamic","position":[1.5104596547496005,0.8148417091638396],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":8.17},{"key":"score","value":300}],"rays":[{"end":[4.938470318884748,1.5210590174873513],"hit":false,"label":"vel_lookahead","origin":[1.5104596547496005,0.8148417091638396]}],"tick":42},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":-1.2420609364432564,"angular_velocity":-4.853609044263984,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[7.999929358180822,1.484595391657149],"mode":"dynamic","position":[1.6437918107192808,0.8395849656914587],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":8.14},{"key":"score","value":300}],"rays":[{"end":[5.0850377479118505,1.4781978372777056],"hit":false,"label":"vel_lookahead","origin":[1.6437918107192808,0.8395849656914587]}],"tick":43},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":-1.3229544205143229,"angular_velocity":-4.853609044263984,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[7.999929358180822,1.321095391657149],"mode":"dynamic","position":[1.777123966688961,0.8616032222190778],"user_data":1}],"events":[{"bodies":[4,5],"continuous":true,"position":[1.3885619833444807,0.28080161110953894],"type":"sensor_exit"}],"metrics":[{"key":"ball_speed","value":8.11},{"key":"score","value":300}],"rays":[{"end":[5.230354695315536,1.431864157992495],"hit":false,"label":"vel_lookahead","origin":[1.777123966688961,0.8616032222190778]}],"tick":44},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":-1.4038479045853893,"angular_velocity":-4.853609044263984,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[7.999929358180822,1.157595391657149],"mode":"dynamic","position":[1.9104561226586414,0.880896478746697],"user_data":1}],"events":[{"bodies":[4,5],"continuous":false,"position":[1.4552280613293207,0.2904482393733485],"type":"sensor_exit"}],"metrics":[{"key":"ball_speed","value":8.08},{"key":"score","value":300}],"rays":[{"end":[5.374379666042694,1.3821286460999738],"hit":false,"label":"vel_lookahead","origin":[1.9104561226586414,0.880896478746697]}],"tick":45},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":-1.4847413886564558,"angular_velocity":-4.853609044263984,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[7.999929358180822,0.9940953916571491],"mode":"dynamic","position":[2.043788278628322,0.8974647352743161],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":8.06},{"key":"score","value":300}],"rays":[{"end":[5.517074977352886,1.3290658340484334],"hit":false,"label":"vel_lookahead","origin":[2.043788278628322,0.8974647352743161]}],"tick":46},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":-1.5656348727275222,"angular_velocity":-4.853609044263984,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[7.999929358180822,0.8305953916571491],"mode":"dynamic","position":[2.1771204345980024,0.9113079918019353],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":8.04},{"key":"score","value":300}],"rays":[{"end":[5.658407114994429,1.2727537676721639],"hit":false,"label":"vel_lookahead","origin":[2.1771204345980024,0.9113079918019353]}],"tick":47},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":-1.6465283567985887,"angular_velocity":-4.853609044263984,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[7.999929358180822,0.6670953916571492],"mode":"dynamic","position":[2.310452590567683,0.9224262483295544],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":8.03},{"key":"score","value":300}],"rays":[{"end":[5.798347057691429,1.2132736072784618],"hit":false,"label":"vel_lookahead","origin":[2.310452590567683,0.9224262483295544]}],"tick":48},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":-1.7274218408696551,"angular_velocity":-4.853609044263984,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[7.999929358180822,0.5035953916571492],"mode":"dynamic","position":[2.4437847465373634,0.9308195048571736],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":8.02},{"key":"score","value":300}],"rays":[{"end":[5.936870563959412,1.1507091865726515],"hit":false,"label":"vel_lookahead","origin":[2.4437847465373634,0.9308195048571736]}],"tick":49},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":-1.8083153249407216,"angular_velocity":-4.853609044263984,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[7.999929358180822,0.3400953916571492],"mode":"dynamic","position":[2.577116902507044,0.9364877613847927],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":8.01},{"key":"score","value":300}],"rays":[{"end":[6.0739584158090585,1.085146534579243],"hit":false,"label":"vel_lookahead","origin":[2.577116902507044,0.9364877613847927]}],"tick":50},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":-1.889208809011788,"angular_velocity":-4.853609044263984,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[7.999929358180822,0.1765953916571492],"mode":"dynamic","position":[2.7104490584767245,0.9394310179124119],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":8},{"key":"score","value":300}],"rays":[{"end":[6.2095966146060375,1.0166733666225172],"hit":false,"label":"vel_lookahead","origin":[2.7104490584767245,0.9394310179124119]}],"tick":51},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":-1.9701022930828544,"angular_velocity":-4.853609044263984,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[7.999929358180822,0.01309539165714918],"mode":"dynamic","position":[2.843781214446405,0.9396492744400311],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":8},{"key":"score","value":300}],"rays":[{"end":[6.3437765252129426,0.945378551204932],"hit":false,"label":"vel_lookahead","origin":[2.843781214446405,0.9396492744400311]}],"tick":52},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":-2.0509957771539207,"angular_velocity":-4.853609044263984,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[7.999929358180822,-0.15040460834285083],"mode":"dynamic","position":[2.9771133704160855,0.9371425309676502],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":8},{"key":"score","value":300}],"rays":[{"end":[6.476494965522608,0.8713515602366458],"hit":false,"label":"vel_lookahead","origin":[2.9771133704160855,0.9371425309676502]}],"tick":53},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":-2.131889261224987,"angular_velocity":-4.853609044263984,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[7.999929358180822,-0.31390460834285083],"mode":"dynamic","position":[3.110445526385766,0.9319107874952693],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":8.01},{"key":"score","value":300}],"rays":[{"end":[6.6077542395706,0.7946819104997893],"hit":false,"label":"vel_lookahead","origin":[3.110445526385766,0.9319107874952693]}],"tick":54},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":-2.2127827452960536,"angular_velocity":-4.853609044263984,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[7.999929358180822,-0.4774046083428508],"mode":"dynamic","position":[3.2437776823554465,0.9239540440228885],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":8.01},{"key":"score","value":300}],"rays":[{"end":[6.737562113553405,0.7154586044594444],"hit":false,"label":"vel_lookahead","origin":[3.2437776823554465,0.9239540440228885]}],"tick":55},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":-2.29367622936712,"angular_velocity":-4.853609044263984,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[7.999929358180822,-0.6409046083428508],"mode":"dynamic","position":[3.377109838325127,0.9132723005505077],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":8.03},{"key":"score","value":300}],"rays":[{"end":[6.865931735240261,0.6337695785503699],"hit":false,"label":"vel_lookahead","origin":[3.377109838325127,0.9132723005505077]}],"tick":56},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":-2.3745697134381865,"angular_velocity":-4.853609044263984,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[7.999929358180822,-0.8044046083428508],"mode":"dynamic","position":[3.5104419942948075,0.8998655570781269],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":8.04},{"key":"score","value":300}],"rays":[{"end":[6.992881498411526,0.5497011668735999],"hit":false,"label":"vel_lookahead","origin":[3.5104419942948075,0.8998655570781269]}],"tick":57},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":-2.455463197509253,"angular_velocity":-4.853609044263984,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[7.999929358180822,-0.9679046083428507],"mode":"dynamic","position":[3.643774150264488,0.883733813605746],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":8.06},{"key":"score","value":300}],"rays":[{"end":[7.11843485504709,0.46333758783811324],"hit":false,"label":"vel_lookahead","origin":[3.643774150264488,0.883733813605746]}],"tick":58},{"bodies":[{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[7,0.4],"sensor":false,"shape":"box","user_data":100},"id":1,"linear_velocity":[0,0],"mode":"static","position":[0,-3.5],"user_data":100},{"angle":-0.38,"angular_velocity":0,"collider":{"continuous_sensor":false,"half_extents":[2,0.25],"sensor":false,"shape":"box","user_data":2001},"id":2,"linear_velocity":[0,0],"mode":"static","position":[-1.2,-1],"user_data":200},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":false,"radius":0.55,"sensor":false,"shape":"circle","user_data":2011},"id":3,"linear_velocity":[0,0],"mode":"static","position":[2.6,-1.1],"user_data":201},{"angle":0,"angular_velocity":0,"collider":{"continuous_sensor":true,"half_extents":[0.3,1.4],"sensor":true,"shape":"box","user_data":5001},"id":4,"linear_velocity":[0,0],"mode":"static","position":[1,-0.3],"user_data":500},{"angle":-2.5363566815803193,"angular_velocity":-4.853609044263984,"collider":{"continuous_sensor":false,"radius":0.35,"sensor":false,"shape":"circle","user_data":10},"id":5,"linear_velocity":[7.999929358180822,-1.1314046083428508],"mode":"dynamic","position":[3.7771063062341685,0.8648770701333651],"user_data":1}],"events":[],"metrics":[{"key":"ball_speed","value":8.08},{"key":"score","value":300}],"rays":[{"end":[7.24262007898902,0.37476046069594526],"hit":false,"label":"vel_lookahead","origin":[3.7771063062341685,0.8648770701333651]}],"tick":59}],"step_hz":60,"title":"Pinball Bounce & Continuous Sensor Gate"};
+
+  const state = {
+    trace: SAMPLE_REPLAY,
+    frameIndex: 0,
+    playing: false,
+    speed: 1.0,
+    loop: true,
+    selectedBodyId: null,
+    eventFilter: "all",
+    showVel: true,
+    showTrails: true,
+    showRays: true,
+    showEvents: true,
+    showLabels: true,
+    showGrid: true,
+    camX: 0,
+    camY: 0,
+    zoom: 52,
+    drag: null,
+    lastRaf: 0,
+    accumSec: 0,
+    allEvents: [] // [{ frameIndex, tick, event, category }]
+  };
+
+  const canvas = document.getElementById("canvas");
+  const ctx = canvas.getContext("2d");
+  const elTitle = document.getElementById("traceTitle");
+  const elCursor = document.getElementById("cursorCoords");
+  const elZoom = document.getElementById("zoomReadout");
+  const elTime = document.getElementById("timeReadout");
+  const elSlider = document.getElementById("timelineSlider");
+  const elMarkerTrack = document.getElementById("markerTrack");
+  const elBodySelect = document.getElementById("bodySelect");
+  const elBodyPanel = document.getElementById("bodyPanel");
+  const elMetricsPanel = document.getElementById("metricsPanel");
+  const elMetricCount = document.getElementById("metricCount");
+  const elEventLog = document.getElementById("eventLog");
+  const elEventCount = document.getElementById("eventCount");
+  const elStatus = document.getElementById("statusInfo");
+  const elPlayBtn = document.getElementById("btnPlay");
+  const elDropOverlay = document.getElementById("dropOverlay");
+  const elToast = document.getElementById("toast");
+
+  let toastTimer = null;
+  function showToast(msg) {
+    elToast.textContent = msg;
+    elToast.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => elToast.classList.remove("show"), 2000);
+  }
+
+  function frames() {
+    return Array.isArray(state.trace && state.trace.frames) ? state.trace.frames : [];
+  }
+
+  function currentFrame() {
+    const fs = frames();
+    if (!fs.length) return null;
+    const idx = Math.max(0, Math.min(fs.length - 1, state.frameIndex));
+    return fs[idx];
+  }
+
+  function eventCategory(ev) {
+    if (!ev || !ev.type) return "custom";
+    if (ev.type === "contact") return "contact";
+    if (ev.type === "ccd_impact") return "ccd";
+    if (ev.type === "sensor_enter" || ev.type === "sensor_exit") return "sensor";
+    return "custom";
+  }
+
+  function eventSummary(ev) {
+    if (!ev) return "";
+    if (ev.type === "contact") {
+      return `${ev.begin ? "Begin" : "End"} #${ev.bodies[0]} ↔ #${ev.bodies[1]}`;
+    }
+    if (ev.type === "ccd_impact") {
+      return `CCD #${ev.bodies[0]} ↔ #${ev.bodies[1]} (t=${Number(ev.fraction || 0).toFixed(2)})`;
+    }
+    if (ev.type === "sensor_enter") {
+      return `${ev.continuous ? "Cont." : "Disc."} Enter #${ev.bodies[0]} ↔ #${ev.bodies[1]}`;
+    }
+    if (ev.type === "sensor_exit") {
+      return `${ev.continuous ? "Cont." : "Disc."} Exit #${ev.bodies[0]} ↔ #${ev.bodies[1]}`;
+    }
+    return `${ev.kind || "custom"}: ${ev.message || ""}`;
+  }
+
+  function indexEvents() {
+    state.allEvents = [];
+    const fs = frames();
+    for (let i = 0; i < fs.length; i++) {
+      const f = fs[i];
+      for (const ev of (f.events || [])) {
+        state.allEvents.push({
+          frameIndex: i,
+          tick: f.tick,
+          event: ev,
+          category: eventCategory(ev)
+        });
+      }
+    }
+  }
+
+  function loadTrace(trace, sourceLabel) {
+    if (!trace || typeof trace !== "object" || !Array.isArray(trace.frames)) {
+      showToast("Invalid ReplayTrace JSON (missing frames array)");
+      return;
+    }
+    state.trace = trace;
+    state.frameIndex = 0;
+    state.playing = false;
+    state.accumSec = 0;
+    updatePlayButton();
+    indexEvents();
+
+    const first = currentFrame();
+    const dyn = first && first.bodies ? first.bodies.find(b => b.mode === "dynamic") : null;
+    state.selectedBodyId = dyn ? dyn.id : (first && first.bodies && first.bodies[0] ? first.bodies[0].id : null);
+
+    elTitle.textContent = trace.title || "Untitled Trace";
+    elSlider.min = "0";
+    elSlider.max = String(Math.max(0, frames().length - 1));
+    elSlider.value = "0";
+    elStatus.textContent = `${sourceLabel} · ${frames().length} frames @ ${trace.step_hz || 60} Hz · ${state.allEvents.length} events`;
+
+    renderMarkers();
+    renderEventLog();
+    fitToTrace();
+    updateFrameUi();
+  }
+
+  function worldToScreen(wx, wy) {
+    const w = canvas.clientWidth;
+    const h = canvas.clientHeight;
+    return [
+      w * 0.5 + (wx - state.camX) * state.zoom,
+      h * 0.5 - (wy - state.camY) * state.zoom
+    ];
+  }
+
+  function screenToWorld(sx, sy) {
+    const w = canvas.clientWidth;
+    const h = canvas.clientHeight;
+    return [
+      state.camX + (sx - w * 0.5) / state.zoom,
+      state.camY - (sy - h * 0.5) / state.zoom
+    ];
+  }
+
+  function fitToTrace() {
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const f of frames()) {
+      for (const b of (f.bodies || [])) {
+        const [x, y] = b.position || [0, 0];
+        let rx = 0.5, ry = 0.5;
+        if (b.collider) {
+          if (b.collider.shape === "circle") rx = ry = b.collider.radius || 0.5;
+          else if (b.collider.shape === "box" && Array.isArray(b.collider.half_extents)) {
+            rx = b.collider.half_extents[0];
+            ry = b.collider.half_extents[1];
+          }
+        }
+        minX = Math.min(minX, x - rx);
+        maxX = Math.max(maxX, x + rx);
+        minY = Math.min(minY, y - ry);
+        maxY = Math.max(maxY, y + ry);
+      }
+    }
+    if (!Number.isFinite(minX)) {
+      state.camX = 0; state.camY = 0; state.zoom = 52;
+    } else {
+      const spanX = Math.max(maxX - minX, 2);
+      const spanY = Math.max(maxY - minY, 2);
+      state.camX = (minX + maxX) * 0.5;
+      state.camY = (minY + maxY) * 0.5;
+      const zx = (canvas.clientWidth * 0.84) / spanX;
+      const zy = (canvas.clientHeight * 0.84) / spanY;
+      state.zoom = Math.max(4, Math.min(400, Math.min(zx, zy)));
+    }
+    elZoom.textContent = `${state.zoom.toFixed(1)} px/m`;
+    draw();
+  }
+
+  function hitTestBody(wx, wy) {
+    const f = currentFrame();
+    if (!f || !Array.isArray(f.bodies)) return null;
+    for (let i = f.bodies.length - 1; i >= 0; i--) {
+      const b = f.bodies[i];
+      const [bx, by] = b.position || [0, 0];
+      const dx = wx - bx, dy = wy - by;
+      const col = b.collider;
+      if (col && col.shape === "circle") {
+        const r = Math.max(col.radius || 0.3, 10 / state.zoom);
+        if (dx * dx + dy * dy <= r * r) return b;
+      } else if (col && col.shape === "box" && Array.isArray(col.half_extents)) {
+        const a = -(b.angle || 0);
+        const ca = Math.cos(a), sa = Math.sin(a);
+        const lx = dx * ca - dy * sa;
+        const ly = dx * sa + dy * ca;
+        const pad = 6 / state.zoom;
+        if (Math.abs(lx) <= col.half_extents[0] + pad && Math.abs(ly) <= col.half_extents[1] + pad) {
+          return b;
+        }
+      } else {
+        const r = 12 / state.zoom;
+        if (dx * dx + dy * dy <= r * r) return b;
+      }
+    }
+    return null;
+  }
+
+  function resizeCanvas() {
+    const dpr = window.devicePixelRatio || 1;
+    const w = canvas.clientWidth;
+    const h = canvas.clientHeight;
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  function draw() {
+    resizeCanvas();
+    const w = canvas.clientWidth;
+    const h = canvas.clientHeight;
+    ctx.fillStyle = "#0b0e16";
+    ctx.fillRect(0, 0, w, h);
+
+    if (state.showGrid) drawGrid(w, h);
+    drawOriginAxes(w, h);
+
+    const f = currentFrame();
+    if (!f) return;
+
+    if (state.showTrails) drawTrails();
+    if (state.showRays) drawRays(f);
+    for (const b of (f.bodies || [])) {
+      drawBody(b, b.id === state.selectedBodyId);
+    }
+    if (state.showVel) drawVelocities(f);
+    if (state.showEvents) drawEventFlashes();
+  }
+
+  function drawGrid(w, h) {
+    const steps = [0.25, 0.5, 1, 2, 5, 10, 25];
+    let step = 10;
+    for (const s of steps) { if (s * state.zoom >= 30) { step = s; break; } }
+    const [left, top] = screenToWorld(0, 0);
+    const [right, bottom] = screenToWorld(w, h);
+    const startX = Math.floor(left / step) * step;
+    const startY = Math.floor(bottom / step) * step;
+
+    ctx.lineWidth = 1;
+    for (let x = startX; x <= right + step; x += step) {
+      const [sx] = worldToScreen(x, 0);
+      const major = Math.abs(Math.round(x / (step * 5)) - x / (step * 5)) < 1e-4;
+      ctx.strokeStyle = major ? "rgba(73, 92, 132, 0.26)" : "rgba(46, 58, 86, 0.16)";
+      ctx.beginPath(); ctx.moveTo(sx, 0); ctx.lineTo(sx, h); ctx.stroke();
+    }
+    for (let y = startY; y <= top + step; y += step) {
+      const [, sy] = worldToScreen(0, y);
+      const major = Math.abs(Math.round(y / (step * 5)) - y / (step * 5)) < 1e-4;
+      ctx.strokeStyle = major ? "rgba(73, 92, 132, 0.26)" : "rgba(46, 58, 86, 0.16)";
+      ctx.beginPath(); ctx.moveTo(0, sy); ctx.lineTo(w, sy); ctx.stroke();
+    }
+  }
+
+  function drawOriginAxes(w, h) {
+    const [ox, oy] = worldToScreen(0, 0);
+    ctx.lineWidth = 1.2;
+    ctx.strokeStyle = "rgba(244, 63, 94, 0.32)";
+    ctx.beginPath(); ctx.moveTo(0, oy); ctx.lineTo(w, oy); ctx.stroke();
+    ctx.strokeStyle = "rgba(44, 178, 126, 0.32)";
+    ctx.beginPath(); ctx.moveTo(ox, 0); ctx.lineTo(ox, h); ctx.stroke();
+  }
+
+  function drawTrails() {
+    const fs = frames();
+    const start = Math.max(0, state.frameIndex - 28);
+    const paths = new Map();
+    for (let i = start; i <= state.frameIndex; i++) {
+      for (const b of (fs[i].bodies || [])) {
+        if (b.mode === "static") continue;
+        if (!paths.has(b.id)) paths.set(b.id, []);
+        paths.get(b.id).push(b.position);
+      }
+    }
+    for (const [id, pts] of paths.entries()) {
+      if (pts.length < 2) continue;
+      for (let i = 1; i < pts.length; i++) {
+        const alpha = (i / pts.length) * (id === state.selectedBodyId ? 0.85 : 0.45);
+        const [x0, y0] = worldToScreen(pts[i - 1][0], pts[i - 1][1]);
+        const [x1, y1] = worldToScreen(pts[i][0], pts[i][1]);
+        ctx.strokeStyle = `rgba(56, 189, 248, ${alpha.toFixed(3)})`;
+        ctx.lineWidth = id === state.selectedBodyId ? 2.5 : 1.75;
+        ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+      }
+    }
+  }
+
+  function drawRays(frame) {
+    for (const r of (frame.rays || [])) {
+      const [x0, y0] = worldToScreen(r.origin[0], r.origin[1]);
+      const [x1, y1] = worldToScreen(r.end[0], r.end[1]);
+      ctx.save();
+      ctx.strokeStyle = r.hit ? "#f472b6" : "rgba(244, 114, 182, 0.45)";
+      ctx.lineWidth = r.hit ? 1.8 : 1.2;
+      if (!r.hit) ctx.setLineDash([5, 4]);
+      ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+      if (r.hit) {
+        ctx.fillStyle = "#f472b6";
+        ctx.beginPath(); ctx.arc(x1, y1, 4, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
+  function drawBody(b, selected) {
+    const [sx, sy] = worldToScreen(b.position[0], b.position[1]);
+    const col = b.collider;
+    const isSensor = col && col.sensor;
+    const isCont = col && col.continuous_sensor;
+
+    let fill = "rgba(148, 163, 184, 0.20)", stroke = "#f59e0b", dashed = false;
+    if (isSensor) {
+      fill = isCont ? "rgba(16, 185, 129, 0.22)" : "rgba(52, 211, 153, 0.14)";
+      stroke = isCont ? "#10b981" : "#34d399";
+      dashed = !isCont;
+    } else if (b.mode === "dynamic") {
+      fill = "rgba(56, 189, 248, 0.24)"; stroke = "#38bdf8";
+    } else if (b.mode === "kinematic") {
+      fill = "rgba(167, 139, 250, 0.24)"; stroke = "#a78bfa";
+    }
+
+    ctx.save();
+    ctx.translate(sx, sy);
+    ctx.rotate(-(b.angle || 0));
+    ctx.fillStyle = fill;
+    ctx.strokeStyle = selected ? "#ffffff" : stroke;
+    ctx.lineWidth = selected ? 2.5 : 1.75;
+    if (dashed) ctx.setLineDash([6, 4]);
+
+    if (col && col.shape === "box" && Array.isArray(col.half_extents)) {
+      const bw = Math.max(2, col.half_extents[0] * 2 * state.zoom);
+      const bh = Math.max(2, col.half_extents[1] * 2 * state.zoom);
+      ctx.fillRect(-bw * 0.5, -bh * 0.5, bw, bh);
+      ctx.strokeRect(-bw * 0.5, -bh * 0.5, bw, bh);
+      if (isCont) {
+        ctx.setLineDash([4, 3]);
+        ctx.strokeStyle = "#6ee7b7";
+        ctx.lineWidth = 1.25;
+        ctx.strokeRect(-bw * 0.5 - 4, -bh * 0.5 - 4, bw + 8, bh + 8);
+      }
+      ctx.setLineDash([]);
+      ctx.strokeStyle = "rgba(255,255,255,0.45)";
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(Math.min(bw * 0.35, 16), 0); ctx.stroke();
+    } else if (col && col.shape === "circle") {
+      const r = Math.max(2, (col.radius || 0.3) * state.zoom);
+      ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      if (isCont) {
+        ctx.setLineDash([4, 3]);
+        ctx.strokeStyle = "#6ee7b7";
+        ctx.lineWidth = 1.25;
+        ctx.beginPath(); ctx.arc(0, 0, r + 4, 0, Math.PI * 2); ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      ctx.strokeStyle = "rgba(255,255,255,0.5)";
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(r, 0); ctx.stroke();
+    } else {
+      ctx.beginPath(); ctx.arc(0, 0, 6, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    }
+    ctx.restore();
+
+    if (state.showLabels) {
+      const tagStr = b.user_data ? ` tag:${b.user_data}` : "";
+      const contStr = isCont ? " CONT" : "";
+      const text = `#${b.id}${tagStr}${contStr}`;
+      ctx.save();
+      ctx.font = "11px " + getComputedStyle(document.documentElement).getPropertyValue("--mono");
+      ctx.textAlign = "center";
+      ctx.textBaseline = "bottom";
+      let oy = -10;
+      if (col && col.shape === "circle") oy = -(col.radius * state.zoom) - 6;
+      else if (col && col.shape === "box") oy = -(col.half_extents[1] * state.zoom) - 6;
+      const tw = ctx.measureText(text).width;
+      ctx.fillStyle = "rgba(11, 14, 22, 0.78)";
+      ctx.fillRect(sx - tw * 0.5 - 3, sy + oy - 12, tw + 6, 13);
+      ctx.fillStyle = selected ? "#ffffff" : "#cbd5e1";
+      ctx.fillText(text, sx, sy + oy);
+      ctx.restore();
+    }
+  }
+
+  function drawVelocities(frame) {
+    for (const b of (frame.bodies || [])) {
+      const [vx, vy] = b.linear_velocity || [0, 0];
+      const speed = Math.hypot(vx, vy);
+      if (speed < 0.05) continue;
+      const [x0, y0] = worldToScreen(b.position[0], b.position[1]);
+      const scale = 0.22; // seconds lookahead vector
+      const [x1, y1] = worldToScreen(b.position[0] + vx * scale, b.position[1] + vy * scale);
+      ctx.save();
+      ctx.strokeStyle = "#fde047";
+      ctx.fillStyle = "#fde047";
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+      const ang = Math.atan2(y1 - y0, x1 - x0);
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x1 - 7 * Math.cos(ang - 0.45), y1 - 7 * Math.sin(ang - 0.45));
+      ctx.lineTo(x1 - 7 * Math.cos(ang + 0.45), y1 - 7 * Math.sin(ang + 0.45));
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  function drawEventFlashes() {
+    const fs = frames();
+    const minIdx = Math.max(0, state.frameIndex - 3);
+    for (let i = minIdx; i <= state.frameIndex; i++) {
+      const age = state.frameIndex - i;
+      const alpha = 1 - age * 0.28;
+      for (const ev of (fs[i].events || [])) {
+        if (!Array.isArray(ev.position)) continue;
+        const [sx, sy] = worldToScreen(ev.position[0], ev.position[1]);
+        const cat = eventCategory(ev);
+        const color = cat === "ccd" ? "244, 63, 94"
+          : cat === "contact" ? "245, 158, 11"
+          : cat === "sensor" ? "44, 178, 126"
+          : "56, 189, 248";
+        const r = 10 + age * 7;
+        ctx.save();
+        ctx.strokeStyle = `rgba(${color}, ${alpha.toFixed(2)})`;
+        ctx.lineWidth = age === 0 ? 2.5 : 1.5;
+        ctx.beginPath(); ctx.arc(sx, sy, r, 0, Math.PI * 2); ctx.stroke();
+        if (age === 0) {
+          ctx.fillStyle = `rgba(${color}, 0.25)`;
+          ctx.fill();
+          ctx.font = "11px " + getComputedStyle(document.documentElement).getPropertyValue("--mono");
+          ctx.fillStyle = `rgb(${color})`;
+          ctx.fillText(eventSummary(ev), sx + 14, sy - 6);
+        }
+        ctx.restore();
+      }
+    }
+  }
+
+  // Sidebar & Timeline UI Rendering
+  function renderMarkers() {
+    elMarkerTrack.innerHTML = "";
+    const total = Math.max(1, frames().length - 1);
+    for (const item of state.allEvents) {
+      const pct = (item.frameIndex / total) * 100;
+      const div = document.createElement("div");
+      const cls = item.category === "ccd" || item.category === "contact" ? "impact"
+        : item.category === "sensor" ? "sensor" : "custom";
+      div.className = `marker-tick ${cls}`;
+      div.style.left = `${pct}%`;
+      div.title = `Tick ${item.tick}: ${eventSummary(item.event)}`;
+      div.addEventListener("click", () => jumpToFrame(item.frameIndex));
+      elMarkerTrack.appendChild(div);
+    }
+  }
+
+  function renderBodyInspector(frame) {
+    const bodies = frame && Array.isArray(frame.bodies) ? frame.bodies : [];
+    elBodySelect.innerHTML = "";
+    for (const b of bodies) {
+      const opt = document.createElement("option");
+      opt.value = String(b.id);
+      opt.textContent = `#${b.id} (${b.mode}${b.user_data ? ` · ${b.user_data}` : ""})`;
+      if (b.id === state.selectedBodyId) opt.selected = true;
+      elBodySelect.appendChild(opt);
+    }
+    const sel = bodies.find(b => b.id === state.selectedBodyId) || null;
+    if (!sel) {
+      elBodyPanel.innerHTML = `<div style="color:var(--text-muted)">Click a body on canvas to inspect live state</div>`;
+      return;
+    }
+    const speed = Math.hypot(sel.linear_velocity[0], sel.linear_velocity[1]);
+    const deg = (sel.angle * 180 / Math.PI).toFixed(1);
+    let colStr = "none";
+    if (sel.collider) {
+      if (sel.collider.shape === "circle") colStr = `circle r=${sel.collider.radius.toFixed(2)}`;
+      else colStr = `box ${sel.collider.half_extents[0].toFixed(2)}×${sel.collider.half_extents[1].toFixed(2)}`;
+      if (sel.collider.continuous_sensor) colStr += " [cont-sensor]";
+      else if (sel.collider.sensor) colStr += " [sensor]";
+    }
+    elBodyPanel.innerHTML = `
+      <div class="kv-grid">
+        <span class="kv-k">Body ID</span><span class="kv-v">#${sel.id} (${sel.mode})</span>
+        <span class="kv-k">Position (m)</span><span class="kv-v">${sel.position[0].toFixed(3)}, ${sel.position[1].toFixed(3)}</span>
+        <span class="kv-k">Angle</span><span class="kv-v">${sel.angle.toFixed(3)} rad (${deg}°)</span>
+        <span class="kv-k">Velocity</span><span class="kv-v">${sel.linear_velocity[0].toFixed(2)}, ${sel.linear_velocity[1].toFixed(2)} (${speed.toFixed(2)} m/s)</span>
+        <span class="kv-k">Angular Vel</span><span class="kv-v">${sel.angular_velocity.toFixed(3)} rad/s</span>
+        <span class="kv-k">user_data</span><span class="kv-v">body=${sel.user_data}${sel.collider ? ` · col=${sel.collider.user_data}` : ""}</span>
+        <span class="kv-k">Collider</span><span class="kv-v">${escapeHtml(colStr)}</span>
+      </div>
+    `;
+  }
+
+  function renderMetrics(frame) {
+    const metrics = frame && Array.isArray(frame.metrics) ? frame.metrics : [];
+    elMetricCount.textContent = String(metrics.length);
+    elMetricsPanel.innerHTML = "";
+    if (!metrics.length) {
+      elMetricsPanel.innerHTML = `<div style="grid-column:1/-1;color:var(--text-muted);font-size:11px">No metrics recorded on this tick</div>`;
+      return;
+    }
+    for (const m of metrics) {
+      const card = document.createElement("div");
+      card.className = "metric-card";
+      card.innerHTML = `<div class="metric-key">${escapeHtml(m.key)}</div><div class="metric-val">${Number(m.value).toFixed(2)}</div>`;
+      elMetricsPanel.appendChild(card);
+    }
+  }
+
+  function renderEventLog() {
+    const filtered = state.allEvents.filter(item =>
+      state.eventFilter === "all" || item.category === state.eventFilter
+    );
+    elEventCount.textContent = String(filtered.length);
+    elEventLog.innerHTML = "";
+    if (!filtered.length) {
+      elEventLog.innerHTML = `<div style="padding:12px;color:var(--text-muted)">No matching events</div>`;
+      return;
+    }
+    for (const item of filtered) {
+      const row = document.createElement("div");
+      row.className = "event-row" + (item.frameIndex === state.frameIndex ? " current" : "");
+      const label = item.category === "ccd" ? "CCD"
+        : item.category === "contact" ? "CNT"
+        : item.category === "sensor" ? "SNS" : "EVT";
+      row.innerHTML = `
+        <span class="ev-tick">t=${item.tick}</span>
+        <span class="ev-badge ${item.category}">${label}</span>
+        <span class="ev-msg" title="${escapeHtml(eventSummary(item.event))}">${escapeHtml(eventSummary(item.event))}</span>
+      `;
+      row.addEventListener("click", () => jumpToFrame(item.frameIndex));
+      elEventLog.appendChild(row);
+    }
+  }
+
+  function updateFrameUi() {
+    const fs = frames();
+    const f = currentFrame();
+    const hz = (state.trace && state.trace.step_hz) || 60;
+    const tick = f ? f.tick : 0;
+    const sec = tick / hz;
+    elTime.textContent = `Tick ${tick} / ${fs.length ? fs[fs.length - 1].tick : 0} · ${sec.toFixed(3)} s (${hz} Hz)`;
+    elSlider.value = String(state.frameIndex);
+    renderBodyInspector(f);
+    renderMetrics(f);
+    // Highlight current tick rows in event log without rebuilding entire list
+    for (const row of elEventLog.children) {
+      const tickSpan = row.querySelector(".ev-tick");
+      if (tickSpan) row.classList.toggle("current", tickSpan.textContent === `t=${tick}`);
+    }
+    draw();
+  }
+
+  function jumpToFrame(idx) {
+    const max = Math.max(0, frames().length - 1);
+    state.frameIndex = Math.max(0, Math.min(max, idx));
+    updateFrameUi();
+  }
+
+  function updatePlayButton() {
+    elPlayBtn.textContent = state.playing ? "Pause" : "Play";
+  }
+
+  function togglePlay() {
+    if (frames().length <= 1) return;
+    if (!state.playing && state.frameIndex >= frames().length - 1) {
+      state.frameIndex = 0;
+    }
+    state.playing = !state.playing;
+    state.lastRaf = performance.now();
+    state.accumSec = 0;
+    updatePlayButton();
+  }
+
+  function tickLoop(now) {
+    if (state.playing) {
+      const dt = Math.min(0.1, (now - state.lastRaf) / 1000);
+      state.lastRaf = now;
+      const hz = (state.trace && state.trace.step_hz) || 60;
+      const stepDur = 1 / (hz * state.speed);
+      state.accumSec += dt;
+      let advanced = false;
+      while (state.accumSec >= stepDur) {
+        state.accumSec -= stepDur;
+        if (state.frameIndex < frames().length - 1) {
+          state.frameIndex++;
+          advanced = true;
+        } else if (state.loop) {
+          state.frameIndex = 0;
+          advanced = true;
+        } else {
+          state.playing = false;
+          updatePlayButton();
+          break;
+        }
+      }
+      if (advanced) updateFrameUi();
+    }
+    requestAnimationFrame(tickLoop);
+  }
+
+  function escapeHtml(s) {
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+
+  // Canvas Interaction
+  canvas.addEventListener("contextmenu", e => e.preventDefault());
+  canvas.addEventListener("mousedown", (e) => {
+    const rect = canvas.getBoundingClientRect();
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
+    const [wx, wy] = screenToWorld(sx, sy);
+
+    if (e.button === 1 || e.button === 2) {
+      state.drag = { startScreen: [sx, sy], startCam: [state.camX, state.camY] };
+      canvas.style.cursor = "grabbing";
+      return;
+    }
+    if (e.button === 0) {
+      const hit = hitTestBody(wx, wy);
+      if (hit) {
+        state.selectedBodyId = hit.id;
+        updateFrameUi();
+      } else {
+        state.drag = { startScreen: [sx, sy], startCam: [state.camX, state.camY] };
+        canvas.style.cursor = "grabbing";
+      }
+    }
+  });
+
+  window.addEventListener("mousemove", (e) => {
+    const rect = canvas.getBoundingClientRect();
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
+    const [wx, wy] = screenToWorld(sx, sy);
+    elCursor.textContent = `${wx.toFixed(2)}, ${wy.toFixed(2)} m`;
+    if (state.drag) {
+      state.camX = state.drag.startCam[0] - (sx - state.drag.startScreen[0]) / state.zoom;
+      state.camY = state.drag.startCam[1] + (sy - state.drag.startScreen[1]) / state.zoom;
+      draw();
+    }
+  });
+
+  window.addEventListener("mouseup", () => {
+    state.drag = null;
+    canvas.style.cursor = "crosshair";
+  });
+
+  canvas.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const rect = canvas.getBoundingClientRect();
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
+    const [bx, by] = screenToWorld(sx, sy);
+    const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+    state.zoom = Math.max(4, Math.min(500, state.zoom * factor));
+    const [ax, ay] = screenToWorld(sx, sy);
+    state.camX += bx - ax;
+    state.camY += by - ay;
+    elZoom.textContent = `${state.zoom.toFixed(1)} px/m`;
+    draw();
+  }, { passive: false });
+
+  // Keyboard Controls
+  window.addEventListener("keydown", (e) => {
+    if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "SELECT")) return;
+    if (e.code === "Space") { e.preventDefault(); togglePlay(); }
+    else if (e.code === "ArrowRight") { e.preventDefault(); state.playing = false; updatePlayButton(); jumpToFrame(state.frameIndex + 1); }
+    else if (e.code === "ArrowLeft") { e.preventDefault(); state.playing = false; updatePlayButton(); jumpToFrame(state.frameIndex - 1); }
+    else if (e.code === "Home") { e.preventDefault(); jumpToFrame(0); }
+    else if (e.code === "End") { e.preventDefault(); jumpToFrame(frames().length - 1); }
+  });
+
+  // Drag-and-drop JSON file
+  let dragDepth = 0;
+  window.addEventListener("dragenter", (e) => { e.preventDefault(); dragDepth++; elDropOverlay.classList.add("active"); });
+  window.addEventListener("dragover", (e) => e.preventDefault());
+  window.addEventListener("dragleave", () => { dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) elDropOverlay.classList.remove("active"); });
+  window.addEventListener("drop", (e) => {
+    e.preventDefault(); dragDepth = 0; elDropOverlay.classList.remove("active");
+    const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    if (!file) return;
+    file.text().then(text => {
+      try { loadTrace(JSON.parse(text), file.name); showToast(`Loaded ${file.name}`); }
+      catch (err) { showToast(`JSON error: ${err.message}`); }
+    });
+  });
+
+  // Toolbar & Transport Bindings
+  document.getElementById("btnOpen").addEventListener("click", () => document.getElementById("fileInput").click());
+  document.getElementById("fileInput").addEventListener("change", (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    file.text().then(text => {
+      try { loadTrace(JSON.parse(text), file.name); showToast(`Loaded ${file.name}`); }
+      catch (err) { showToast(`JSON error: ${err.message}`); }
+    });
+    e.target.value = "";
+  });
+  document.getElementById("btnSample").addEventListener("click", () => {
+    loadTrace(SAMPLE_REPLAY, "sample_replay.json (embedded)");
+    showToast("Loaded Sample Replay");
+  });
+  document.getElementById("btnFit").addEventListener("click", fitToTrace);
+  document.getElementById("btnStart").addEventListener("click", () => jumpToFrame(0));
+  document.getElementById("btnPrev").addEventListener("click", () => { state.playing = false; updatePlayButton(); jumpToFrame(state.frameIndex - 1); });
+  elPlayBtn.addEventListener("click", togglePlay);
+  document.getElementById("btnNext").addEventListener("click", () => { state.playing = false; updatePlayButton(); jumpToFrame(state.frameIndex + 1); });
+  document.getElementById("btnEnd").addEventListener("click", () => jumpToFrame(frames().length - 1));
+  document.getElementById("speedSelect").addEventListener("change", (e) => { state.speed = parseFloat(e.target.value) || 1; });
+  elSlider.addEventListener("input", (e) => {
+    state.playing = false; updatePlayButton();
+    jumpToFrame(parseInt(e.target.value, 10) || 0);
+  });
+  elBodySelect.addEventListener("change", (e) => {
+    state.selectedBodyId = Number(e.target.value);
+    updateFrameUi();
+  });
+
+  const wireToggle = (id, key, redraw = true) => {
+    const btn = document.getElementById(id);
+    btn.addEventListener("click", () => {
+      state[key] = !state[key];
+      btn.classList.toggle("active", state[key]);
+      if (redraw) draw();
+    });
+  };
+  wireToggle("btnVel", "showVel");
+  wireToggle("btnTrails", "showTrails");
+  wireToggle("btnRays", "showRays");
+  wireToggle("btnEvents", "showEvents");
+  wireToggle("btnLabels", "showLabels");
+  wireToggle("btnGrid", "showGrid");
+  wireToggle("btnLoop", "loop", false);
+
+  document.getElementById("eventFilters").addEventListener("click", (e) => {
+    const btn = e.target.closest(".pill");
+    if (!btn) return;
+    state.eventFilter = btn.dataset.filter;
+    for (const p of document.querySelectorAll("#eventFilters .pill")) p.classList.toggle("active", p === btn);
+    renderEventLog();
+  });
+
+  window.addEventListener("resize", draw);
+
+  // Boot
+  loadTrace(SAMPLE_REPLAY, "sample_replay.json (embedded)");
+  requestAnimationFrame(tickLoop);
+})();
+</script>
+</body>
+</html>

@@ -106,6 +106,13 @@ pub struct BodyId {
     local: LocalId,
 }
 
+impl BodyId {
+    /// Deterministic, world-token-independent body identifier for replay traces.
+    pub(crate) fn replay_key(self) -> u64 {
+        ((u64::from(self.local.generation()) << 32) | u64::from(self.local.slot())) + 1
+    }
+}
+
 /// Runtime collider identity, distinct from its owning body identity.
 ///
 /// ```compile_fail

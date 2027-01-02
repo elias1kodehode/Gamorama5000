@@ -476,6 +476,33 @@ captured.save_png("target/verify_tick_60.png")?;
 
 - `build_headless` / `run_headless` are pure CPU (no window, no GPU) and reject `.with_textures(...)` / `.try_with_textures(...)`; use `build_headless_with_renderer(&mut renderer, update)` when testing sprite-backed apps. Use `InputScript::mouse_click(tick, x, y, button)` to click overlay buttons in one step.
 
+### Headless Replay Recording (`ReplayRecorder` & `tools/replay-scrubber.html`)
+
+Record deterministic physics trajectories, raycasts, collision/CCD/sensor events, and scalar telemetry during headless tests, then scrub frame-by-frame offline in `tools/replay-scrubber.html` (enable `features = ["scene-json"]` to export JSON):
+
+```rust
+use gamorama5000_engine::{ReplayEvent, ReplayRecorder};
+
+let mut recorder = ReplayRecorder::new("Boss Arena Test", 60);
+for tick in 0..120_u64 {
+    world.step()?;
+    recorder.record_world(tick, &world); // or: recorder.record_runtime(tick, &runtime);
+    recorder.record_ray(origin, hit_pos, did_hit, "aim_ray");
+    recorder.record_metric("score", game.score as f64);
+    if scored {
+        recorder.record_event(ReplayEvent::Custom {
+            kind: "score".into(),
+            message: "+100 Hit".into(),
+            position: Some(hit_pos),
+        });
+    }
+}
+let trace = recorder.finish();
+#[cfg(feature = "scene-json")]
+trace.write_json_file("target/replay.json")?;
+// Drag-and-drop `target/replay.json` into `tools/replay-scrubber.html` (100% offline).
+```
+
 ## 5. Declarative `scene/json` (Bidirectional)
 
 Requires Cargo feature `scene-json`. Import `JsonMap`, `JsonNumber`, and `JsonValue` directly from `gamorama5000_engine::scene::json` (no direct `serde_json` dependency needed). Register custom components with `SceneCodecs::register_bidirectional` and the engine physics schema with `register_json_body_codec`:

@@ -14,6 +14,10 @@ impl LocalId {
     pub(super) fn slot(self) -> u32 {
         self.slot
     }
+
+    pub(super) fn generation(self) -> u32 {
+        self.generation
+    }
 }
 
 #[derive(Clone, Copy)]

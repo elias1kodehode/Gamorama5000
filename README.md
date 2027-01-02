@@ -549,6 +549,7 @@ and the window frame.
 ## Browser tools (offline)
 
 - [Visual `scene/json` Inspector & Level Editor](tools/scene-inspector.html) — self-contained, zero-dependency offline HTML editor matched to the strict `scene/json` v1 and `gamorama5000.physics_body2d` schema. Double-click it in any modern browser to load, inspect, validate, reposition, and export scenes (such as [tools/sample_arena.json](tools/sample_arena.json)) while preserving custom game components untouched.
+- [Headless Physics Replay Scrubber](tools/replay-scrubber.html) — self-contained, zero-dependency offline HTML timeline viewer for `ReplayRecorder` / `ReplayTrace` JSON traces (including [tools/sample_replay.json](tools/sample_replay.json)) with velocity vectors, motion trails, raycasts, event flashes, live body readouts, and filterable event logs.
 
 ## Project documents
 
