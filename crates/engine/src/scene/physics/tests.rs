@@ -811,4 +811,78 @@ mod json {
                 .contains("continuous_sensor")
         );
     }
+
+    #[test]
+    fn inspector_sample_arena_json_instantiates_and_round_trips_cleanly() {
+        use crate::scene::SceneLimits;
+
+        const SAMPLE_ARENA_JSON: &str = include_str!("../../../../../tools/sample_arena.json");
+
+        #[derive(Clone, Debug, PartialEq)]
+        struct GameLabel(JsonValue);
+        #[derive(Clone, Debug, PartialEq)]
+        struct GameVisual(JsonValue);
+        #[derive(Clone, Debug, PartialEq)]
+        struct GameGoal(JsonValue);
+
+        let mut registry = SceneCodecs::<JsonValue>::new();
+        register_json_body_codec(&mut registry).unwrap();
+        registry
+            .register_bidirectional::<GameLabel>(
+                ComponentKey::new("game.label").unwrap(),
+                1,
+                |value, _| Ok(GameLabel(value.clone())),
+                |raw, _| Ok(raw.0.clone()),
+            )
+            .unwrap();
+        registry
+            .register_bidirectional::<GameVisual>(
+                ComponentKey::new("game.visual").unwrap(),
+                1,
+                |value, _| Ok(GameVisual(value.clone())),
+                |raw, _| Ok(raw.0.clone()),
+            )
+            .unwrap();
+        registry
+            .register_bidirectional::<GameGoal>(
+                ComponentKey::new("game.goal").unwrap(),
+                1,
+                |value, _| Ok(GameGoal(value.clone())),
+                |raw, _| Ok(raw.0.clone()),
+            )
+            .unwrap();
+
+        let limits = JsonSceneLimits::default();
+        let doc = parse_json(SAMPLE_ARENA_JSON.as_bytes(), limits)
+            .expect("tools/sample_arena.json must parse as strict scene/json v1");
+        assert_eq!(doc.entities().len(), 10);
+
+        let inst = instantiate_physics(&doc, &registry, PhysicsSceneConfig::default())
+            .expect("tools/sample_arena.json must instantiate via instantiate_physics");
+        assert_eq!(inst.binding_count(), 10);
+
+        // Verify continuous sensor on entity 10, discrete sensor on entity 9, and user_data tags.
+        let world = inst.runtime().physics();
+        let e9 = inst.body_for(SceneEntityId::new(9).unwrap()).unwrap();
+        let c9 = world.body(e9).unwrap().collider.unwrap();
+        assert!(world.collider(c9).unwrap().desc.sensor);
+        assert!(!world.sensor_continuous_enabled(c9).unwrap());
+        assert_eq!(world.body_user_data(e9).unwrap(), 500);
+        assert_eq!(world.collider_user_data(c9).unwrap(), 5001);
+
+        let e10 = inst.body_for(SceneEntityId::new(10).unwrap()).unwrap();
+        let c10 = world.body(e10).unwrap().collider.unwrap();
+        assert!(world.collider(c10).unwrap().desc.sensor);
+        assert!(world.sensor_continuous_enabled(c10).unwrap());
+        assert_eq!(world.body_user_data(e10).unwrap(), 600);
+        assert_eq!(world.collider_user_data(c10).unwrap(), 6001);
+
+        // Round-trip back through encode_physics_json_scene -> encode_json -> parse_json -> encode_json.
+        let captured = encode_physics_json_scene(&inst, &registry, SceneLimits::default())
+            .expect("sample arena must encode back into scene document");
+        let bytes1 = encode_json(&captured, limits).unwrap();
+        let reparsed = parse_json(&bytes1, limits).unwrap();
+        let bytes2 = encode_json(&reparsed, limits).unwrap();
+        assert_eq!(bytes1, bytes2);
+    }
 }

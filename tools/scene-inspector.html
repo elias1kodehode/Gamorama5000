@@ -1,0 +1,2221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Gamorama5000 — scene/json Visual Inspector &amp; Level Editor</title>
+<style>
+  :root {
+    --bg-canvas: #0b0e16;
+    --bg-panel: #131826;
+    --bg-surface: #1b2234;
+    --bg-input: #0e1320;
+    --bg-hover: #242e46;
+    --border: #2e3a56;
+    --border-strong: #495c84;
+    --text: #e8eef8;
+    --text-muted: #8f9fba;
+    --accent: #2cb27e;
+    --accent-hover: #38c991;
+    --cyan: #38bdf8;
+    --violet: #a78bfa;
+    --amber: #f59e0b;
+    --danger: #e14b5a;
+    --danger-hover: #f26372;
+    --focus: #60a5fa;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: var(--bg-canvas); color: var(--text);
+    font-family: var(--sans); font-size: 13px; overflow: hidden;
+    user-select: none;
+  }
+
+  /* Layout Shell */
+  .app {
+    display: grid;
+    grid-template-rows: 46px auto 1fr 28px;
+    grid-template-columns: 270px 1fr 330px;
+    grid-template-areas:
+      "top top top"
+      "banner banner banner"
+      "left main right"
+      "status status status";
+    width: 100vw; height: 100vh;
+  }
+
+  /* Top Toolbar */
+  .topbar {
+    grid-area: top;
+    display: flex; align-items: center; gap: 8px; padding: 0 12px;
+    background: var(--bg-panel); border-bottom: 1px solid var(--border);
+    overflow-x: auto;
+  }
+  .brand {
+    display: flex; align-items: center; gap: 8px; font-weight: 700;
+    letter-spacing: 0.02em; white-space: nowrap; margin-right: 6px;
+  }
+  .brand-badge {
+    background: linear-gradient(135deg, #2cb27e, #1d8a64);
+    color: #06130d; font-size: 10px; font-weight: 800; padding: 2px 6px;
+    border-radius: 4px; letter-spacing: 0.05em;
+  }
+  .divider { width: 1px; height: 22px; background: var(--border); flex-shrink: 0; }
+
+  button, select {
+    font-family: inherit; font-size: 12px; color: var(--text);
+    background: var(--bg-surface); border: 1px solid var(--border);
+    border-radius: 5px; padding: 5px 10px; cursor: pointer;
+    white-space: nowrap; transition: background 0.12s, border-color 0.12s;
+  }
+  button:hover:not(:disabled) { background: var(--bg-hover); border-color: var(--border-strong); }
+  button:disabled { opacity: 0.4; cursor: not-allowed; }
+  button.primary { background: var(--accent); border-color: #62dfb0; color: #05160f; font-weight: 600; }
+  button.primary:hover:not(:disabled) { background: var(--accent-hover); }
+  button.danger { background: rgba(225, 75, 90, 0.16); border-color: var(--danger); color: #fda4af; }
+  button.danger:hover:not(:disabled) { background: rgba(225, 75, 90, 0.3); }
+  button.toggle-btn.active {
+    background: rgba(56, 189, 248, 0.18); border-color: var(--cyan); color: #bae6fd;
+  }
+  button.small { padding: 3px 7px; font-size: 11px; }
+
+  /* Validation Banner */
+  .banner {
+    grid-area: banner;
+    background: #10241c; border-bottom: 1px solid #1f513d;
+    padding: 6px 12px; font-size: 12px;
+  }
+  .banner.has-errors { background: #2c1218; border-bottom-color: #7c2432; }
+  .banner.has-warnings { background: #29200f; border-bottom-color: #735418; }
+  .banner-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .banner-summary { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+  .banner-list {
+    margin: 6px 0 2px; padding: 0; list-style: none; max-height: 110px; overflow-y: auto;
+    font-family: var(--mono); font-size: 11px;
+  }
+  .banner-list li {
+    padding: 3px 6px; border-radius: 4px; cursor: pointer; display: flex; gap: 8px;
+  }
+  .banner-list li:hover { background: rgba(255, 255, 255, 0.06); }
+  .sev-error { color: #fda4af; font-weight: 700; }
+  .sev-warn { color: #fcd34d; font-weight: 700; }
+
+  /* Sidebars */
+  .sidebar {
+    background: var(--bg-panel); display: flex; flex-direction: column; overflow: hidden;
+  }
+  .left { grid-area: left; border-right: 1px solid var(--border); }
+  .right { grid-area: right; border-left: 1px solid var(--border); }
+
+  .panel-header {
+    padding: 9px 12px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    font-weight: 700; font-size: 12px; letter-spacing: 0.04em; text-transform: uppercase;
+    color: var(--text-muted);
+  }
+  .panel-section {
+    padding: 10px 12px; border-bottom: 1px solid var(--border);
+  }
+
+  input[type="text"], input[type="number"], textarea, .inspector select {
+    width: 100%; background: var(--bg-input); color: var(--text);
+    border: 1px solid var(--border); border-radius: 4px; padding: 5px 7px;
+    font-family: var(--mono); font-size: 12px; user-select: text;
+  }
+  input:focus, textarea:focus, select:focus {
+    outline: none; border-color: var(--focus);
+  }
+
+  .filter-pills { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+  .pill {
+    padding: 2px 7px; font-size: 11px; border-radius: 99px;
+    background: var(--bg-surface); border: 1px solid var(--border); color: var(--text-muted);
+  }
+  .pill.active { background: rgba(44, 178, 126, 0.22); border-color: var(--accent); color: #a7f3d0; }
+
+  .add-grid {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 5px; padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .entity-list { flex: 1; overflow-y: auto; padding: 6px; }
+  .entity-row {
+    display: flex; align-items: center; gap: 8px; padding: 7px 8px;
+    border-radius: 5px; cursor: pointer; border: 1px solid transparent; margin-bottom: 3px;
+  }
+  .entity-row:hover { background: var(--bg-surface); }
+  .entity-row.selected { background: rgba(56, 189, 248, 0.14); border-color: var(--cyan); }
+  .dot { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
+  .dot.static { background: var(--amber); }
+  .dot.dynamic { background: var(--cyan); }
+  .dot.kinematic { background: var(--violet); }
+  .dot.sensor { background: var(--accent); box-shadow: 0 0 0 2px rgba(44, 178, 126, 0.35); }
+  .dot.custom { background: #ec4899; }
+  .entity-meta { flex: 1; min-width: 0; }
+  .entity-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .entity-sub { font-family: var(--mono); font-size: 11px; color: var(--text-muted); }
+  .id-tag {
+    font-family: var(--mono); font-size: 11px; color: var(--text-muted);
+    background: var(--bg-input); padding: 1px 5px; border-radius: 4px;
+    border: 1px solid var(--border);
+  }
+  .err-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--danger); flex-shrink: 0; }
+
+  /* Viewport */
+  .viewport-wrap {
+    grid-area: main; position: relative; overflow: hidden; background: var(--bg-canvas);
+  }
+  canvas { display: block; width: 100%; height: 100%; cursor: crosshair; }
+  .canvas-hud {
+    position: absolute; top: 10px; left: 10px; display: flex; gap: 6px;
+    pointer-events: none; flex-wrap: wrap;
+  }
+  .hud-chip {
+    background: rgba(19, 24, 38, 0.88); border: 1px solid var(--border);
+    padding: 4px 8px; border-radius: 5px; font-family: var(--mono); font-size: 11px;
+    color: var(--text-muted); pointer-events: auto; display: flex; align-items: center; gap: 6px;
+  }
+  .hud-chip strong { color: var(--text); }
+  .legend {
+    position: absolute; bottom: 10px; left: 10px; display: flex; gap: 10px; flex-wrap: wrap;
+    background: rgba(19, 24, 38, 0.86); border: 1px solid var(--border);
+    padding: 5px 9px; border-radius: 5px; font-size: 11px; color: var(--text-muted);
+    pointer-events: none;
+  }
+  .legend span { display: inline-flex; align-items: center; gap: 5px; }
+  .drop-overlay {
+    position: fixed; inset: 0; background: rgba(11, 14, 22, 0.82);
+    border: 3px dashed var(--accent); z-index: 50; display: none;
+    align-items: center; justify-content: center; flex-direction: column; gap: 8px;
+    font-size: 18px; font-weight: 700; color: #a7f3d0;
+  }
+  .drop-overlay.active { display: flex; }
+
+  /* Right Inspector */
+  .inspector { flex: 1; overflow-y: auto; padding-bottom: 24px; }
+  .empty-state {
+    padding: 28px 16px; text-align: center; color: var(--text-muted); line-height: 1.6;
+  }
+  .field-group { margin-bottom: 10px; }
+  .field-group label {
+    display: block; font-size: 11px; color: var(--text-muted); margin-bottom: 4px;
+    text-transform: uppercase; letter-spacing: 0.04em;
+  }
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .check-row {
+    display: flex; align-items: center; gap: 7px; padding: 4px 0; cursor: pointer;
+    font-size: 12px; color: var(--text);
+  }
+  .check-row input { width: auto; accent-color: var(--accent); }
+  .section-title {
+    font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em;
+    color: var(--cyan); margin: 0 0 8px; display: flex; align-items: center; justify-content: space-between;
+  }
+  details.comp-box {
+    background: var(--bg-surface); border: 1px solid var(--border);
+    border-radius: 5px; margin-bottom: 8px; overflow: hidden;
+  }
+  details.comp-box summary {
+    padding: 6px 8px; cursor: pointer; font-family: var(--mono); font-size: 11px;
+    display: flex; align-items: center; justify-content: space-between;
+    list-style: none;
+  }
+  details.comp-box summary::-webkit-details-marker { display: none; }
+  .comp-body { padding: 8px; border-top: 1px solid var(--border); background: var(--bg-panel); }
+  .comp-body textarea { min-height: 76px; resize: vertical; line-height: 1.4; }
+  .comp-actions { display: flex; gap: 6px; margin-top: 6px; align-items: center; }
+  .comp-err { color: #fda4af; font-size: 11px; font-family: var(--mono); margin-top: 4px; }
+
+  /* Status Bar */
+  .statusbar {
+    grid-area: status; background: var(--bg-panel); border-top: 1px solid var(--border);
+    padding: 0 12px; display: flex; align-items: center; justify-content: space-between;
+    font-family: var(--mono); font-size: 11px; color: var(--text-muted);
+  }
+  .toast {
+    position: fixed; bottom: 40px; right: 18px; background: #102a20;
+    border: 1px solid var(--accent); color: #d1fae5; padding: 8px 14px;
+    border-radius: 6px; font-size: 12px; font-weight: 600; z-index: 60;
+    opacity: 0; transform: translateY(8px); transition: all 0.18s; pointer-events: none;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- Top Toolbar -->
+  <header class="topbar">
+    <div class="brand">
+      <span>Gamorama5000</span>
+      <span class="brand-badge">SCENE/JSON v1</span>
+    </div>
+    <input id="fileInput" type="file" accept=".json,application/json" style="display:none" />
+    <button id="btnOpen" title="Open a .json scene file">Open JSON</button>
+    <button id="btnSample" title="Load built-in sample arena scene">Load Sample Arena</button>
+    <button id="btnExport" class="primary" title="Download formatted scene/json v1">Export JSON</button>
+    <button id="btnCopy" title="Copy formatted JSON to clipboard">Copy JSON</button>
+    <div class="divider"></div>
+    <button id="btnUndo" title="Undo (Ctrl+Z)">Undo</button>
+    <button id="btnRedo" title="Redo (Ctrl+Y)">Redo</button>
+    <div class="divider"></div>
+    <button id="btnFit" title="Fit camera to all entities">Fit View</button>
+    <button id="btnLabels" class="toggle-btn active">Labels</button>
+    <button id="btnTags" class="toggle-btn active">user_data</button>
+    <button id="btnGrid" class="toggle-btn active">Grid</button>
+    <button id="btnSnap" class="toggle-btn active">Snap</button>
+    <select id="snapStep" title="Grid snap increment (meters)">
+      <option value="0.1">0.1m</option>
+      <option value="0.25" selected>0.25m</option>
+      <option value="0.5">0.5m</option>
+      <option value="1">1.0m</option>
+    </select>
+  </header>
+
+  <!-- Live Schema Validator Banner -->
+  <section id="validatorBanner" class="banner">
+    <div class="banner-row">
+      <div id="validatorSummary" class="banner-summary">Schema valid</div>
+      <button id="btnToggleIssues" class="small" style="display:none">Details</button>
+    </div>
+    <ul id="validatorList" class="banner-list" style="display:none"></ul>
+  </section>
+
+  <!-- Left Sidebar: Entity List -->
+  <aside class="sidebar left">
+    <div class="panel-header">
+      <span>Entities</span>
+      <span id="entityCount" class="id-tag">0</span>
+    </div>
+    <div class="add-grid">
+      <button id="addStaticBox" class="small">+ Static Box</button>
+      <button id="addDynamicBox" class="small">+ Dynamic Box</button>
+      <button id="addDynamicCircle" class="small">+ Dynamic Circle</button>
+      <button id="addContSensor" class="small">+ Cont. Sensor</button>
+    </div>
+    <div class="panel-section">
+      <input id="searchInput" type="text" placeholder="Filter by ID, label, user_data, key..." />
+      <div id="filterPills" class="filter-pills">
+        <button class="pill active" data-filter="all">All</button>
+        <button class="pill" data-filter="static">Static</button>
+        <button class="pill" data-filter="dynamic">Dynamic</button>
+        <button class="pill" data-filter="kinematic">Kinematic</button>
+        <button class="pill" data-filter="sensor">Sensor</button>
+        <button class="pill" data-filter="custom">Custom</button>
+      </div>
+    </div>
+    <div id="entityList" class="entity-list"></div>
+  </aside>
+
+  <!-- Center 2D Viewport -->
+  <main class="viewport-wrap">
+    <canvas id="canvas"></canvas>
+    <div class="canvas-hud">
+      <div class="hud-chip">World (Y-up): <strong id="cursorCoords">0.00, 0.00 m</strong></div>
+      <div class="hud-chip">Zoom: <strong id="zoomReadout">48 px/m</strong></div>
+      <div class="hud-chip">Pan: <strong>Mid/Right/Space+Drag</strong> · Zoom: <strong>Wheel</strong></div>
+    </div>
+    <div class="legend">
+      <span><i class="dot static"></i>Static</span>
+      <span><i class="dot dynamic"></i>Dynamic</span>
+      <span><i class="dot kinematic"></i>Kinematic</span>
+      <span><i class="dot sensor"></i>Sensor / Continuous</span>
+      <span><i class="dot custom"></i>Custom-Only</span>
+    </div>
+  </main>
+
+  <!-- Right Sidebar: Property Inspector -->
+  <aside class="sidebar right">
+    <div class="panel-header">
+      <span>Inspector</span>
+      <span id="selectedBadge" class="id-tag">None</span>
+    </div>
+    <div id="inspector" class="inspector"></div>
+  </aside>
+
+  <!-- Bottom Status Bar -->
+  <footer class="statusbar">
+    <span id="statusFile">Sample Arena (embedded) · gamorama5000.physics_body2d v1</span>
+    <span>100% Offline · Preserves all custom ECS components untouched</span>
+  </footer>
+</div>
+
+<div id="dropOverlay" class="drop-overlay">
+  <div>Drop a Gamorama5000 scene/json file to inspect &amp; edit</div>
+  <div style="font-size:13px;font-weight:400;color:#8f9fba">All custom game components will be preserved untouched</div>
+</div>
+<div id="toast" class="toast"></div>
+
+<script>
+(() => {
+  "use strict";
+
+  const PHYSICS_KEY = "gamorama5000.physics_body2d";
+  const DEFAULT_FRICTION = 0.6;
+  const DEFAULT_RESTITUTION = 0.0;
+  const DEFAULT_CATEGORY = 1;
+  const DEFAULT_MASK = 65535;
+
+  // Embedded sample scene matching tools/sample_arena.json (verified by Rust round-trip test).
+  const SAMPLE_ARENA = {
+    format_version: 1,
+    last_entity_id: 10,
+    entities: [
+      {
+        id: 1,
+        components: [
+          { key: "game.label", version: 1, data: "Arena Floor" },
+          {
+            key: PHYSICS_KEY,
+            version: 1,
+            data: {
+              collider: { half_extents: [8.0, 0.5], shape: "box" },
+              mode: "static",
+              position: [0.0, -4.5],
+              user_data: 100
+            }
+          }
+        ]
+      },
+      {
+        id: 2,
+        components: [
+          { key: "game.label", version: 1, data: "West Wall" },
+          {
+            key: PHYSICS_KEY,
+            version: 1,
+            data: {
+              collider: { half_extents: [0.5, 4.5], shape: "box" },
+              mode: "static",
+              position: [-7.5, 0.0],
+              user_data: 100
+            }
+          }
+        ]
+      },
+      {
+        id: 3,
+        components: [
+          { key: "game.label", version: 1, data: "East Wall" },
+          {
+            key: PHYSICS_KEY,
+            version: 1,
+            data: {
+              collider: { half_extents: [0.5, 4.5], shape: "box" },
+              mode: "static",
+              position: [7.5, 0.0],
+              user_data: 100
+            }
+          }
+        ]
+      },
+      {
+        id: 4,
+        components: [
+          { key: "game.label", version: 1, data: "Launch Ramp" },
+          {
+            key: PHYSICS_KEY,
+            version: 1,
+            data: {
+              angle: 0.28,
+              collider: { friction: 0.35, half_extents: [2.2, 0.25], shape: "box" },
+              mode: "static",
+              position: [-3.0, -1.5],
+              user_data: 101
+            }
+          }
+        ]
+      },
+      {
+        id: 5,
+        components: [
+          { key: "game.label", version: 1, data: "Neon Bumper" },
+          { key: "game.visual", version: 1, data: { color: "#38bdf8", glow: true } },
+          {
+            key: PHYSICS_KEY,
+            version: 1,
+            data: {
+              collider: {
+                friction: 0.1,
+                radius: 0.7,
+                restitution: 0.92,
+                shape: "circle",
+                user_data: 2001
+              },
+              mode: "static",
+              position: [2.8, 0.8],
+              user_data: 200
+            }
+          }
+        ]
+      },
+      {
+        id: 6,
+        components: [
+          { key: "game.label", version: 1, data: "Kinematic Sweeper" },
+          {
+            key: PHYSICS_KEY,
+            version: 1,
+            data: {
+              angular_velocity: 1.4,
+              collider: { half_extents: [1.8, 0.2], shape: "box" },
+              mode: "kinematic",
+              position: [0.0, 1.8],
+              user_data: 300
+            }
+          }
+        ]
+      },
+      {
+        id: 7,
+        components: [
+          { key: "game.label", version: 1, data: "Cargo Crate" },
+          {
+            key: PHYSICS_KEY,
+            version: 1,
+            data: {
+              bare_inertia: 0.45,
+              collider: { friction: 0.5, half_extents: [0.55, 0.55], restitution: 0.15, shape: "box" },
+              mass: 2.0,
+              mode: "dynamic",
+              position: [-3.2, 1.2],
+              user_data: 400
+            }
+          }
+        ]
+      },
+      {
+        id: 8,
+        components: [
+          { key: "game.label", version: 1, data: "Pinball Orb" },
+          { key: "game.visual", version: 1, data: { color: "#fbbf24", trail: true } },
+          {
+            key: PHYSICS_KEY,
+            version: 1,
+            data: {
+              bare_inertia: 0.16,
+              collider: { friction: 0.2, radius: 0.42, restitution: 0.75, shape: "circle" },
+              mass: 0.8,
+              mode: "dynamic",
+              position: [2.4, 3.0],
+              user_data: 401
+            }
+          }
+        ]
+      },
+      {
+        id: 9,
+        components: [
+          { key: "game.label", version: 1, data: "Checkpoint Zone" },
+          {
+            key: PHYSICS_KEY,
+            version: 1,
+            data: {
+              collider: { half_extents: [1.2, 0.45], sensor: true, shape: "box", user_data: 5001 },
+              mode: "static",
+              position: [-4.8, -3.4],
+              user_data: 500
+            }
+          }
+        ]
+      },
+      {
+        id: 10,
+        components: [
+          { key: "game.goal", version: 1, data: { next_level: "sector_02", points: 250 } },
+          { key: "game.label", version: 1, data: "Goal Gate (Continuous)" },
+          {
+            key: PHYSICS_KEY,
+            version: 1,
+            data: {
+              collider: {
+                continuous_sensor: true,
+                half_extents: [1.3, 0.45],
+                sensor: true,
+                shape: "box",
+                user_data: 6001
+              },
+              mode: "static",
+              position: [4.5, -3.4],
+              user_data: 600
+            }
+          }
+        ]
+      }
+    ]
+  };
+
+  // Application State
+  const state = {
+    doc: clone(SAMPLE_ARENA),
+    fileName: "sample_arena.json",
+    selectedId: 10,
+    filter: "all",
+    search: "",
+    showLabels: true,
+    showTags: true,
+    showGrid: true,
+    snap: true,
+    snapStep: 0.25,
+    showIssues: false,
+    camX: 0,
+    camY: -0.5,
+    zoom: 48, // px per meter
+    cursorWorld: [0, 0],
+    undoStack: [],
+    redoStack: [],
+    issues: [],
+    issuesByEntity: new Map(),
+    spaceHeld: false,
+    drag: null // { type: 'pan'|'entity', startScreen, startCam, entityId, offsetWorld, moved, beforeDoc }
+  };
+
+  // DOM References
+  const canvas = document.getElementById("canvas");
+  const ctx = canvas.getContext("2d");
+  const elEntityList = document.getElementById("entityList");
+  const elEntityCount = document.getElementById("entityCount");
+  const elInspector = document.getElementById("inspector");
+  const elSelectedBadge = document.getElementById("selectedBadge");
+  const elBanner = document.getElementById("validatorBanner");
+  const elBannerSummary = document.getElementById("validatorSummary");
+  const elBannerList = document.getElementById("validatorList");
+  const elToggleIssues = document.getElementById("btnToggleIssues");
+  const elCursorCoords = document.getElementById("cursorCoords");
+  const elZoomReadout = document.getElementById("zoomReadout");
+  const elStatusFile = document.getElementById("statusFile");
+  const elDropOverlay = document.getElementById("dropOverlay");
+  const elToast = document.getElementById("toast");
+
+  function clone(v) { return JSON.parse(JSON.stringify(v)); }
+
+  let toastTimer = null;
+  function showToast(msg) {
+    elToast.textContent = msg;
+    elToast.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => elToast.classList.remove("show"), 2000);
+  }
+
+  function pushUndo(snapshot) {
+    state.undoStack.push(snapshot || clone(state.doc));
+    if (state.undoStack.length > 50) state.undoStack.shift();
+    state.redoStack.length = 0;
+    updateUndoButtons();
+  }
+
+  function undo() {
+    if (!state.undoStack.length) return;
+    state.redoStack.push(clone(state.doc));
+    state.doc = state.undoStack.pop();
+    ensureValidSelection();
+    refreshAll();
+    showToast("Undone");
+  }
+
+  function redo() {
+    if (!state.redoStack.length) return;
+    state.undoStack.push(clone(state.doc));
+    state.doc = state.redoStack.pop();
+    ensureValidSelection();
+    refreshAll();
+    showToast("Redone");
+  }
+
+  function updateUndoButtons() {
+    document.getElementById("btnUndo").disabled = state.undoStack.length === 0;
+    document.getElementById("btnRedo").disabled = state.redoStack.length === 0;
+  }
+
+  // Entity / Component Accessors
+  function getEntities() {
+    return Array.isArray(state.doc && state.doc.entities) ? state.doc.entities : [];
+  }
+
+  function findEntity(id) {
+    return getEntities().find(e => e && e.id === id) || null;
+  }
+
+  function getComponent(entity, key) {
+    if (!entity || !Array.isArray(entity.components)) return null;
+    return entity.components.find(c => c && c.key === key) || null;
+  }
+
+  function getPhysics(entity) {
+    const c = getComponent(entity, PHYSICS_KEY);
+    return c && c.data && typeof c.data === "object" && !Array.isArray(c.data) ? c.data : null;
+  }
+
+  function getLabelComponent(entity) {
+    if (!entity || !Array.isArray(entity.components)) return null;
+    for (const key of ["game.label", "demo.label", "sandbox.name", "game.name"]) {
+      const c = getComponent(entity, key);
+      if (c && typeof c.data === "string") return c;
+    }
+    return null;
+  }
+
+  function getEntityLabel(entity) {
+    const c = getLabelComponent(entity);
+    if (c && c.data.trim()) return c.data;
+    const vis = getComponent(entity, "game.visual");
+    if (vis && vis.data && typeof vis.data.kind === "string") return vis.data.kind;
+    const phys = getPhysics(entity);
+    if (phys) {
+      const shape = phys.collider && phys.collider.shape ? phys.collider.shape : "body";
+      return `${phys.mode || "body"} ${shape}`;
+    }
+    return `Entity #${entity ? entity.id : "?"}`;
+  }
+
+  function getFallbackPosition(entity) {
+    if (!entity || !Array.isArray(entity.components)) return null;
+    for (const c of entity.components) {
+      if (!c || !c.data || typeof c.data !== "object") continue;
+      if (typeof c.data.x === "number" && typeof c.data.y === "number") {
+        return { comp: c, pos: [c.data.x, c.data.y], kind: "xy" };
+      }
+      if (Array.isArray(c.data.position) && c.data.position.length === 2 &&
+          typeof c.data.position[0] === "number" && typeof c.data.position[1] === "number") {
+        return { comp: c, pos: [c.data.position[0], c.data.position[1]], kind: "pair" };
+      }
+    }
+    return null;
+  }
+
+  function getEntityPosition(entity) {
+    const phys = getPhysics(entity);
+    if (phys) {
+      const p = Array.isArray(phys.position) ? phys.position : [0, 0];
+      return [Number(p[0]) || 0, Number(p[1]) || 0];
+    }
+    const fb = getFallbackPosition(entity);
+    return fb ? fb.pos : null;
+  }
+
+  function setEntityPosition(entity, x, y) {
+    const rx = roundCoord(x);
+    const ry = roundCoord(y);
+    const phys = getPhysics(entity);
+    if (phys) {
+      phys.position = [rx, ry];
+      return true;
+    }
+    const fb = getFallbackPosition(entity);
+    if (fb) {
+      if (fb.kind === "xy") { fb.comp.data.x = rx; fb.comp.data.y = ry; }
+      else { fb.comp.data.position = [rx, ry]; }
+      return true;
+    }
+    return false;
+  }
+
+  function roundCoord(v) {
+    const r = Math.round(v * 10000) / 10000;
+    return Object.is(r, -0) ? 0 : r;
+  }
+
+  function classifyEntity(entity) {
+    const phys = getPhysics(entity);
+    if (!phys) return "custom";
+    if (phys.collider && phys.collider.sensor) return "sensor";
+    if (phys.mode === "dynamic") return "dynamic";
+    if (phys.mode === "kinematic") return "kinematic";
+    return "static";
+  }
+
+  // Strict Schema Validator (matches crates/engine/src/scene/json/parse.rs & scene/physics/json.rs)
+  function validateScene(doc) {
+    const issues = [];
+    const byEntity = new Map();
+    const addIssue = (severity, entityId, message) => {
+      issues.push({ severity, entityId, message });
+      if (entityId != null) {
+        if (!byEntity.has(entityId)) byEntity.set(entityId, []);
+        byEntity.get(entityId).push({ severity, message });
+      }
+    };
+
+    if (!doc || typeof doc !== "object" || Array.isArray(doc)) {
+      addIssue("error", null, "Root document must be a JSON object");
+      return { issues, byEntity };
+    }
+    for (const k of Object.keys(doc)) {
+      if (!["format_version", "last_entity_id", "entities"].includes(k)) {
+        addIssue("error", null, `Unknown root field "${k}" (expected format_version, last_entity_id, entities)`);
+      }
+    }
+    if (doc.format_version !== 1) {
+      addIssue("error", null, `format_version must be 1 (found ${JSON.stringify(doc.format_version)})`);
+    }
+    if (!Number.isInteger(doc.last_entity_id) || doc.last_entity_id < 0) {
+      addIssue("error", null, `last_entity_id must be a non-negative integer`);
+    }
+    if (!Array.isArray(doc.entities)) {
+      addIssue("error", null, `"entities" must be an array`);
+      return { issues, byEntity };
+    }
+
+    const seenIds = new Set();
+    const seenLabels = new Map();
+    let maxId = 0;
+
+    for (let i = 0; i < doc.entities.length; i++) {
+      const ent = doc.entities[i];
+      if (!ent || typeof ent !== "object" || Array.isArray(ent)) {
+        addIssue("error", null, `entities[${i}] must be an object`);
+        continue;
+      }
+      const id = ent.id;
+      if (!Number.isInteger(id) || id < 1) {
+        addIssue("error", null, `entities[${i}].id must be a positive integer (>= 1)`);
+      } else {
+        if (seenIds.has(id)) addIssue("error", id, `Duplicate entity id ${id}`);
+        seenIds.add(id);
+        if (id > maxId) maxId = id;
+      }
+      for (const k of Object.keys(ent)) {
+        if (k !== "id" && k !== "components") {
+          addIssue("error", id, `Entity #${id}: unknown field "${k}" (only "id" and "components" allowed in scene/json v1)`);
+        }
+      }
+      if (!Array.isArray(ent.components)) {
+        addIssue("error", id, `Entity #${id}: "components" must be an array`);
+        continue;
+      }
+      const seenKeys = new Set();
+      for (let ci = 0; ci < ent.components.length; ci++) {
+        const comp = ent.components[ci];
+        if (!comp || typeof comp !== "object" || Array.isArray(comp)) {
+          addIssue("error", id, `Entity #${id}: components[${ci}] must be an object`);
+          continue;
+        }
+        for (const ck of Object.keys(comp)) {
+          if (!["key", "version", "data"].includes(ck)) {
+            addIssue("error", id, `Entity #${id}: component "${comp.key || ci}" has unknown field "${ck}"`);
+          }
+        }
+        if (typeof comp.key !== "string" || !comp.key.length) {
+          addIssue("error", id, `Entity #${id}: components[${ci}].key must be a non-empty string`);
+        } else {
+          if (seenKeys.has(comp.key)) {
+            addIssue("error", id, `Entity #${id}: duplicate component key "${comp.key}"`);
+          }
+          seenKeys.add(comp.key);
+        }
+        if (!Number.isInteger(comp.version) || comp.version < 1) {
+          addIssue("error", id, `Entity #${id}: component "${comp.key}" version must be >= 1`);
+        }
+        if (comp.key === PHYSICS_KEY) {
+          validatePhysicsBody(id, comp, addIssue);
+        }
+      }
+      const labelComp = getLabelComponent(ent);
+      if (labelComp && labelComp.data.trim()) {
+        const lbl = labelComp.data.trim();
+        if (seenLabels.has(lbl)) {
+          addIssue("warn", id, `Entity #${id}: duplicate label "${lbl}" (also on #${seenLabels.get(lbl)})`);
+        } else {
+          seenLabels.set(lbl, id);
+        }
+      }
+    }
+
+    if (Number.isInteger(doc.last_entity_id) && doc.last_entity_id < maxId) {
+      addIssue("error", null, `last_entity_id (${doc.last_entity_id}) is less than max entity id (${maxId})`);
+    }
+    return { issues, byEntity };
+  }
+
+  function isFiniteNum(v) { return typeof v === "number" && Number.isFinite(v); }
+  function isPair(v) { return Array.isArray(v) && v.length === 2 && isFiniteNum(v[0]) && isFiniteNum(v[1]); }
+  function isU64(v) { return typeof v === "number" && Number.isInteger(v) && v >= 0; }
+  function isU16(v) { return typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 65535; }
+
+  function validatePhysicsBody(id, comp, addIssue) {
+    if (comp.version !== 1) {
+      addIssue("error", id, `Entity #${id}: ${PHYSICS_KEY} requires version 1`);
+    }
+    const p = comp.data;
+    if (!p || typeof p !== "object" || Array.isArray(p)) {
+      addIssue("error", id, `Entity #${id}: ${PHYSICS_KEY} data must be an object`);
+      return;
+    }
+    const base = ["mode", "position", "angle", "collider", "user_data"];
+    const modeSpecific = {
+      static: [],
+      kinematic: ["linear_velocity", "angular_velocity"],
+      dynamic: ["linear_velocity", "angular_velocity", "mass", "bare_inertia"]
+    };
+    if (!["static", "kinematic", "dynamic"].includes(p.mode)) {
+      addIssue("error", id, `Entity #${id}: mode must be "static", "kinematic", or "dynamic"`);
+    } else {
+      const allowed = new Set([...base, ...modeSpecific[p.mode]]);
+      for (const k of Object.keys(p)) {
+        if (!allowed.has(k)) {
+          addIssue("error", id, `Entity #${id}: field "${k}" is not permitted for mode "${p.mode}"`);
+        }
+      }
+      if (p.mode === "dynamic") {
+        if (!isFiniteNum(p.mass) || p.mass <= 0) {
+          addIssue("error", id, `Entity #${id}: dynamic body requires mass > 0`);
+        }
+        if (!isFiniteNum(p.bare_inertia) || p.bare_inertia <= 0) {
+          addIssue("error", id, `Entity #${id}: dynamic body requires bare_inertia > 0`);
+        }
+      }
+    }
+    if (p.position !== undefined && !isPair(p.position)) {
+      addIssue("error", id, `Entity #${id}: position must be [x, y] finite numbers`);
+    }
+    if (p.angle !== undefined && !isFiniteNum(p.angle)) {
+      addIssue("error", id, `Entity #${id}: angle must be a finite number`);
+    }
+    if (p.linear_velocity !== undefined && !isPair(p.linear_velocity)) {
+      addIssue("error", id, `Entity #${id}: linear_velocity must be [vx, vy] finite numbers`);
+    }
+    if (p.angular_velocity !== undefined && !isFiniteNum(p.angular_velocity)) {
+      addIssue("error", id, `Entity #${id}: angular_velocity must be a finite number`);
+    }
+    if (p.user_data !== undefined && !isU64(p.user_data)) {
+      addIssue("error", id, `Entity #${id}: body user_data must be a non-negative integer`);
+    }
+    if (p.collider !== undefined) {
+      const c = p.collider;
+      if (!c || typeof c !== "object" || Array.isArray(c)) {
+        addIssue("error", id, `Entity #${id}: collider must be an object`);
+        return;
+      }
+      const cBase = ["shape", "friction", "restitution", "sensor", "continuous_sensor", "category", "mask", "user_data"];
+      if (c.shape === "circle") {
+        const allowed = new Set([...cBase, "radius"]);
+        for (const k of Object.keys(c)) {
+          if (!allowed.has(k)) addIssue("error", id, `Entity #${id}: unknown collider field "${k}" for circle`);
+        }
+        if (!isFiniteNum(c.radius) || c.radius <= 0) {
+          addIssue("error", id, `Entity #${id}: circle collider requires radius > 0`);
+        }
+      } else if (c.shape === "box") {
+        const allowed = new Set([...cBase, "half_extents"]);
+        for (const k of Object.keys(c)) {
+          if (!allowed.has(k)) addIssue("error", id, `Entity #${id}: unknown collider field "${k}" for box`);
+        }
+        if (!isPair(c.half_extents) || c.half_extents[0] <= 0 || c.half_extents[1] <= 0) {
+          addIssue("error", id, `Entity #${id}: box collider requires half_extents [hx > 0, hy > 0]`);
+        }
+      } else {
+        addIssue("error", id, `Entity #${id}: collider shape must be "circle" or "box"`);
+      }
+      if (c.friction !== undefined && (!isFiniteNum(c.friction) || c.friction < 0 || c.friction > 4)) {
+        addIssue("error", id, `Entity #${id}: friction must be in 0.0..=4.0`);
+      }
+      if (c.restitution !== undefined && (!isFiniteNum(c.restitution) || c.restitution < 0 || c.restitution > 1)) {
+        addIssue("error", id, `Entity #${id}: restitution must be in 0.0..=1.0`);
+      }
+      if (c.sensor !== undefined && typeof c.sensor !== "boolean") {
+        addIssue("error", id, `Entity #${id}: sensor must be a boolean`);
+      }
+      if (c.continuous_sensor !== undefined && typeof c.continuous_sensor !== "boolean") {
+        addIssue("error", id, `Entity #${id}: continuous_sensor must be a boolean`);
+      }
+      if (c.continuous_sensor === true && c.sensor !== true) {
+        addIssue("error", id, `Entity #${id}: continuous_sensor: true requires sensor: true`);
+      }
+      if (c.category !== undefined && !isU16(c.category)) {
+        addIssue("error", id, `Entity #${id}: category must be an integer 0..=65535`);
+      }
+      if (c.mask !== undefined && !isU16(c.mask)) {
+        addIssue("error", id, `Entity #${id}: mask must be an integer 0..=65535`);
+      }
+      if (c.user_data !== undefined && !isU64(c.user_data)) {
+        addIssue("error", id, `Entity #${id}: collider user_data must be a non-negative integer`);
+      }
+    }
+  }
+
+  // Canonical deterministic export (sorted keys, stripped default physics fields, all custom components preserved)
+  function sortObjectKeys(val) {
+    if (Array.isArray(val)) return val.map(sortObjectKeys);
+    if (val && typeof val === "object") {
+      const out = {};
+      for (const k of Object.keys(val).sort()) out[k] = sortObjectKeys(val[k]);
+      return out;
+    }
+    return val;
+  }
+
+  function cleanPhysicsData(p) {
+    const out = {};
+    if (p.mode !== undefined) out.mode = p.mode;
+    const pos = Array.isArray(p.position) ? p.position : [0, 0];
+    out.position = [roundCoord(Number(pos[0]) || 0), roundCoord(Number(pos[1]) || 0)];
+    if (isFiniteNum(p.angle) && p.angle !== 0) out.angle = roundCoord(p.angle);
+    if (isU64(p.user_data) && p.user_data !== 0) out.user_data = p.user_data;
+    if (p.mode === "dynamic" || p.mode === "kinematic") {
+      if (isPair(p.linear_velocity) && (p.linear_velocity[0] !== 0 || p.linear_velocity[1] !== 0)) {
+        out.linear_velocity = [roundCoord(p.linear_velocity[0]), roundCoord(p.linear_velocity[1])];
+      }
+      if (isFiniteNum(p.angular_velocity) && p.angular_velocity !== 0) {
+        out.angular_velocity = roundCoord(p.angular_velocity);
+      }
+    }
+    if (p.mode === "dynamic") {
+      out.mass = roundCoord(Number(p.mass));
+      out.bare_inertia = roundCoord(Number(p.bare_inertia));
+    }
+    if (p.collider && typeof p.collider === "object") {
+      const c = p.collider;
+      const co = { shape: c.shape };
+      if (c.shape === "circle") co.radius = roundCoord(Number(c.radius));
+      if (c.shape === "box" && Array.isArray(c.half_extents)) {
+        co.half_extents = [roundCoord(Number(c.half_extents[0])), roundCoord(Number(c.half_extents[1]))];
+      }
+      if (isFiniteNum(c.friction) && c.friction !== DEFAULT_FRICTION) co.friction = roundCoord(c.friction);
+      if (isFiniteNum(c.restitution) && c.restitution !== DEFAULT_RESTITUTION) co.restitution = roundCoord(c.restitution);
+      if (c.sensor === true) co.sensor = true;
+      if (c.continuous_sensor === true) co.continuous_sensor = true;
+      if (isU16(c.category) && c.category !== DEFAULT_CATEGORY) co.category = c.category;
+      if (isU16(c.mask) && c.mask !== DEFAULT_MASK) co.mask = c.mask;
+      if (isU64(c.user_data) && c.user_data !== 0) co.user_data = c.user_data;
+      out.collider = sortObjectKeys(co);
+    }
+    return sortObjectKeys(out);
+  }
+
+  function buildExportDocument() {
+    const entities = getEntities()
+      .map(e => clone(e))
+      .sort((a, b) => (a.id || 0) - (b.id || 0));
+    let maxId = 0;
+    for (const e of entities) {
+      if (e.id > maxId) maxId = e.id;
+      if (Array.isArray(e.components)) {
+        e.components.sort((a, b) => String(a.key).localeCompare(String(b.key)));
+        for (const c of e.components) {
+          if (c.key === PHYSICS_KEY && c.data && typeof c.data === "object") {
+            c.data = cleanPhysicsData(c.data);
+          }
+        }
+      }
+    }
+    return {
+      format_version: state.doc.format_version ?? 1,
+      last_entity_id: Math.max(Number(state.doc.last_entity_id) || 0, maxId),
+      entities
+    };
+  }
+
+  // Camera Transforms (Y-up world meters <-> Y-down canvas CSS pixels)
+  function worldToScreen(wx, wy) {
+    const w = canvas.clientWidth;
+    const h = canvas.clientHeight;
+    return [
+      w * 0.5 + (wx - state.camX) * state.zoom,
+      h * 0.5 - (wy - state.camY) * state.zoom
+    ];
+  }
+
+  function screenToWorld(sx, sy) {
+    const w = canvas.clientWidth;
+    const h = canvas.clientHeight;
+    return [
+      state.camX + (sx - w * 0.5) / state.zoom,
+      state.camY - (sy - h * 0.5) / state.zoom
+    ];
+  }
+
+  function fitToScene() {
+    const entities = getEntities();
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const ent of entities) {
+      const pos = getEntityPosition(ent);
+      if (!pos) continue;
+      let rx = 0.6, ry = 0.6;
+      const phys = getPhysics(ent);
+      if (phys && phys.collider) {
+        if (phys.collider.shape === "circle" && isFiniteNum(phys.collider.radius)) {
+          rx = ry = phys.collider.radius;
+        } else if (phys.collider.shape === "box" && isPair(phys.collider.half_extents)) {
+          const [hx, hy] = phys.collider.half_extents;
+          const a = Math.abs(Number(phys.angle) || 0);
+          const c = Math.abs(Math.cos(a)), s = Math.abs(Math.sin(a));
+          rx = hx * c + hy * s;
+          ry = hx * s + hy * c;
+        }
+      }
+      minX = Math.min(minX, pos[0] - rx);
+      maxX = Math.max(maxX, pos[0] + rx);
+      minY = Math.min(minY, pos[1] - ry);
+      maxY = Math.max(maxY, pos[1] + ry);
+    }
+    if (!Number.isFinite(minX)) {
+      state.camX = 0; state.camY = 0; state.zoom = 48;
+    } else {
+      const spanX = Math.max(maxX - minX, 2);
+      const spanY = Math.max(maxY - minY, 2);
+      state.camX = (minX + maxX) * 0.5;
+      state.camY = (minY + maxY) * 0.5;
+      const pad = 0.82;
+      const zx = (canvas.clientWidth * pad) / spanX;
+      const zy = (canvas.clientHeight * pad) / spanY;
+      state.zoom = Math.max(0.2, Math.min(400, Math.min(zx, zy)));
+    }
+    elZoomReadout.textContent = `${state.zoom.toFixed(1)} px/m`;
+    draw();
+  }
+
+  // Hit-testing in world coordinates (OBB for rotated boxes, circle for circles, fallback radius for markers)
+  function hitTestWorld(wx, wy) {
+    const entities = getEntities();
+    // Iterate in reverse so later entities (drawn on top) select first.
+    for (let i = entities.length - 1; i >= 0; i--) {
+      const ent = entities[i];
+      const pos = getEntityPosition(ent);
+      if (!pos) continue;
+      const dx = wx - pos[0];
+      const dy = wy - pos[1];
+      const phys = getPhysics(ent);
+      if (phys && phys.collider) {
+        const col = phys.collider;
+        if (col.shape === "circle" && isFiniteNum(col.radius)) {
+          const r = Math.max(col.radius, 10 / state.zoom);
+          if (dx * dx + dy * dy <= r * r) return ent;
+          continue;
+        }
+        if (col.shape === "box" && isPair(col.half_extents)) {
+          const a = -(Number(phys.angle) || 0);
+          const ca = Math.cos(a), sa = Math.sin(a);
+          const lx = dx * ca - dy * sa;
+          const ly = dx * sa + dy * ca;
+          const pad = 6 / state.zoom;
+          if (Math.abs(lx) <= col.half_extents[0] + pad && Math.abs(ly) <= col.half_extents[1] + pad) {
+            return ent;
+          }
+          continue;
+        }
+      }
+      const r = 14 / state.zoom;
+      if (dx * dx + dy * dy <= r * r) return ent;
+    }
+    return null;
+  }
+
+  // Canvas Rendering
+  function resizeCanvas() {
+    const dpr = window.devicePixelRatio || 1;
+    const w = canvas.clientWidth;
+    const h = canvas.clientHeight;
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  function draw() {
+    resizeCanvas();
+    const w = canvas.clientWidth;
+    const h = canvas.clientHeight;
+    ctx.fillStyle = "#0b0e16";
+    ctx.fillRect(0, 0, w, h);
+
+    if (state.showGrid) drawGrid(w, h);
+    drawOriginAxes(w, h);
+
+    for (const ent of getEntities()) {
+      drawEntity(ent, ent.id === state.selectedId);
+    }
+  }
+
+  function drawGrid(w, h) {
+    const minPx = 28;
+    const steps = [0.1, 0.25, 0.5, 1, 2, 5, 10, 25, 50, 100, 250];
+    let step = steps[steps.length - 1];
+    for (const s of steps) {
+      if (s * state.zoom >= minPx) { step = s; break; }
+    }
+    const [left, top] = screenToWorld(0, 0);
+    const [right, bottom] = screenToWorld(w, h);
+    const startX = Math.floor(left / step) * step;
+    const startY = Math.floor(bottom / step) * step;
+
+    ctx.lineWidth = 1;
+    for (let x = startX; x <= right + step; x += step) {
+      const [sx] = worldToScreen(x, 0);
+      const major = Math.abs(Math.round(x / (step * 5)) - x / (step * 5)) < 1e-4;
+      ctx.strokeStyle = major ? "rgba(73, 92, 132, 0.26)" : "rgba(46, 58, 86, 0.16)";
+      ctx.beginPath(); ctx.moveTo(sx, 0); ctx.lineTo(sx, h); ctx.stroke();
+    }
+    for (let y = startY; y <= top + step; y += step) {
+      const [, sy] = worldToScreen(0, y);
+      const major = Math.abs(Math.round(y / (step * 5)) - y / (step * 5)) < 1e-4;
+      ctx.strokeStyle = major ? "rgba(73, 92, 132, 0.26)" : "rgba(46, 58, 86, 0.16)";
+      ctx.beginPath(); ctx.moveTo(0, sy); ctx.lineTo(w, sy); ctx.stroke();
+    }
+  }
+
+  function drawOriginAxes(w, h) {
+    const [ox, oy] = worldToScreen(0, 0);
+    ctx.lineWidth = 1.25;
+    ctx.strokeStyle = "rgba(244, 63, 94, 0.35)";
+    ctx.beginPath(); ctx.moveTo(0, oy); ctx.lineTo(w, oy); ctx.stroke();
+    ctx.strokeStyle = "rgba(44, 178, 126, 0.35)";
+    ctx.beginPath(); ctx.moveTo(ox, 0); ctx.lineTo(ox, h); ctx.stroke();
+    ctx.fillStyle = "rgba(232, 238, 248, 0.45)";
+    ctx.font = "10px " + getComputedStyle(document.documentElement).getPropertyValue("--mono");
+    ctx.fillText("(0, 0)", ox + 6, oy - 6);
+  }
+
+  function styleForEntity(ent) {
+    const phys = getPhysics(ent);
+    if (!phys) return { fill: "rgba(236, 72, 153, 0.22)", stroke: "#ec4899", dashed: false, cont: false };
+    const col = phys.collider;
+    if (col && col.sensor) {
+      const cont = col.continuous_sensor === true;
+      return {
+        fill: cont ? "rgba(16, 185, 129, 0.22)" : "rgba(52, 211, 153, 0.15)",
+        stroke: cont ? "#10b981" : "#34d399",
+        dashed: !cont,
+        cont
+      };
+    }
+    if (phys.mode === "dynamic") {
+      return { fill: "rgba(56, 189, 248, 0.22)", stroke: "#38bdf8", dashed: false, cont: false };
+    }
+    if (phys.mode === "kinematic") {
+      return { fill: "rgba(167, 139, 250, 0.22)", stroke: "#a78bfa", dashed: false, cont: false };
+    }
+    return { fill: "rgba(148, 163, 184, 0.20)", stroke: "#f59e0b", dashed: false, cont: false };
+  }
+
+  function drawEntity(ent, selected) {
+    const pos = getEntityPosition(ent);
+    if (!pos) return;
+    const [sx, sy] = worldToScreen(pos[0], pos[1]);
+    const phys = getPhysics(ent);
+    const st = styleForEntity(ent);
+    const hasErr = (state.issuesByEntity.get(ent.id) || []).some(i => i.severity === "error");
+
+    ctx.save();
+    ctx.translate(sx, sy);
+    const angle = phys && isFiniteNum(phys.angle) ? phys.angle : 0;
+    ctx.rotate(-angle); // Y-up CCW radians -> canvas Y-down rotation
+
+    ctx.fillStyle = st.fill;
+    ctx.strokeStyle = hasErr ? "#f43f5e" : (selected ? "#ffffff" : st.stroke);
+    ctx.lineWidth = selected ? 2.5 : 1.75;
+    if (st.dashed) ctx.setLineDash([6, 4]);
+
+    const col = phys && phys.collider;
+    if (col && col.shape === "box" && isPair(col.half_extents)) {
+      const bw = Math.max(2, col.half_extents[0] * 2 * state.zoom);
+      const bh = Math.max(2, col.half_extents[1] * 2 * state.zoom);
+      ctx.fillRect(-bw * 0.5, -bh * 0.5, bw, bh);
+      ctx.strokeRect(-bw * 0.5, -bh * 0.5, bw, bh);
+      if (st.cont) {
+        ctx.setLineDash([4, 3]);
+        ctx.lineWidth = 1.25;
+        ctx.strokeStyle = "#6ee7b7";
+        ctx.strokeRect(-bw * 0.5 - 4, -bh * 0.5 - 4, bw + 8, bh + 8);
+      }
+      // Orientation tick along +X local axis
+      ctx.setLineDash([]);
+      ctx.strokeStyle = "rgba(255,255,255,0.45)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(Math.min(bw * 0.35, 18), 0);
+      ctx.stroke();
+    } else if (col && col.shape === "circle" && isFiniteNum(col.radius)) {
+      const r = Math.max(2, col.radius * state.zoom);
+      ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      if (st.cont) {
+        ctx.setLineDash([4, 3]);
+        ctx.lineWidth = 1.25;
+        ctx.strokeStyle = "#6ee7b7";
+        ctx.beginPath(); ctx.arc(0, 0, r + 4, 0, Math.PI * 2); ctx.stroke();
+      }
+      // Orientation radius line
+      ctx.setLineDash([]);
+      ctx.strokeStyle = "rgba(255,255,255,0.5)";
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(r, 0); ctx.stroke();
+    } else {
+      // Body without collider or custom-only entity diamond marker
+      const r = 8;
+      ctx.beginPath();
+      ctx.moveTo(0, -r); ctx.lineTo(r, 0); ctx.lineTo(0, r); ctx.lineTo(-r, 0);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+    }
+    ctx.restore();
+
+    // Kinematic angular / linear indicator
+    if (phys && (isPair(phys.linear_velocity) && (phys.linear_velocity[0] !== 0 || phys.linear_velocity[1] !== 0))) {
+      const [vx, vy] = phys.linear_velocity;
+      ctx.save();
+      ctx.strokeStyle = "#fde047";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.lineTo(sx + vx * state.zoom * 0.35, sy - vy * state.zoom * 0.35);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Center handle dot when selected
+    if (selected) {
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath(); ctx.arc(sx, sy, 3.5, 0, Math.PI * 2); ctx.fill();
+    }
+
+    // Overlay Label & user_data Tags
+    const lines = [];
+    if (state.showLabels) lines.push(`#${ent.id} ${getEntityLabel(ent)}`);
+    if (state.showTags && phys) {
+      const tags = [];
+      if (isU64(phys.user_data) && phys.user_data !== 0) tags.push(`b:${phys.user_data}`);
+      if (col && isU64(col.user_data) && col.user_data !== 0) tags.push(`c:${col.user_data}`);
+      if (st.cont) tags.push("CONT");
+      if (tags.length) lines.push(tags.join(" · "));
+    }
+    if (lines.length) {
+      ctx.save();
+      ctx.font = "11px " + getComputedStyle(document.documentElement).getPropertyValue("--mono");
+      ctx.textAlign = "center";
+      ctx.textBaseline = "bottom";
+      let offsetY = -12;
+      if (col && col.shape === "circle" && isFiniteNum(col.radius)) offsetY = -(col.radius * state.zoom) - 7;
+      else if (col && col.shape === "box" && isPair(col.half_extents)) offsetY = -(col.half_extents[1] * state.zoom) - 7;
+      for (let i = lines.length - 1; i >= 0; i--) {
+        const text = lines[i];
+        const tw = ctx.measureText(text).width;
+        const ty = sy + offsetY - (lines.length - 1 - i) * 15;
+        ctx.fillStyle = "rgba(11, 14, 22, 0.78)";
+        ctx.fillRect(sx - tw * 0.5 - 4, ty - 13, tw + 8, 14);
+        ctx.fillStyle = i === 0 && state.showLabels ? "#e8eef8" : "#6ee7b7";
+        ctx.fillText(text, sx, ty);
+      }
+      ctx.restore();
+    }
+  }
+
+  // UI Rendering: Validation Banner
+  function renderValidator() {
+    const { issues, byEntity } = validateScene(state.doc);
+    state.issues = issues;
+    state.issuesByEntity = byEntity;
+    const errs = issues.filter(i => i.severity === "error").length;
+    const warns = issues.filter(i => i.severity === "warn").length;
+
+    elBanner.classList.remove("has-errors", "has-warnings");
+    if (errs > 0) {
+      elBanner.classList.add("has-errors");
+      elBannerSummary.textContent = `Schema invalid: ${errs} error(s)${warns ? `, ${warns} warning(s)` : ""}`;
+    } else if (warns > 0) {
+      elBanner.classList.add("has-warnings");
+      elBannerSummary.textContent = `Schema valid with ${warns} warning(s)`;
+    } else {
+      elBannerSummary.textContent = `Schema valid — ${getEntities().length} entities pass strict gamorama5000 scene/json v1 validation`;
+    }
+
+    elToggleIssues.style.display = issues.length ? "inline-block" : "none";
+    elToggleIssues.textContent = state.showIssues ? "Hide Details" : `Show ${issues.length} Issue(s)`;
+    elBannerList.style.display = issues.length && state.showIssues ? "block" : "none";
+    elBannerList.innerHTML = "";
+    for (const iss of issues) {
+      const li = document.createElement("li");
+      li.innerHTML = `<span class="${iss.severity === "error" ? "sev-error" : "sev-warn"}">[${iss.severity.toUpperCase()}]</span><span>${escapeHtml(iss.message)}</span>`;
+      if (iss.entityId != null) {
+        li.addEventListener("click", () => {
+          state.selectedId = iss.entityId;
+          refreshAll();
+        });
+      }
+      elBannerList.appendChild(li);
+    }
+  }
+
+  // UI Rendering: Entity List
+  function renderEntityList() {
+    const all = getEntities();
+    elEntityCount.textContent = String(all.length);
+    const q = state.search.trim().toLowerCase();
+    elEntityList.innerHTML = "";
+
+    for (const ent of all) {
+      const cls = classifyEntity(ent);
+      if (state.filter !== "all" && cls !== state.filter) continue;
+      const label = getEntityLabel(ent);
+      const phys = getPhysics(ent);
+      const keys = (ent.components || []).map(c => c.key).join(" ");
+      const tags = phys ? `${phys.user_data || ""} ${phys.collider && phys.collider.user_data || ""}` : "";
+      const hay = `${ent.id} ${label} ${cls} ${keys} ${tags}`.toLowerCase();
+      if (q && !hay.includes(q)) continue;
+
+      const row = document.createElement("div");
+      row.className = "entity-row" + (ent.id === state.selectedId ? " selected" : "");
+      const hasErr = (state.issuesByEntity.get(ent.id) || []).some(i => i.severity === "error");
+      let sub = cls;
+      if (phys) {
+        const shape = phys.collider ? phys.collider.shape : "no collider";
+        const cont = phys.collider && phys.collider.continuous_sensor ? " · cont" : "";
+        const tag = isU64(phys.user_data) && phys.user_data !== 0 ? ` · tag ${phys.user_data}` : "";
+        sub = `${phys.mode} · ${shape}${cont}${tag}`;
+      } else {
+        sub = `${(ent.components || []).length} custom component(s)`;
+      }
+
+      row.innerHTML = `
+        <span class="dot ${cls}"></span>
+        <div class="entity-meta">
+          <div class="entity-title">${escapeHtml(label)}</div>
+          <div class="entity-sub">${escapeHtml(sub)}</div>
+        </div>
+        ${hasErr ? '<span class="err-dot" title="Validation error"></span>' : ""}
+        <span class="id-tag">#${ent.id}</span>
+      `;
+      row.addEventListener("click", () => {
+        state.selectedId = ent.id;
+        renderEntityList();
+        renderInspector();
+        draw();
+      });
+      elEntityList.appendChild(row);
+    }
+  }
+
+  // UI Rendering: Right Property Inspector
+  function renderInspector() {
+    const ent = findEntity(state.selectedId);
+    if (!ent) {
+      elSelectedBadge.textContent = "None";
+      elInspector.innerHTML = `<div class="empty-state">Select an entity on the canvas or in the list to inspect and edit its transform, physics collider, user_data tags, and custom components.</div>`;
+      return;
+    }
+    elSelectedBadge.textContent = `#${ent.id}`;
+    elInspector.innerHTML = "";
+
+    // Header Actions & Label
+    const topSec = document.createElement("div");
+    topSec.className = "panel-section";
+    const labelComp = getLabelComponent(ent);
+    const labelVal = labelComp ? labelComp.data : "";
+    const labelKey = labelComp ? labelComp.key : "game.label";
+
+    topSec.innerHTML = `
+      <div class="grid-2" style="margin-bottom:10px">
+        <button id="insDuplicate">Duplicate</button>
+        <button id="insDelete" class="danger">Delete Entity</button>
+      </div>
+      <div class="field-group" style="margin-bottom:0">
+        <label>Label (${escapeHtml(labelKey)})</label>
+        <input id="insLabel" type="text" value="${escapeAttr(labelVal)}" placeholder="Optional entity label..." />
+      </div>
+    `;
+    elInspector.appendChild(topSec);
+
+    topSec.querySelector("#insDuplicate").addEventListener("click", () => duplicateSelected());
+    topSec.querySelector("#insDelete").addEventListener("click", () => deleteSelected());
+    topSec.querySelector("#insLabel").addEventListener("change", (ev) => {
+      pushUndo();
+      const val = ev.target.value;
+      const existing = getLabelComponent(ent);
+      if (existing) {
+        existing.data = val;
+      } else if (val.trim()) {
+        ent.components.push({ key: "game.label", version: 1, data: val });
+      }
+      refreshAll();
+    });
+
+    // Physics Component Section
+    const physSec = document.createElement("div");
+    physSec.className = "panel-section";
+    const phys = getPhysics(ent);
+
+    if (!phys) {
+      physSec.innerHTML = `
+        <div class="section-title"><span>${PHYSICS_KEY}</span></div>
+        <button id="insAddPhysics" class="primary" style="width:100%">+ Add physics_body2d</button>
+      `;
+      physSec.querySelector("#insAddPhysics").addEventListener("click", () => {
+        pushUndo();
+        const fb = getEntityPosition(ent) || [0, 0];
+        ent.components.push({
+          key: PHYSICS_KEY,
+          version: 1,
+          data: {
+            mode: "static",
+            position: [fb[0], fb[1]],
+            collider: { shape: "box", half_extents: [1.0, 1.0] }
+          }
+        });
+        refreshAll();
+      });
+      elInspector.appendChild(physSec);
+    } else {
+      const pos = Array.isArray(phys.position) ? phys.position : [0, 0];
+      const angle = isFiniteNum(phys.angle) ? phys.angle : 0;
+      const deg = (angle * 180 / Math.PI).toFixed(1);
+      const bodyTag = isU64(phys.user_data) ? phys.user_data : 0;
+      const linVel = isPair(phys.linear_velocity) ? phys.linear_velocity : [0, 0];
+      const angVel = isFiniteNum(phys.angular_velocity) ? phys.angular_velocity : 0;
+      const col = phys.collider && typeof phys.collider === "object" ? phys.collider : null;
+
+      physSec.innerHTML = `
+        <div class="section-title">
+          <span>physics_body2d (v1)</span>
+          <button id="insRemPhysics" class="small danger">Remove</button>
+        </div>
+        <div class="grid-2">
+          <div class="field-group">
+            <label>Mode</label>
+            <select id="pMode">
+              <option value="static"${phys.mode === "static" ? " selected" : ""}>static</option>
+              <option value="dynamic"${phys.mode === "dynamic" ? " selected" : ""}>dynamic</option>
+              <option value="kinematic"${phys.mode === "kinematic" ? " selected" : ""}>kinematic</option>
+            </select>
+          </div>
+          <div class="field-group">
+            <label>Body user_data (u64/hex)</label>
+            <input id="pUserData" type="text" value="${bodyTag}" />
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="field-group">
+            <label>Position X (m)</label>
+            <input id="pPosX" type="number" step="0.1" value="${pos[0]}" />
+          </div>
+          <div class="field-group">
+            <label>Position Y (m, Y-up)</label>
+            <input id="pPosY" type="number" step="0.1" value="${pos[1]}" />
+          </div>
+        </div>
+        <div class="field-group">
+          <label>Angle (rad · ${deg}° CCW)</label>
+          <input id="pAngle" type="number" step="0.05" value="${angle}" />
+        </div>
+        ${phys.mode === "dynamic" ? `
+          <div class="grid-2">
+            <div class="field-group">
+              <label>Mass (kg)</label>
+              <input id="pMass" type="number" step="0.1" min="0.001" value="${phys.mass ?? 1}" />
+            </div>
+            <div class="field-group">
+              <label>Bare Inertia</label>
+              <input id="pInertia" type="number" step="0.05" min="0.001" value="${phys.bare_inertia ?? 0.5}" />
+            </div>
+          </div>
+        ` : ""}
+        ${phys.mode === "dynamic" || phys.mode === "kinematic" ? `
+          <div class="grid-2">
+            <div class="field-group">
+              <label>Linear Vel X</label>
+              <input id="pVelX" type="number" step="0.1" value="${linVel[0]}" />
+            </div>
+            <div class="field-group">
+              <label>Linear Vel Y</label>
+              <input id="pVelY" type="number" step="0.1" value="${linVel[1]}" />
+            </div>
+          </div>
+          <div class="field-group">
+            <label>Angular Velocity (rad/s)</label>
+            <input id="pAngVel" type="number" step="0.1" value="${angVel}" />
+          </div>
+        ` : ""}
+        <label class="check-row" style="margin-top:4px;border-top:1px solid var(--border);padding-top:8px">
+          <input id="pHasCollider" type="checkbox"${col ? " checked" : ""} />
+          <span>Attach Collider</span>
+        </label>
+        ${col ? renderColliderFieldsHtml(col) : ""}
+      `;
+      elInspector.appendChild(physSec);
+      bindPhysicsInspectorEvents(ent, phys, physSec);
+    }
+
+    // Custom Components Section
+    const customSec = document.createElement("div");
+    customSec.className = "panel-section";
+    const customs = (ent.components || []).filter(c => c.key !== PHYSICS_KEY);
+    customSec.innerHTML = `
+      <div class="section-title">
+        <span>Custom Components (${customs.length})</span>
+        <button id="insAddCustom" class="small">+ Add</button>
+      </div>
+      <div id="customList"></div>
+    `;
+    const listEl = customSec.querySelector("#customList");
+    for (const comp of customs) {
+      const box = document.createElement("details");
+      box.className = "comp-box";
+      box.innerHTML = `
+        <summary>
+          <span>${escapeHtml(comp.key)} <span style="color:var(--text-muted)">v${comp.version}</span></span>
+          <span style="color:var(--text-muted)">edit</span>
+        </summary>
+        <div class="comp-body">
+          <textarea spellcheck="false">${escapeHtml(JSON.stringify(comp.data, null, 2))}</textarea>
+          <div class="comp-err"></div>
+          <div class="comp-actions">
+            <button class="small primary btn-save-comp">Apply JSON</button>
+            <button class="small danger btn-del-comp">Remove</button>
+          </div>
+        </div>
+      `;
+      const ta = box.querySelector("textarea");
+      const errEl = box.querySelector(".comp-err");
+      box.querySelector(".btn-save-comp").addEventListener("click", () => {
+        try {
+          const parsed = JSON.parse(ta.value);
+          pushUndo();
+          comp.data = parsed;
+          errEl.textContent = "";
+          refreshAll();
+          showToast(`Updated ${comp.key}`);
+        } catch (e) {
+          errEl.textContent = e.message;
+        }
+      });
+      box.querySelector(".btn-del-comp").addEventListener("click", () => {
+        pushUndo();
+        ent.components = ent.components.filter(c => c !== comp);
+        refreshAll();
+      });
+      listEl.appendChild(box);
+    }
+    customSec.querySelector("#insAddCustom").addEventListener("click", () => {
+      const key = prompt("New component key (e.g. game.tag or game.visual):", "game.tag");
+      if (!key || !key.trim()) return;
+      const cleanKey = key.trim();
+      if (getComponent(ent, cleanKey)) {
+        showToast(`Component "${cleanKey}" already exists`);
+        return;
+      }
+      pushUndo();
+      ent.components.push({ key: cleanKey, version: 1, data: {} });
+      refreshAll();
+    });
+    elInspector.appendChild(customSec);
+  }
+
+  function renderColliderFieldsHtml(col) {
+    const isCircle = col.shape === "circle";
+    const hx = isPair(col.half_extents) ? col.half_extents[0] : 1.0;
+    const hy = isPair(col.half_extents) ? col.half_extents[1] : 1.0;
+    const radius = isFiniteNum(col.radius) ? col.radius : 0.5;
+    const fric = isFiniteNum(col.friction) ? col.friction : DEFAULT_FRICTION;
+    const rest = isFiniteNum(col.restitution) ? col.restitution : DEFAULT_RESTITUTION;
+    const cat = isU16(col.category) ? col.category : DEFAULT_CATEGORY;
+    const mask = isU16(col.mask) ? col.mask : DEFAULT_MASK;
+    const colTag = isU64(col.user_data) ? col.user_data : 0;
+
+    return `
+      <div class="grid-2" style="margin-top:6px">
+        <div class="field-group">
+          <label>Shape</label>
+          <select id="cShape">
+            <option value="box"${!isCircle ? " selected" : ""}>box</option>
+            <option value="circle"${isCircle ? " selected" : ""}>circle</option>
+          </select>
+        </div>
+        <div class="field-group">
+          <label>Collider user_data</label>
+          <input id="cUserData" type="text" value="${colTag}" />
+        </div>
+      </div>
+      ${isCircle ? `
+        <div class="field-group">
+          <label>Radius (m)</label>
+          <input id="cRadius" type="number" step="0.05" min="0.01" value="${radius}" />
+        </div>
+      ` : `
+        <div class="grid-2">
+          <div class="field-group">
+            <label>Half-Extent X (m)</label>
+            <input id="cHx" type="number" step="0.05" min="0.01" value="${hx}" />
+          </div>
+          <div class="field-group">
+            <label>Half-Extent Y (m)</label>
+            <input id="cHy" type="number" step="0.05" min="0.01" value="${hy}" />
+          </div>
+        </div>
+      `}
+      <div class="grid-2">
+        <div class="field-group">
+          <label>Friction (0..4)</label>
+          <input id="cFriction" type="number" step="0.05" min="0" max="4" value="${fric}" />
+        </div>
+        <div class="field-group">
+          <label>Restitution (0..1)</label>
+          <input id="cRestitution" type="number" step="0.05" min="0" max="1" value="${rest}" />
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="field-group">
+          <label>Category (u16)</label>
+          <input id="cCategory" type="number" step="1" min="0" max="65535" value="${cat}" />
+        </div>
+        <div class="field-group">
+          <label>Mask (u16)</label>
+          <input id="cMask" type="number" step="1" min="0" max="65535" value="${mask}" />
+        </div>
+      </div>
+      <label class="check-row">
+        <input id="cSensor" type="checkbox"${col.sensor === true ? " checked" : ""} />
+        <span>sensor (trigger volume)</span>
+      </label>
+      <label class="check-row">
+        <input id="cContSensor" type="checkbox"${col.continuous_sensor === true ? " checked" : ""} />
+        <span>continuous_sensor (requires sensor)</span>
+      </label>
+    `;
+  }
+
+  function parseTagInput(str) {
+    const s = str.trim();
+    if (!s) return 0;
+    const n = /^0x[0-9a-f]+$/i.test(s) ? parseInt(s, 16) : Number(s);
+    return Number.isInteger(n) && n >= 0 ? n : null;
+  }
+
+  function bindPhysicsInspectorEvents(ent, phys, root) {
+    const bind = (sel, evt, fn) => {
+      const el = root.querySelector(sel);
+      if (el) el.addEventListener(evt, fn);
+    };
+
+    bind("#insRemPhysics", "click", () => {
+      pushUndo();
+      ent.components = ent.components.filter(c => c.key !== PHYSICS_KEY);
+      refreshAll();
+    });
+
+    bind("#pMode", "change", (e) => {
+      pushUndo();
+      const next = e.target.value;
+      phys.mode = next;
+      if (next === "static") {
+        delete phys.mass; delete phys.bare_inertia;
+        delete phys.linear_velocity; delete phys.angular_velocity;
+      } else if (next === "kinematic") {
+        delete phys.mass; delete phys.bare_inertia;
+      } else if (next === "dynamic") {
+        if (!isFiniteNum(phys.mass) || phys.mass <= 0) phys.mass = 1.0;
+        if (!isFiniteNum(phys.bare_inertia) || phys.bare_inertia <= 0) phys.bare_inertia = 0.5;
+      }
+      refreshAll();
+    });
+
+    bind("#pUserData", "change", (e) => {
+      const v = parseTagInput(e.target.value);
+      if (v === null) { showToast("user_data must be a non-negative integer (decimal or 0x hex)"); return; }
+      pushUndo();
+      if (v === 0) delete phys.user_data; else phys.user_data = v;
+      refreshAll();
+    });
+
+    const onPosChange = () => {
+      const x = parseFloat(root.querySelector("#pPosX").value);
+      const y = parseFloat(root.querySelector("#pPosY").value);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+      pushUndo();
+      phys.position = [roundCoord(x), roundCoord(y)];
+      refreshAll(false);
+    };
+    bind("#pPosX", "change", onPosChange);
+    bind("#pPosY", "change", onPosChange);
+
+    bind("#pAngle", "change", (e) => {
+      const a = parseFloat(e.target.value);
+      if (!Number.isFinite(a)) return;
+      pushUndo();
+      if (a === 0) delete phys.angle; else phys.angle = roundCoord(a);
+      refreshAll();
+    });
+
+    bind("#pMass", "change", (e) => {
+      const v = parseFloat(e.target.value);
+      if (!Number.isFinite(v)) return;
+      pushUndo(); phys.mass = v; refreshAll(false);
+    });
+    bind("#pInertia", "change", (e) => {
+      const v = parseFloat(e.target.value);
+      if (!Number.isFinite(v)) return;
+      pushUndo(); phys.bare_inertia = v; refreshAll(false);
+    });
+
+    const onVelChange = () => {
+      const vx = parseFloat(root.querySelector("#pVelX").value);
+      const vy = parseFloat(root.querySelector("#pVelY").value);
+      if (!Number.isFinite(vx) || !Number.isFinite(vy)) return;
+      pushUndo();
+      if (vx === 0 && vy === 0) delete phys.linear_velocity;
+      else phys.linear_velocity = [roundCoord(vx), roundCoord(vy)];
+      refreshAll(false);
+    };
+    bind("#pVelX", "change", onVelChange);
+    bind("#pVelY", "change", onVelChange);
+
+    bind("#pAngVel", "change", (e) => {
+      const v = parseFloat(e.target.value);
+      if (!Number.isFinite(v)) return;
+      pushUndo();
+      if (v === 0) delete phys.angular_velocity; else phys.angular_velocity = roundCoord(v);
+      refreshAll(false);
+    });
+
+    bind("#pHasCollider", "change", (e) => {
+      pushUndo();
+      if (e.target.checked) {
+        phys.collider = { shape: "box", half_extents: [0.5, 0.5] };
+      } else {
+        delete phys.collider;
+      }
+      refreshAll();
+    });
+
+    if (phys.collider) {
+      const col = phys.collider;
+      bind("#cShape", "change", (e) => {
+        pushUndo();
+        col.shape = e.target.value;
+        if (col.shape === "circle") {
+          delete col.half_extents;
+          col.radius = isFiniteNum(col.radius) && col.radius > 0 ? col.radius : 0.5;
+        } else {
+          delete col.radius;
+          col.half_extents = isPair(col.half_extents) ? col.half_extents : [0.6, 0.6];
+        }
+        refreshAll();
+      });
+      bind("#cUserData", "change", (e) => {
+        const v = parseTagInput(e.target.value);
+        if (v === null) { showToast("collider user_data must be a non-negative integer"); return; }
+        pushUndo();
+        if (v === 0) delete col.user_data; else col.user_data = v;
+        refreshAll();
+      });
+      bind("#cRadius", "change", (e) => {
+        const v = parseFloat(e.target.value);
+        if (!Number.isFinite(v)) return;
+        pushUndo(); col.radius = roundCoord(v); refreshAll(false);
+      });
+      const onExtents = () => {
+        const hx = parseFloat(root.querySelector("#cHx").value);
+        const hy = parseFloat(root.querySelector("#cHy").value);
+        if (!Number.isFinite(hx) || !Number.isFinite(hy)) return;
+        pushUndo(); col.half_extents = [roundCoord(hx), roundCoord(hy)]; refreshAll(false);
+      };
+      bind("#cHx", "change", onExtents);
+      bind("#cHy", "change", onExtents);
+      bind("#cFriction", "change", (e) => {
+        const v = parseFloat(e.target.value);
+        if (!Number.isFinite(v)) return;
+        pushUndo();
+        if (v === DEFAULT_FRICTION) delete col.friction; else col.friction = roundCoord(v);
+        refreshAll(false);
+      });
+      bind("#cRestitution", "change", (e) => {
+        const v = parseFloat(e.target.value);
+        if (!Number.isFinite(v)) return;
+        pushUndo();
+        if (v === DEFAULT_RESTITUTION) delete col.restitution; else col.restitution = roundCoord(v);
+        refreshAll(false);
+      });
+      bind("#cCategory", "change", (e) => {
+        const v = parseInt(e.target.value, 10);
+        if (!Number.isInteger(v)) return;
+        pushUndo();
+        if (v === DEFAULT_CATEGORY) delete col.category; else col.category = v;
+        refreshAll(false);
+      });
+      bind("#cMask", "change", (e) => {
+        const v = parseInt(e.target.value, 10);
+        if (!Number.isInteger(v)) return;
+        pushUndo();
+        if (v === DEFAULT_MASK) delete col.mask; else col.mask = v;
+        refreshAll(false);
+      });
+      bind("#cSensor", "change", (e) => {
+        pushUndo();
+        if (e.target.checked) {
+          col.sensor = true;
+        } else {
+          delete col.sensor;
+          delete col.continuous_sensor; // enforce invariant
+        }
+        refreshAll();
+      });
+      bind("#cContSensor", "change", (e) => {
+        pushUndo();
+        if (e.target.checked) {
+          col.sensor = true; // enforce invariant
+          col.continuous_sensor = true;
+        } else {
+          delete col.continuous_sensor;
+        }
+        refreshAll();
+      });
+    }
+  }
+
+  // Entity CRUD
+  function nextEntityId() {
+    let maxId = Number(state.doc.last_entity_id) || 0;
+    for (const e of getEntities()) if (e && e.id > maxId) maxId = e.id;
+    const id = maxId + 1;
+    state.doc.last_entity_id = id;
+    return id;
+  }
+
+  function addPresetEntity(kind) {
+    pushUndo();
+    const id = nextEntityId();
+    const cx = roundCoord(state.camX);
+    const cy = roundCoord(state.camY);
+    let label = "Static Box";
+    let body;
+    if (kind === "static-box") {
+      label = `Wall ${id}`;
+      body = { mode: "static", position: [cx, cy], collider: { shape: "box", half_extents: [1.5, 0.4] } };
+    } else if (kind === "dynamic-box") {
+      label = `Crate ${id}`;
+      body = {
+        mode: "dynamic", position: [cx, cy], mass: 1.5, bare_inertia: 0.35,
+        collider: { shape: "box", half_extents: [0.5, 0.5], restitution: 0.2 }
+      };
+    } else if (kind === "dynamic-circle") {
+      label = `Orb ${id}`;
+      body = {
+        mode: "dynamic", position: [cx, cy], mass: 1.0, bare_inertia: 0.2,
+        collider: { shape: "circle", radius: 0.45, restitution: 0.7 }
+      };
+    } else {
+      label = `Trigger ${id}`;
+      body = {
+        mode: "static", position: [cx, cy],
+        collider: { shape: "box", half_extents: [1.0, 0.5], sensor: true, continuous_sensor: true }
+      };
+    }
+    state.doc.entities.push({
+      id,
+      components: [
+        { key: "game.label", version: 1, data: label },
+        { key: PHYSICS_KEY, version: 1, data: body }
+      ]
+    });
+    state.selectedId = id;
+    refreshAll();
+    showToast(`Added ${label} (#${id})`);
+  }
+
+  function duplicateSelected() {
+    const ent = findEntity(state.selectedId);
+    if (!ent) return;
+    pushUndo();
+    const copy = clone(ent);
+    copy.id = nextEntityId();
+    const pos = getEntityPosition(copy);
+    if (pos) setEntityPosition(copy, pos[0] + 0.5, pos[1] + 0.5);
+    const lbl = getLabelComponent(copy);
+    if (lbl) lbl.data = `${lbl.data} Copy`;
+    state.doc.entities.push(copy);
+    state.selectedId = copy.id;
+    refreshAll();
+    showToast(`Duplicated as #${copy.id}`);
+  }
+
+  function deleteSelected() {
+    const ent = findEntity(state.selectedId);
+    if (!ent) return;
+    pushUndo();
+    state.doc.entities = state.doc.entities.filter(e => e.id !== ent.id);
+    state.selectedId = state.doc.entities.length ? state.doc.entities[0].id : null;
+    refreshAll();
+    showToast(`Deleted #${ent.id}`);
+  }
+
+  function ensureValidSelection() {
+    if (state.selectedId != null && !findEntity(state.selectedId)) {
+      const ents = getEntities();
+      state.selectedId = ents.length ? ents[0].id : null;
+    }
+  }
+
+  function refreshAll(rebuildInspector = true) {
+    renderValidator();
+    renderEntityList();
+    if (rebuildInspector) renderInspector();
+    updateUndoButtons();
+    draw();
+  }
+
+  // File I/O
+  function loadJsonText(text, name) {
+    try {
+      const parsed = JSON.parse(text);
+      pushUndo();
+      state.doc = parsed;
+      state.fileName = name || "scene.json";
+      const ents = getEntities();
+      state.selectedId = ents.length ? ents[0].id : null;
+      elStatusFile.textContent = `${state.fileName} · ${ents.length} entities`;
+      refreshAll();
+      fitToScene();
+      showToast(`Loaded ${state.fileName}`);
+    } catch (err) {
+      showToast(`Invalid JSON: ${err.message}`);
+    }
+  }
+
+  function exportJsonText() {
+    return JSON.stringify(buildExportDocument(), null, 2) + "\n";
+  }
+
+  function escapeHtml(s) {
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+  function escapeAttr(s) { return escapeHtml(s); }
+
+  // Canvas Mouse & Wheel Interactions
+  canvas.addEventListener("contextmenu", e => e.preventDefault());
+
+  canvas.addEventListener("mousedown", (e) => {
+    const rect = canvas.getBoundingClientRect();
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
+    const [wx, wy] = screenToWorld(sx, sy);
+
+    if (e.button === 1 || e.button === 2 || (e.button === 0 && state.spaceHeld)) {
+      state.drag = { type: "pan", startScreen: [sx, sy], startCam: [state.camX, state.camY] };
+      canvas.style.cursor = "grabbing";
+      return;
+    }
+
+    if (e.button === 0) {
+      const hit = hitTestWorld(wx, wy);
+      if (hit) {
+        state.selectedId = hit.id;
+        const pos = getEntityPosition(hit) || [wx, wy];
+        state.drag = {
+          type: "entity",
+          entityId: hit.id,
+          offsetWorld: [pos[0] - wx, pos[1] - wy],
+          moved: false,
+          beforeDoc: clone(state.doc)
+        };
+        renderEntityList();
+        renderInspector();
+        draw();
+      } else {
+        state.selectedId = null;
+        renderEntityList();
+        renderInspector();
+        draw();
+      }
+    }
+  });
+
+  window.addEventListener("mousemove", (e) => {
+    const rect = canvas.getBoundingClientRect();
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
+    const [wx, wy] = screenToWorld(sx, sy);
+    state.cursorWorld = [wx, wy];
+    elCursorCoords.textContent = `${wx.toFixed(2)}, ${wy.toFixed(2)} m`;
+
+    if (!state.drag) return;
+    if (state.drag.type === "pan") {
+      const dx = sx - state.drag.startScreen[0];
+      const dy = sy - state.drag.startScreen[1];
+      state.camX = state.drag.startCam[0] - dx / state.zoom;
+      state.camY = state.drag.startCam[1] + dy / state.zoom;
+      draw();
+    } else if (state.drag.type === "entity") {
+      const ent = findEntity(state.drag.entityId);
+      if (!ent) return;
+      let nx = wx + state.drag.offsetWorld[0];
+      let ny = wy + state.drag.offsetWorld[1];
+      if (state.snap) {
+        nx = Math.round(nx / state.snapStep) * state.snapStep;
+        ny = Math.round(ny / state.snapStep) * state.snapStep;
+      }
+      setEntityPosition(ent, nx, ny);
+      state.drag.moved = true;
+      const pxInput = document.getElementById("pPosX");
+      const pyInput = document.getElementById("pPosY");
+      if (pxInput) pxInput.value = roundCoord(nx);
+      if (pyInput) pyInput.value = roundCoord(ny);
+      draw();
+    }
+  });
+
+  window.addEventListener("mouseup", () => {
+    if (!state.drag) return;
+    if (state.drag.type === "entity" && state.drag.moved) {
+      pushUndo(state.drag.beforeDoc);
+      renderValidator();
+    }
+    state.drag = null;
+    canvas.style.cursor = state.spaceHeld ? "grab" : "crosshair";
+  });
+
+  canvas.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const rect = canvas.getBoundingClientRect();
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
+    const [beforeX, beforeY] = screenToWorld(sx, sy);
+    const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+    state.zoom = Math.max(0.2, Math.min(500, state.zoom * factor));
+    const [afterX, afterY] = screenToWorld(sx, sy);
+    state.camX += beforeX - afterX;
+    state.camY += beforeY - afterY;
+    elZoomReadout.textContent = `${state.zoom.toFixed(1)} px/m`;
+    draw();
+  }, { passive: false });
+
+  // Keyboard Shortcuts
+  function isTypingTarget(el) {
+    return el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT");
+  }
+
+  window.addEventListener("keydown", (e) => {
+    if (e.code === "Space" && !isTypingTarget(document.activeElement)) {
+      state.spaceHeld = true;
+      canvas.style.cursor = "grab";
+      e.preventDefault();
+      return;
+    }
+    if (isTypingTarget(document.activeElement)) return;
+
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && e.key.toLowerCase() === "z" && !e.shiftKey) { e.preventDefault(); undo(); }
+    else if (mod && (e.key.toLowerCase() === "y" || (e.key.toLowerCase() === "z" && e.shiftKey))) { e.preventDefault(); redo(); }
+    else if (mod && e.key.toLowerCase() === "d") { e.preventDefault(); duplicateSelected(); }
+    else if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); deleteSelected(); }
+  });
+
+  window.addEventListener("keyup", (e) => {
+    if (e.code === "Space") {
+      state.spaceHeld = false;
+      if (!state.drag) canvas.style.cursor = "crosshair";
+    }
+  });
+
+  // Drag-and-drop JSON file onto window
+  let dragDepth = 0;
+  window.addEventListener("dragenter", (e) => {
+    e.preventDefault();
+    dragDepth++;
+    elDropOverlay.classList.add("active");
+  });
+  window.addEventListener("dragover", (e) => e.preventDefault());
+  window.addEventListener("dragleave", () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) elDropOverlay.classList.remove("active");
+  });
+  window.addEventListener("drop", (e) => {
+    e.preventDefault();
+    dragDepth = 0;
+    elDropOverlay.classList.remove("active");
+    const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    if (!file) return;
+    file.text().then(text => loadJsonText(text, file.name));
+  });
+
+  // Toolbar Bindings
+  document.getElementById("btnOpen").addEventListener("click", () => document.getElementById("fileInput").click());
+  document.getElementById("fileInput").addEventListener("change", (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    file.text().then(text => loadJsonText(text, file.name));
+    e.target.value = "";
+  });
+  document.getElementById("btnSample").addEventListener("click", () => {
+    pushUndo();
+    state.doc = clone(SAMPLE_ARENA);
+    state.fileName = "sample_arena.json";
+    state.selectedId = 10;
+    elStatusFile.textContent = "Sample Arena (embedded) · gamorama5000.physics_body2d v1";
+    refreshAll();
+    fitToScene();
+    showToast("Loaded Sample Arena");
+  });
+  document.getElementById("btnExport").addEventListener("click", () => {
+    const text = exportJsonText();
+    const blob = new Blob([text], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = state.fileName || "scene.json";
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast(`Exported ${a.download}`);
+  });
+  document.getElementById("btnCopy").addEventListener("click", async () => {
+    const text = exportJsonText();
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast("Copied scene/json to clipboard");
+    } catch {
+      const ta = document.createElement("textarea");
+      ta.value = text; document.body.appendChild(ta); ta.select();
+      document.execCommand("copy"); document.body.removeChild(ta);
+      showToast("Copied scene/json to clipboard");
+    }
+  });
+  document.getElementById("btnUndo").addEventListener("click", undo);
+  document.getElementById("btnRedo").addEventListener("click", redo);
+  document.getElementById("btnFit").addEventListener("click", fitToScene);
+
+  const wireToggle = (id, key) => {
+    const btn = document.getElementById(id);
+    btn.addEventListener("click", () => {
+      state[key] = !state[key];
+      btn.classList.toggle("active", state[key]);
+      draw();
+    });
+  };
+  wireToggle("btnLabels", "showLabels");
+  wireToggle("btnTags", "showTags");
+  wireToggle("btnGrid", "showGrid");
+  wireToggle("btnSnap", "snap");
+
+  document.getElementById("snapStep").addEventListener("change", (e) => {
+    state.snapStep = parseFloat(e.target.value) || 0.25;
+  });
+  elToggleIssues.addEventListener("click", () => {
+    state.showIssues = !state.showIssues;
+    renderValidator();
+  });
+
+  document.getElementById("searchInput").addEventListener("input", (e) => {
+    state.search = e.target.value;
+    renderEntityList();
+  });
+  document.getElementById("filterPills").addEventListener("click", (e) => {
+    const btn = e.target.closest(".pill");
+    if (!btn) return;
+    state.filter = btn.dataset.filter;
+    for (const p of document.querySelectorAll(".pill")) p.classList.toggle("active", p === btn);
+    renderEntityList();
+  });
+
+  document.getElementById("addStaticBox").addEventListener("click", () => addPresetEntity("static-box"));
+  document.getElementById("addDynamicBox").addEventListener("click", () => addPresetEntity("dynamic-box"));
+  document.getElementById("addDynamicCircle").addEventListener("click", () => addPresetEntity("dynamic-circle"));
+  document.getElementById("addContSensor").addEventListener("click", () => addPresetEntity("cont-sensor"));
+
+  window.addEventListener("resize", draw);
+
+  // Initial boot
+  refreshAll();
+  fitToScene();
+})();
+</script>
+</body>
+</html>

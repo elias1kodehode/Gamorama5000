@@ -192,7 +192,10 @@ authoring, retro audio/juice, and a second cold-start benchmark pass.
 
 ### Milestone 016 — Browser-Native AI Tooling
 
-- Single-file HTML `scene/json` visual inspector and editor built directly on the bidirectional `scene/json` schema, plus a headless replay scrubber for inspecting scripted runs frame by frame.
+| Stage | Scope | Status |
+| --- | --- | --- |
+| 016A — Offline `scene/json` Visual Inspector & Level Editor | Self-contained, zero-dependency `tools/scene-inspector.html` matching strict `scene/json` v1 & `gamorama5000.physics_body2d` (pan/zoom Y-up canvas, live schema validator, drag/snap/undo/redo, custom component preservation) plus Rust-verified `tools/sample_arena.json`. | Completed |
+| 016B — Headless Replay Scrubber | Offline browser viewer for scrubbing deterministic `HeadlessApp` / `HeadlessRenderer` frame captures and `InputScript` timelines frame by frame. | Planned |
 
 ### Milestone 017 — Web / WASM Export
 

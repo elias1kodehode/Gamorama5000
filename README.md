@@ -546,9 +546,14 @@ and the window frame.
 8. With the window focused, hold W until its press is reported, then use Alt+Tab while holding W. Check for a W release when focus is lost. Release W while the other window is focused, return to the sandbox, then press and release W afresh. Check that the new press and release are reported normally.
 9. Close the window and verify that PowerShell returns to the prompt and `$LASTEXITCODE` is `0`.
 
+## Browser tools (offline)
+
+- [Visual `scene/json` Inspector & Level Editor](tools/scene-inspector.html) — self-contained, zero-dependency offline HTML editor matched to the strict `scene/json` v1 and `gamorama5000.physics_body2d` schema. Double-click it in any modern browser to load, inspect, validate, reposition, and export scenes (such as [tools/sample_arena.json](tools/sample_arena.json)) while preserving custom game components untouched.
+
 ## Project documents
 
 - [Development instructions](AGENTS.md)
+- [AI Game Authoring Guide](docs/AI_GAME_GUIDE.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Provisional roadmap](docs/ROADMAP.md)
 - [Architectural decisions](docs/DECISIONS.md)

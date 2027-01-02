@@ -521,6 +521,7 @@ Round-trip workflow (`gamorama5000_engine::scene::{json, physics}`):
   - Read/update `u64` tags directly: `runtime.body_user_data(body)?`, `runtime.set_body_user_data(body, tag)?`, `runtime.collider_user_data(col)?`, `runtime.set_collider_user_data(col, tag)?`.
 - **Save live state:** `encode_physics_json_scene(&scene, &codecs, SceneLimits::default())` (or `codecs.encode_instance(&scene_instance, limits)` for pure ECS) → `encode_json(&doc, limits)` (pretty, sorted keys) or `encode_json_compact(&doc, limits)` (compact, sorted keys) → `write_json(path, &doc, limits)`.
 - **Single physics payload:** `decode_json_body(&value)` ↔ `encode_json_body(&authored)`; `AuthoredBody2d::from_world(world, body_id)` snapshots live bodies/colliders + `user_data` + `continuous_sensor` (set `"sensor": true, "continuous_sensor": true` on a collider to auto-enable continuous sensor observation during `instantiate_physics`).
+- **Visual `scene/json` inspection & editing:** Open `tools/scene-inspector.html` directly in any modern browser (100% offline, zero dependencies) to drag-and-drop, inspect, validate, reposition, and re-export `scene/json` v1 levels (including `tools/sample_arena.json`), preserving all custom game components untouched.
 
 ## 6. Common Pitfalls
 

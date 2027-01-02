@@ -1100,6 +1100,25 @@ run, five concrete packaging, schema, and ergonomic items were resolved:
   (`activated`, `actions`, `consumed_pointer`, `consumed_keyboard`, `focused`,
   `hovered`) in one call across both native and headless runners.
 
+## 016A Offline single-file HTML `scene/json` visual inspector & level editor
+
+- **Zero-dependency browser editor (`tools/scene-inspector.html`):** Ship a
+  single-file, 100% offline HTML5 `<canvas>` inspector and level editor with
+  no npm/Node build pipeline or external CDN scripts. Match the strict
+  `scene/json` v1 envelope (`format_version`, `last_entity_id`, `entities`) and
+  `gamorama5000.physics_body2d` v1 schema field-for-field (`static` /
+  `kinematic` / `dynamic`, Y-up meters + CCW radians, `circle` / `box`
+  colliders, `friction` / `restitution`, `category` / `mask`, `user_data` tags,
+  and `sensor` / `continuous_sensor` invariants) while preserving arbitrary
+  custom game components untouched across load/edit/export round-trips.
+- **Verified sample scene (`tools/sample_arena.json`):** Maintain a canonical
+  10-entity sample arena exercising static walls/ramps/bumpers, kinematic
+  sweepers, dynamic boxes/circles, discrete and continuous sensors, `user_data`
+  tags, and custom components (`game.label`, `game.visual`, `game.goal`),
+  embedded in `tools/scene-inspector.html` and verified by a `scene-json`
+  Rust unit test through `parse_json` -> `instantiate_physics` ->
+  `encode_physics_json_scene`.
+
 ## Future proposals
 
 Procedural audio extensions and explicit backend replacement remain
