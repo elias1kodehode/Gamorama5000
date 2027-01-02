@@ -7,6 +7,7 @@ pub mod audio;
 mod drawing;
 pub mod ecs;
 mod input;
+pub mod overlay_ui;
 pub mod particles;
 pub mod physics;
 pub mod presentation;
@@ -39,6 +40,7 @@ pub use input::{
     KeyTransition, Modifiers, MouseButton, PointerLocation, ScriptAction, ScrollPhase, WheelDelta,
     WheelEvent, WheelPosition,
 };
+pub use overlay_ui::{ButtonResponse, OverlayButtonStyle, OverlayTheme, OverlayUi};
 pub use particles::{ParticleBurstConfig, ParticleShape, ParticleSystem2d};
 pub use rendering::{CaptureError, CapturedFrame, HeadlessRenderer};
 pub use sfx::{SfxSpec, Waveform};

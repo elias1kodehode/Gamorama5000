@@ -12,6 +12,14 @@ mod studio_tests;
 pub mod tree;
 pub mod view;
 
+/// Immediate-style overlay HUD and menu widgets (re-exported from [`crate::overlay_ui`]).
+pub mod overlay {
+    pub use crate::overlay_ui::{ButtonResponse, OverlayButtonStyle, OverlayTheme, OverlayUi};
+}
+
+pub use crate::overlay_ui::{
+    ButtonResponse as OverlayButtonResponse, OverlayButtonStyle, OverlayTheme, OverlayUi,
+};
 pub use geometry::{UiRect, UiScale};
 pub use paint::{ButtonAppearance, ButtonStyle, PanelStyle, UiDrawError, UiPainter};
 pub use rounded::clipped_triangle;

@@ -192,28 +192,85 @@ for ev in frame.pointer_button_events() {
 }
 ```
 
-### Text, Fonts (`text` feature), & UI Choice
+### Text, Fonts (`text` & `builtin-font` features)
 
-The engine does not embed a default font—supply your own static single-face `.ttf` via `Fonts::load` (`AssetRoot` + `AssetPath`) or `Fonts::register` (`Arc<[u8]>`). Use `TextLayout::anchor_in(...)` to center or align text inside HUD/button rectangles:
+For zero-file prototypes, enable `features = ["builtin-font"]` (which enables `text` and embeds SIL OFL Noto Sans Regular) and call `Fonts::with_builtin()`. Otherwise, enable `text` and supply your own static single-face `.ttf` via `Fonts::load` (`AssetRoot` + `AssetPath`) or `Fonts::register` (`Arc<[u8]>`). Use `TextLayout::anchor_in(...)` when placing custom layouts manually:
 
 ```rust
-use std::sync::Arc;
 use gamorama5000_engine::{
     Color,
     text::{Fonts, HorizontalAlign, TextStyle, VerticalAlign},
 };
 
-let mut fonts = Fonts::new();
-let font = fonts.register(Arc::from(ttf_bytes), 0)?; // or: fonts.load(&root, AssetPath::new("fonts/ui.ttf")?, 0)?
+// With `features = ["builtin-font"]` (zero external font files):
+#[cfg(feature = "builtin-font")]
+let (mut fonts, font) = Fonts::with_builtin()?;
+// Or with `features = ["text"]` and your own `.ttf`:
+// let mut fonts = Fonts::new();
+// let font = fonts.register(std::sync::Arc::from(ttf_bytes), 0)?;
+
 let label = fonts.layout(font, "START", TextStyle { size: 20.0, line_align: HorizontalAlign::Center })?;
 let btn_rect = [380.0, 260.0, 200.0, 48.0];
 let anchor = label.anchor_in(btn_rect, HorizontalAlign::Center, VerticalAlign::Middle)?;
-frame.overlay().fill_rectangle(btn_rect[0], btn_rect[1], btn_rect[2], btn_rect[3], Color::rgba(0.15, 0.2, 0.3, 1.0));
+frame.overlay().fill_rectangle(btn_rect[0], btn_rect[1], btn_rect[2], btn_rect[3], Color::srgb_u8(38, 50, 76, 255));
 frame.overlay().draw_layout(&label, anchor, Color::WHITE)?;
 ```
 
 - Retain `TextLayout` for static strings; cloning is cheap (`Arc`-backed). `HeadlessRenderer::capture_frame` flushes all pending glyphs on the first capture without warm-up frames.
-- **UI choice:** For lightweight game HUDs, menus, and a handful of clickable buttons, manual `frame.overlay()` rectangles + `label.anchor_in(...)` + `InputState` hit-testing is simplest and zero-ceremony. Reach for `gamorama5000_engine::ui` (`WidgetTree` + GCSS stylesheets) when you need focus management, text inputs, scrolling containers, tabs, or popups.
+
+### Game HUD & Menus (`OverlayUi`)
+
+Use `OverlayUi` for game HUDs, health/cooldown bars, and clickable Title/Pause/Game-Over menus—zero boilerplate and automatic pointer consumption (`if !ui.consumed_pointer()`) so menu clicks never fire stray world shots:
+
+```rust
+use gamorama5000_engine::{
+    Color, MouseButton, OverlayButtonStyle, OverlayUi,
+    text::HorizontalAlign,
+};
+
+let mut ui = OverlayUi::with_fonts(frame, input, &mut game.fonts, game.font);
+let theme = ui.theme(); // OverlayTheme::dark() sRGB defaults
+
+// Always-on HUD bar:
+ui.progress_bar(
+    [16.0, 16.0, 180.0, 18.0],
+    game.hp / game.max_hp,
+    Color::srgb_u8(46, 204, 113, 255),
+    Color::srgb_u8(18, 22, 32, 220),
+    theme.panel_border,
+);
+
+// Modal Pause / Title card:
+if game.paused {
+    ui.scrim(theme.scrim); // full-viewport backdrop; marks pointer consumed
+    let card = ui.centered_rect(340.0, 240.0);
+    ui.panel(card, theme.panel_bg, theme.panel_border, 2.0);
+    ui.label([card[0], card[1] + 20.0, card[2], 36.0], "PAUSED", 26.0, theme.text, HorizontalAlign::Center);
+    if ui.button_styled(
+        [card[0] + 60.0, card[1] + 92.0, 220.0, 46.0],
+        "RESUME",
+        20.0,
+        OverlayButtonStyle::accent(Color::srgb_u8(38, 172, 112, 255)),
+    ).clicked {
+        game.paused = false;
+    }
+    if ui.button_styled(
+        [card[0] + 60.0, card[1] + 154.0, 220.0, 46.0],
+        "QUIT",
+        20.0,
+        OverlayButtonStyle::accent(Color::srgb_u8(204, 72, 72, 255)),
+    ).clicked {
+        game.quit = true;
+    }
+}
+
+// World aiming & shooting gated automatically:
+if !ui.consumed_pointer() && input.is_mouse_button_pressed(MouseButton::Left) {
+    game.fire_weapon();
+}
+```
+
+- **UI choice (`OverlayUi` vs `WidgetTree`):** Use `OverlayUi` for game HUDs, meters, and modal menus (Title / Pause / Game Over). Reach for `gamorama5000_engine::ui` (`WidgetTree` + GCSS stylesheets) when you need text input fields, keyboard focus traversal, scrolling containers, tabs, popups, or editor layouts.
 
 ### Sprites (Shared Native & Headless Pattern)
 
@@ -419,7 +476,7 @@ Round-trip workflow (`gamorama5000_engine::scene::{json, physics}`):
 
 ## 6. Common Pitfalls
 
-- **Feature flags (`crates/engine/Cargo.toml`):** Default build (`--no-default-features`) has zero optional crates. Enable features explicitly as needed: `asset-png` (singular! for PNG decode & `CapturedFrame::save_png`), `scene-json`, `text`, `audio`, `audio-files`, `profiling`.
+- **Feature flags (`crates/engine/Cargo.toml`):** Default build (`--no-default-features`) has zero optional crates. Enable features explicitly as needed: `asset-png` (singular! for PNG decode & `CapturedFrame::save_png`), `scene-json`, `text`, `builtin-font` (enables `text` + embedded Noto Sans Regular), `audio`, `audio-files`, `profiling`.
 - **Update rate vs. physics cadence:** `AppBuilder::update_rate_hz` rounds up (`div_ceil`, so 60 Hz = `16_666_667 ns`), guaranteeing a 60 Hz `PhysicsRuntime2d` steps on tick 0; for fast projectiles or tight collisions, `StepConfig2d { frequency_hz: 120, .. }` gives two sub-steps per 60 Hz frame.
 - **Coordinate conventions:**
   - `PhysicsWorld2d`: meters, **Y-up**, CCW radians.

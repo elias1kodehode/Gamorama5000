@@ -1053,6 +1053,29 @@ run, five concrete packaging, schema, and ergonomic items were resolved:
   using `1_000_000_000_u64.div_ceil(hz)` (`16_666_667 ns` at 60 Hz) so a
   60 Hz `AppBuilder` tick always steps a 60 Hz `FixedStepScheduler` on tick 0.
 
+## 015A Opt-in built-in fallback font (`builtin-font`) and `OverlayUi` game HUD/menu kit
+
+- **Opt-in `builtin-font` feature (`crates/engine/Cargo.toml`, `text.rs`):**
+  Add an optional, non-default `builtin-font = ["text"]` Cargo feature that
+  embeds the repository's SIL Open Font License 1.1 Noto Sans Regular font
+  (`crates/engine/assets/fonts/noto-sans-regular.ttf`, alongside
+  `noto-sans-ofl.txt`) via `include_bytes!`. Expose `Fonts::with_builtin()`
+  and `Fonts::load_builtin(&mut self)` backed by a process-wide
+  `OnceLock<Arc<[u8]>>` so repeated calls deduplicate cleanly and
+  `--no-default-features` / `text`-only builds carry zero embedded font bytes.
+- **Immediate-style `OverlayUi` helper (`overlay_ui.rs`):** Provide a small,
+  deterministic per-tick overlay builder (`OverlayUi::new` always available;
+  `OverlayUi::with_fonts` gated on `text`) bound to `&mut PresentationFrame`
+  and `&InputState` using `[f32; 4]` top-left logical rectangles matching
+  `DrawLayer2d` and `TextLayout::anchor_in`. Expose `OverlayTheme::dark()`
+  (sRGB defaults), `OverlayButtonStyle::accent(...)`, `centered_rect`,
+  `scrim` / `scrim_with_blocking`, `panel`, `progress_bar`, `interactive_box`,
+  and (`text`) `label` / `label_aligned` / `button` / `button_styled`.
+  Track `consumed_pointer() -> bool` across hovered/clicked widgets and modal
+  scrims so gameplay code can gate world clicks in one check
+  (`if !ui.consumed_pointer()`), while keeping `ui::ButtonResponse`,
+  `WidgetTree`, and GCSS intact for complex forms and editor UIs.
+
 ## Future proposals
 
 Procedural audio extensions and explicit backend replacement remain

@@ -181,10 +181,25 @@ authoring, retro audio/juice, and a second cold-start benchmark pass.
 | 014D — Benchmark v2 | Standalone cold-start game (`Scrapyard Skirmish v2`) exercising spritesheets, flipbook animation, procedural sprites/audio, and particles. | Completed |
 | 014E — Benchmark v2 polish | Direct vendored `kira` path dependency, `"continuous_sensor"` in `scene/json`, `GeometryHit2d` / `GeometryQueryResult2d` `user_data`, `Color::srgb` / `srgb_u8`, `div_ceil` 60 Hz update interval, and expanded [AI Game Authoring Guide](AI_GAME_GUIDE.md). | Completed |
 
-### Future Milestones (015+)
+## Planned Milestones 015–018
 
-- **UI standardization:** Converge lightweight overlay HUD helpers and retained `WidgetTree` + GCSS patterns into a clear, documented UI contract.
-- **Browser / HTML `scene/json` tooling:** Lightweight web-based scene inspection and editing built directly on the bidirectional `scene/json` schema.
-- **Web / WASM export:** Browser target support for running Gamorama5000 2D games directly on the web.
+### Milestone 015 — AI-Ergonomic UI & Built-in Typography
+
+| Stage | Scope | Status |
+| --- | --- | --- |
+| 015A — `builtin-font` & `OverlayUi` | Opt-in `builtin-font` Cargo feature (`Fonts::with_builtin` / `Fonts::load_builtin` embedding SIL OFL Noto Sans Regular) and immediate-style `OverlayUi` game HUD/menu kit (`scrim`, `panel`, `label`, `progress_bar`, `button`, `button_styled`, `centered_rect`, automatic `consumed_pointer()` world-click gating). | Completed |
+| 015B — Retained `WidgetTree` + GCSS ergonomics | Presets, compact layout helpers, and streamlined authoring patterns for complex forms, settings screens, and editor UIs built on `WidgetTree` + GCSS. | Planned |
+
+### Milestone 016 — Browser-Native AI Tooling
+
+- Single-file HTML `scene/json` visual inspector and editor built directly on the bidirectional `scene/json` schema, plus a headless replay scrubber for inspecting scripted runs frame by frame.
+
+### Milestone 017 — Web / WASM Export
+
+- `wasm32-unknown-unknown` target support for running Gamorama5000 2D games directly in browsers.
+
+### Milestone 018 — 2D Gameplay Building Blocks
+
+- `TileMap2d` rendering/collision helpers, 2D grid / A* pathfinding, and camera juice helpers (smooth follow, trauma screen shake, dead-zone clamping).
 
 [Windows smoke check](../README.md#manual-windows-smoke-check)

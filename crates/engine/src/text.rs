@@ -17,6 +17,8 @@ use std::error::Error;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
+#[cfg(feature = "builtin-font")]
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::assets::{AssetError, AssetErrorKind, AssetPath, AssetRoot, read_resolved};
@@ -32,6 +34,15 @@ pub const MAX_FONT_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_CATALOG_BYTES: usize = 32 * 1024 * 1024;
 /// Maximum registered faces per catalog.
 pub const MAX_FONT_FACES: usize = 32;
+
+#[cfg(feature = "builtin-font")]
+const BUILTIN_FONT_BYTES: &[u8] = include_bytes!("../assets/fonts/noto-sans-regular.ttf");
+
+#[cfg(feature = "builtin-font")]
+fn shared_builtin_font_bytes() -> Arc<[u8]> {
+    static BYTES: OnceLock<Arc<[u8]>> = OnceLock::new();
+    Arc::clone(BYTES.get_or_init(|| Arc::from(BUILTIN_FONT_BYTES)))
+}
 
 static NEXT_CATALOG_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -150,6 +161,27 @@ pub struct Fonts {
 impl Fonts {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Create a catalog preloaded with the embedded fallback font (Noto Sans
+    /// Regular, SIL Open Font License 1.1).
+    ///
+    /// Requires the optional `builtin-font` Cargo feature.
+    #[cfg(feature = "builtin-font")]
+    pub fn with_builtin() -> Result<(Self, FontHandle), FontError> {
+        let mut fonts = Self::new();
+        let handle = fonts.load_builtin()?;
+        Ok((fonts, handle))
+    }
+
+    /// Register the embedded fallback font (Noto Sans Regular, SIL OFL 1.1)
+    /// without touching the filesystem. Repeated calls on the same catalog
+    /// return the existing handle without duplicating font bytes.
+    ///
+    /// Requires the optional `builtin-font` Cargo feature.
+    #[cfg(feature = "builtin-font")]
+    pub fn load_builtin(&mut self) -> Result<FontHandle, FontError> {
+        self.register(shared_builtin_font_bytes(), 0)
     }
 
     /// Load the selected face using the engine's bounded asset-read policy.

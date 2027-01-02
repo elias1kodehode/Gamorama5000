@@ -78,6 +78,31 @@ fn canonical_asset_load_and_failed_asset_leave_catalog_consistent() {
     assert_eq!(fonts.bytes, FONT.len());
 }
 
+#[cfg(feature = "builtin-font")]
+#[test]
+fn builtin_font_loads_deduplicates_and_layouts_without_filesystem() {
+    let (mut fonts, font) = Fonts::with_builtin().expect("builtin font should load");
+    // Repeated calls on the same catalog return the same handle and do not double-count bytes.
+    assert_eq!(fonts.load_builtin().expect("deduplicated builtin"), font);
+    assert_eq!(fonts.bytes, BUILTIN_FONT_BYTES.len());
+
+    let layout = fonts
+        .layout(
+            font,
+            "PLAY 0123",
+            TextStyle {
+                size: 20.0,
+                line_align: HorizontalAlign::Center,
+            },
+        )
+        .expect("builtin font layout should succeed");
+    assert_eq!(layout.text(), "PLAY 0123");
+    assert_eq!(layout.metrics().glyph_count(), 9);
+    assert_eq!(layout.metrics().missing_glyphs(), 0);
+    assert!(layout.metrics().size()[0] > 0.0);
+    assert!(layout.metrics().size()[1] > 0.0);
+}
+
 #[test]
 fn failed_registrations_leave_limits_and_slots_unchanged() {
     let mut fonts = Fonts::new();
